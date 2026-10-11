@@ -12,13 +12,14 @@ Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the brows
 - **Boards** (`docs/BOARDS.md`): 4chan-like, text only. Anyone with the link posts anonymously after a small proof of work (Equi-X, solved in Web Workers while typing); threads bump and fall off. The owner's tab hosts the board on its own onion and moderates (deletes with undo, mass delete, lock, sticky, bans of trips, trips-only, pre-moderation); readers verify every post; mirrors keep it readable while the owner is away; Tor Browser reads plain pages. Marked ▦ in **Following** and **My channels**.
 
 - **Try it:** `https://darkcite.github.io/ephem/` (landing) → `/app/` (direct) or `/app/tor.html` (Tor)
+- **User guide:** [`guide.html`](guide.html) (`https://darkcite.github.io/ephem/guide.html`): how to use every part, and what each one protects
 - **Design, spec, plan and checkpoint results:** [`docs/P2P-CHAT.md`](docs/P2P-CHAT.md)
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `index.html`, `site.css` | Landing page |
+| `index.html`, `guide.html`, `site.css` | Landing page and user guide |
 | `app/` | The web app: `index.html` (direct) and `tor.html` (Tor, generated), `app.js` (chats, shell), `channels.js` (Following, My channels), `boards.js` with `pow-worker.js` and `store-worker.js` (boards), `bridges.js`, `slots.js`, `ui.js`; `app/pkg/` is the built WASM (committed so GitHub Pages can serve it) |
 | `crates/proto` | `no_std`, allocation-free wire formats: codes, cards, SDP template, frames |
 | `crates/crypto` | Identity, Noise KK/IK, in-place transport cipher, SAS, key file, contacts |

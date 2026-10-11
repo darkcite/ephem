@@ -1,0 +1,234 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<!-- Copyright 2026 Anton (darkcite) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="How to use Ephem: chats, rooms, contacts, Tor mode, channels and boards, and what each one protects.">
+<title>Ephem — user guide</title>
+<link rel="stylesheet" href="site.css">
+<link rel="icon" href="app/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="app/icons/apple-touch-icon.png">
+</head>
+<body>
+<header class="hero guide-hero">
+  <p class="mark"><a href="./">Ephem</a></p>
+  <h1>User guide</h1>
+  <p class="sub">Everything you need to chat, follow channels and run a board, and what Ephem can and cannot protect. Words in <b>bold</b> are what you see on screen.</p>
+  <a class="start" href="app/">Open Ephem</a>
+</header>
+
+<main class="guide">
+  <nav class="toc" aria-label="Contents">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#start">Start in one minute</a></li>
+      <li><a href="#modes">Direct mode or Tor mode?</a></li>
+      <li><a href="#chat">Chats</a></li>
+      <li><a href="#rooms">Rooms</a></li>
+      <li><a href="#identity">Your identity and contacts</a></li>
+      <li><a href="#channels">Channels</a></li>
+      <li><a href="#boards">Boards</a></li>
+      <li><a href="#settings">Settings worth knowing</a></li>
+      <li><a href="#privacy">What is protected, and what is not</a></li>
+      <li><a href="#trouble">When something goes wrong</a></li>
+      <li><a href="#words">Words used in Ephem</a></li>
+    </ol>
+  </nav>
+
+  <section id="start">
+    <h2>1 · Start in one minute</h2>
+    <p>Ephem runs in your browser. There is nothing to install and no account to create.</p>
+    <ol class="steps">
+      <li>Open <a href="app/">Ephem</a> (direct mode) or <a href="app/tor.html">Ephem in Tor mode</a>. On an iPhone or iPad you can add it to the Home Screen from Safari's Share menu.</li>
+      <li>In <b>Chats</b>, tap <b>＋ New</b>, then <b>Create invite</b>. Ephem shows a QR code and a link.</li>
+      <li>Let your friend scan the QR code, or send them the link through any messenger. It works once.</li>
+      <li>Direct mode only: your friend's screen shows an <b>answer</b>. They send it back to you; you scan or paste it under <b>2 · Paste their answer</b> and tap <b>Connect</b>. In Tor mode there is no answer: keep your tab open and they connect to you.</li>
+      <li>You are connected. If you did not meet in person, compare the <b>Safety code</b> on a call and tap <b>Codes match</b>.</li>
+    </ol>
+    <p class="note">Got a code, link or QR from someone? Tap <b>⌗ Code</b> at the top of the app. It accepts every kind: an invite, an answer, a reconnect code, a contact card, a channel link and a board link.</p>
+  </section>
+
+  <section id="modes">
+    <h2>2 · Direct mode or Tor mode?</h2>
+    <table>
+      <thead><tr><th></th><th>Direct mode <small>(app/)</small></th><th>Tor mode <small>(app/tor.html)</small></th></tr></thead>
+      <tbody>
+        <tr><th>Your IP address</th><td>Your peer sees it (and the STUN servers that help find a path)</td><td>Hidden: nobody sees anyone's IP address</td></tr>
+        <tr><th>Starting a chat</th><td>Two codes: an invite and an answer</td><td>One code, no answer</td></tr>
+        <tr><th>Speed</th><td>Fast: browser to browser</td><td>About 0.5–2 s per message; the first connection can take a minute</td></tr>
+        <tr><th>Saved contacts</th><td>Need a new invite each time</td><td><b>Reconnect now</b> without any code</td></tr>
+        <tr><th>Both sides</th><td>Your peer uses direct mode too</td><td>Your peer uses Tor mode too</td></tr>
+      </tbody>
+    </table>
+    <p>Rule of thumb: <strong>use Tor mode</strong> unless speed matters more than hiding where you are. Channels and boards always go through Tor, even when you open them from direct mode (Ephem then downloads its Tor part once, about 2 MB; your chats stay direct).</p>
+    <p>Where Tor is blocked, add your own Snowflake <b>bridge lines</b> in <b>Settings → Connection and privacy</b> (see <a href="#settings">Settings</a>).</p>
+  </section>
+
+  <section id="chat">
+    <h2>3 · Chats</h2>
+    <h3>During a chat</h3>
+    <ul>
+      <li>Tap a message for <b>Reply</b>, <b>React</b>, <b>Edit</b> (your own), <b>Delete for everyone</b> (your own), <b>Delete for me</b> and <b>Copy</b>.</li>
+      <li><b>⏱</b> sets self-destructing messages: off, 5 s, 30 s, 1 min, 5 min, 1 h or 1 day. It applies to what you send from then on.</li>
+      <li>Ticks show delivery and, if both of you allow it, that the message was read.</li>
+      <li><b>ⓘ</b> shows how you are connected and, in direct mode, what your peer can see of you (<b>Show addresses</b>).</li>
+      <li><b>＋ Add to contacts</b> keeps the person so you can find them again (it needs a saved identity, see <a href="#identity">identity</a>).</li>
+    </ul>
+    <h3>If the connection drops</h3>
+    <p>In direct mode a network change (Wi-Fi to mobile data, for example) can break the path. Ephem shows <b>Direct path lost</b>: either of you taps <b>Create reconnect code</b> and the other scans or pastes it. Your messages, including unsent ones, are kept for 10 minutes. In Tor mode saved contacts use <b>Reconnect now</b> instead.</p>
+    <h3>Leaving</h3>
+    <p><b>Leave</b>, or closing the tab, ends the chat for good. Nothing is stored anywhere: not on a server (there is none), not on your device. You can have up to 16 chats and rooms open at once.</p>
+    <p class="note">Codes expire after 5 minutes by default (5, 15 or 30 in <b>Settings</b>). An invite works only once.</p>
+  </section>
+
+  <section id="rooms">
+    <h2>4 · Rooms</h2>
+    <p>A room is a group chat for up to 16 people, created with <b>＋ New → Create room</b>. Everyone is connected directly to everyone else; there is no server in the middle.</p>
+    <ul>
+      <li>You own the room you create. Add people with <b>Invite member</b> (can write) or <b>Invite observer</b> (can only read). Each invite works once. In direct mode you paste their answer under <b>Add to room</b>; in Tor mode no answer is needed.</li>
+      <li>As the owner you can remove members and delete anyone's message for everyone.</li>
+      <li>When the owner leaves, the room is gone for everyone.</li>
+    </ul>
+  </section>
+
+  <section id="identity">
+    <h2>5 · Your identity and contacts</h2>
+    <h3>Temporary or saved identity</h3>
+    <p>By default every tab gets a fresh, temporary identity: nobody can link today's chat to yesterday's. To be recognisable (contacts, contact cards, channels, boards), open <b>Settings → Your identity → Save this identity…</b>, choose a label and a passphrase of 12 or more characters, and tap <b>Encrypt and download</b>.</p>
+    <ul>
+      <li>The downloaded <strong>key file</strong> holds your keys, nickname, contacts and bridge lines, encrypted with your passphrase. Ephem keeps no other copy.</li>
+      <li><strong>A lost file or passphrase cannot be recovered.</strong> Keep the file somewhere safe. When your contacts change, Ephem shows <b>Backup out of date</b>: tap <b>Download again</b>.</li>
+      <li><b>Use a saved identity…</b> signs in with the file (or its text) and passphrase. <b>Remember on this device</b> keeps an encrypted copy so you only type the passphrase next time.</li>
+      <li><b>Receive identity from another device</b> moves an identity between your devices (direct mode). Both devices show a safety code: never skip comparing it, because the whole identity is at stake.</li>
+    </ul>
+    <h3>Contacts and contact cards</h3>
+    <ul>
+      <li>A <strong>contact card</strong> (a link with <code>#k=</code> or its QR code) lets someone add you without chatting first. Share yours from <b>Chats → ＋ New → Add a contact</b>. Cards last 30 days or never expire (<b>Validity of a new card</b>).</li>
+      <li>In Tor mode someone can also connect to you once with your card; Ephem asks you first (<b>Accept and add as contact</b> or <b>Decline</b>).</li>
+      <li>Open a contact and compare their number in person or on a call, then tap <b>It matches: mark as verified</b>.</li>
+      <li><b>Reset my contact card</b> makes every card you shared useless for new first contacts. Contacts you already have keep working.</li>
+    </ul>
+  </section>
+
+  <section id="channels">
+    <h2>6 · Channels</h2>
+    <p>A channel is a public feed: only its owner posts, anyone with the link reads. It is served from the owner's browser tab through Tor and checked by every reader, so nobody can fake or roll back its posts.</p>
+    <h3>Following a channel</h3>
+    <ul>
+      <li>Open its link (<code>#c=…</code>) or paste it in <b>⌗ Code</b> or <b>Following</b>. Tap <b>Follow</b> to keep it in your list.</li>
+      <li>A channel is online only while its owner's tab, or a follower's mirror, is open. When it is offline you still see the last copy you verified.</li>
+      <li><b>Mirror this channel</b> serves a copy from your tab too, so others can read it while the owner is away. Your IP address stays hidden (Tor).</li>
+      <li><b>Read without Tor…</b> fetches it from a public IPFS gateway, which sees your IP address. It works only if someone mirrors the channel to public IPFS.</li>
+      <li>Anyone can also read a channel in Tor Browser at its onion address: a plain page, no scripts.</li>
+    </ul>
+    <h3>Running your own channel</h3>
+    <ul>
+      <li><b>My channels → ＋ New channel</b>. It needs a saved identity and a desktop browser, because the tab serves the channel. Consider <b>Use a separate identity for channels…</b> so the channel is not linked to your chats.</li>
+      <li>Posts are up to 4 KiB of text. <strong>Everything you post is public and permanent</strong>: followers may keep copies even of posts you delete. Your writing style and posting times can identify you.</li>
+      <li>One device writes your channels at a time. <b>Take over here</b> moves hosting to the device you are on; the other one stops within minutes and says so.</li>
+      <li><b>Export backup</b> saves the whole channel. <b>Mirrors you vouch for</b> lists other onions that serve it, signed by you.</li>
+    </ul>
+  </section>
+
+  <section id="boards">
+    <h2>7 · Boards</h2>
+    <p>A board (marked <b>▦</b>) works like a classic image-less imageboard: anyone with its link posts anonymously, active threads are bumped to the top and old ones fall off. Text only.</p>
+    <h3>Reading and posting</h3>
+    <ul>
+      <li>Open its link (<code>#B=…</code>). The catalog can be sorted by <b>Bump order</b>, <b>Newest threads</b> or <b>Most replies</b>, and searched.</li>
+      <li>Every post costs a little computing work (a <strong>proof of work</strong>), solved in the background while you type. Ephem shows how long it should take on your device. This is what keeps spam bots out; the board's host checks it, so it cannot be skipped.</li>
+      <li><b>sage</b> replies without bumping the thread.</li>
+      <li>A <b>trip label</b> (optional) signs your posts with a key derived from your saved identity, so others can tell your posts apart without knowing who you are. Without one, each post gets a fresh anonymous key.</li>
+      <li>If a board does not answer, it may be offline (the owner's tab is closed). <b>Try again on a fresh connection</b> helps when the host has just moved to another device.</li>
+      <li>Titles, subjects and posts that contain invisible characters or text-direction tricks are refused, so nothing can look like something else.</li>
+    </ul>
+    <h3>Running a board</h3>
+    <ul>
+      <li><b>My channels → ▦ New board</b>. Hosting needs <strong>desktop Chrome or Firefox</strong> with the tab kept open: phones, Safari and the installed app pause background tabs. The board accepts posts only while that tab is open; readers can still read it from mirrors.</li>
+      <li><strong>You publish whatever your board accepts</strong> and are responsible for it where you live. Spam and illegal content will arrive; only you can remove it, and only while the tab is open.</li>
+      <li>Moderation: delete posts (with <b>Undo</b>), <b>Mass delete</b> from a post number on, lock and pin threads, ban trips, and the switches under <b>Settings</b>: <b>Pause posting</b>, <b>New threads closed</b>, <b>Trips only</b>, <b>Approved trips only</b>, <b>Pre-moderation</b> (hold every post until you approve it), and an automatic flood response.</li>
+      <li><b>Proof of work per post</b> raises the cost of posting when you are flooded. <b>Mirrors you vouch for</b> and <b>See also</b> (links to other boards) are signed by the board.</li>
+      <li>One device hosts a board at a time; <b>Host this board here</b> moves it, with its posts, bans and switches.</li>
+    </ul>
+  </section>
+
+  <section id="settings">
+    <h2>8 · Settings worth knowing</h2>
+    <dl>
+      <dt>Send read receipts / typing notifications</dt><dd>Off means you neither send nor see them.</dd>
+      <dt>Notify me of new messages and posts</dt><dd>While Ephem is in the background. The notification never shows the text.</dd>
+      <dt>Tell me when a channel or board I follow comes back online</dt><dd>Checks its owner's address through Tor every 2 minutes while it is offline.</dd>
+      <dt>Addresses in my codes</dt><dd>Direct mode: what your codes reveal. <b>LAN only</b> for the same network, <b>Drop IPv6 addresses</b> if your VPN covers only IPv4.</dd>
+      <dt>Tor connection</dt><dd><b>Automatic</b> uses the Tor Project's Snowflake. <b>My own bridges</b> takes Snowflake bridge lines (from bridges.torproject.org, choose snowflake, or from whoever runs the bridge). Only Snowflake works in a web page. <b>Share my bridges</b> gives friends a link with them.</dd>
+      <dt>Code lifetime</dt><dd>5, 15 or 30 minutes.</dd>
+    </dl>
+  </section>
+
+  <section id="privacy">
+    <h2>9 · What is protected, and what is not</h2>
+    <div class="grid two">
+      <div>
+        <h3>Protected</h3>
+        <ul class="yes">
+          <li>Every chat and room is end-to-end encrypted. Ephem has no server that could read or store anything.</li>
+          <li>In Tor mode, nobody (not your peer, not a server) sees your IP address.</li>
+          <li>Close the tab and the chat is gone. Only a saved identity and contacts persist, encrypted with your passphrase.</li>
+          <li>Channel and board posts are checked by every reader: they cannot be forged or rolled back.</li>
+          <li>Updates never install themselves: a new version waits until you tap <b>Update</b>.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Not protected</h3>
+        <ul class="no">
+          <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address.</li>
+          <li>A peer can copy or screenshot anything you send. Channel and board posts are public and may be kept forever.</li>
+          <li>Messages travel only while both of you are online. There is no offline delivery.</li>
+          <li>The Snowflake volunteer proxy sees your IP address and that you use Tor, not whom you talk to.</li>
+          <li>A compromised device, browser or extension can see everything. You trust the code this site serves.</li>
+        </ul>
+      </div>
+    </div>
+    <p>Always compare the <b>Safety code</b> with people you did not meet in person: if it differs, someone may be in the middle. The technical details are in the <a href="https://github.com/darkcite/ephem/blob/main/docs/P2P-CHAT.md">specification</a>.</p>
+  </section>
+
+  <section id="trouble">
+    <h2>10 · When something goes wrong</h2>
+    <dl>
+      <dt>“No direct path between you and your peer”</dt><dd>Some networks (a VPN, a strict company or mobile network) cannot connect directly, and Ephem never uses a relay. Try another network, or use Tor mode on both sides.</dd>
+      <dt>Tor mode stays at “Connecting to Tor through Snowflake…”</dt><dd>The first connection can take a minute or two. If it never finishes, Tor may be blocked where you are: add your own Snowflake bridge lines in <b>Settings</b>.</dd>
+      <dt>“Ephem could not start” or an <b>Update</b> bar appears</dt><dd>A new version was published. Tap <b>Update</b>. If no bar appears, reload the page; if that does not help, clear this site's data in your browser (your saved key file is not affected) or open the link in a private window.</dd>
+      <dt>A code does not work</dt><dd>It may have expired (5 minutes by default) or been used already: ask for a new one. Make sure you open it in the same mode it was made for (Tor links open <code>tor.html</code>).</dd>
+      <dt>A channel or board does not load</dt><dd>Its owner's tab is probably closed. You see the last verified copy; turn on <b>Tell me when a channel or board I follow comes back online</b>. A first read through Tor can take up to a minute.</dd>
+      <dt>Links open in Safari, not in the installed app</dt><dd>iOS does that. Use <b>⌗ Code</b> to scan or paste the code inside the app.</dd>
+      <dt>Forgot the passphrase</dt><dd>It cannot be recovered, by design. Create a new identity and share your new contact card.</dd>
+    </dl>
+  </section>
+
+  <section id="words">
+    <h2>11 · Words used in Ephem</h2>
+    <dl>
+      <dt>Invite / answer</dt><dd>The two codes that start a direct-mode chat; Tor mode needs only the invite.</dd>
+      <dt>Safety code</dt><dd>A short number both screens show. If they match, nobody is in the middle.</dd>
+      <dt>Key file</dt><dd>Your saved identity and contacts, encrypted with your passphrase.</dd>
+      <dt>Contact card</dt><dd>A link that lets someone add you as a contact.</dd>
+      <dt>Onion address</dt><dd>An address inside Tor (ending in <code>.onion</code>) that hides where the computer is.</dd>
+      <dt>Snowflake / bridge</dt><dd>The way Ephem reaches Tor from a web page, through volunteer proxies.</dd>
+      <dt>Mirror</dt><dd>A copy of a channel or board served by someone other than its owner.</dd>
+      <dt>Proof of work</dt><dd>A small computation each board post costs, to keep spam out.</dd>
+      <dt>Trip</dt><dd>An optional pseudonymous signature on board posts.</dd>
+    </dl>
+  </section>
+
+  <p class="cta"><a class="start" href="app/">Open Ephem</a></p>
+</main>
+
+<footer>
+  <p><a href="./">Home</a> · <a href="https://github.com/darkcite/ephem">Source on GitHub</a> · <a href="https://polyformproject.org/licenses/noncommercial/1.0.0">PolyForm Noncommercial 1.0.0</a> · No cookies, no analytics, no third-party requests from this page.</p>
+</footer>
+</body>
+</html>
