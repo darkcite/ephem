@@ -67,7 +67,7 @@ await run(async ({ open }) => {
       await toHome(q);
       const t = Date.now();
       await call(p, name);
-      if (i === 0) row('Connect', 'click', '"Connecting to Alice through Tor…" with Cancel', /Connecting to Alice/.test(await text(p, '#note-title')) && await text(p, '#b-again') === 'Cancel', '', await text(p, '#v-note'));
+      if (i === 0) row('Connect', 'click', 'the chat opens: "Calling Alice through Tor", with the message field and Leave', /Calling Alice through Tor/.test(await text(p, '#log')) && await p.isVisible('#f-send') && await p.isVisible('#b-leave'), '', await text(p, '#log'));
       await chatUp(a, b);
       time('contact dial: Connect to both chats open', Date.now() - t);
       await say(p, `called ${i}`);
@@ -161,9 +161,9 @@ await run(async ({ open }) => {
     const t = Date.now();
     await call(b, 'Alice');
     await b.waitForTimeout(45_000);
-    const wait = await seen(b, '#v-note');
+    const wait = `${await text(b, '#peer-state')} ${await text(b, '#log')}`;
     row('Connect', 'to a contact that is offline, after 45 s', 'B is told that the contact cannot be reached yet and that Ephem keeps trying (attempt number)', /attempt|not reachable|offline|trying/i.test(wait), '', wait);
-    row('#b-again (Cancel)', 'offline contact', 'Cancel is offered', await b.isVisible('#b-again') && await text(b, '#b-again') === 'Cancel');
+    row('#b-leave', 'offline contact', 'Leave is offered', await b.isVisible('#b-leave'));
     await signInSlot(a, 'A');
     await isMe(a, h);
     const t2 = Date.now();
@@ -192,7 +192,7 @@ await run(async ({ open }) => {
     await toHome(a);
     await call(b, 'Alice');
     const t = Date.now();
-    await b.waitForFunction(() => !/Connecting to/.test(document.querySelector('#note-title')?.textContent), null, { timeout: 120_000 }).catch(() => {});
+    await b.waitForSelector('#v-note:not([hidden])', { timeout: 120_000 }).catch(() => {});
     time('one-sided contact: Connect to the notice', Date.now() - t);
     const end = await seen(b, '#v-note');
     row('Connect', 'only B saved the contact', 'B is told why (the other side must add you too)', /add|contact|card/i.test(end) && !/direct connection/.test(end), `chats on A: ${await a.locator('#chats li').count()}, notices: ${await seen(a, '#notices')}`, end);

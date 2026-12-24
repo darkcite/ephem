@@ -5,7 +5,7 @@
 // matrix row per control (UI_MATRIX=<file> appends JSON lines) and timings (UI_TIMES=<file>).
 import * as fs from 'node:fs';
 import { check, finish, launch, openCode, PASS, problems, toChats, toHome, toSettings, watch } from '../e2e_lib.mjs';
-import { T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
+import { connected, T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
 
 export const SUITE = (process.argv[1] || '').replace(/^.*e2e_ui_tor_|\.mjs$/g, '');
 export { T };
@@ -194,7 +194,7 @@ export async function paste(p, link) {
   await p.fill('#t-code', link);
   await p.click('#b-apply');
 }
-export const chatUp = (...ps) => Promise.all(ps.map((p) => p.waitForSelector('#v-chat:not([hidden])', { timeout: T })));
+export const chatUp = (...ps) => Promise.all(ps.map((p) => connected(p)));
 
 /** An invite of `a` opened by `b` (pasted); both chats are open. Returns ms. */
 export async function join(a, b) {

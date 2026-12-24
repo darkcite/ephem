@@ -39,6 +39,21 @@ pub const REKEY_FRAMES: u64 = 1 << 20;
 pub const HANDSHAKE_MS: u64 = 30_000;
 /// How often a Tor dialer repeats its first handshake over a new stream before it gives up (C-8).
 pub const FIRST_RETRIES: u8 = 3;
+/// A direct chat that goes on through Tor waits this long for the other person (§13.5): both have
+/// to choose it, and a first start of Tor can take minutes.
+pub const CONTINUE_WAIT_MS: u64 = 900_000;
+/// How long the search for a direct path may take once both sides have the codes. Chromium gives up
+/// after 15 s.
+const SEEK_MS: u64 = 45_000;
+/// Then the side that answered is offered Tor, while it goes on searching.
+const SEEK_SLOW_MS: u64 = 20_000;
+/// A contact host with messages the peer has not got starts to call it after this long: a dialer
+/// that is still there redials within a minute.
+pub const CALL_BACK_MS: u64 = 60_000;
+/// How often a contact dialer takes the peer's own call instead (both call at once): at most
+/// [`YIELDS`] per [`YIELD_WINDOW_MS`], the limit of unconfirmed dials in `tor_accept`'s rule 3.
+pub const YIELDS: u8 = 2;
+pub const YIELD_WINDOW_MS: u64 = 60_000;
 /// Answerer-side expiry tolerance for clock skew (§8.6).
 pub const SKEW_S: u32 = 120;
 /// READ is coalesced to at most one per second; TYPING refreshed every 3 s, cleared after 6 s.
@@ -256,6 +271,15 @@ pub enum Event<'a> {
     PeerHidden(bool),
     /// The path is gone; the chat waits for a resume code (§13 T3).
     Suspended,
+    /// Direct mode: both codes were exchanged and no path to the peer was found. The chat can go
+    /// on through Tor ([`Session::continue_over_tor`]) or be closed.
+    NoPath(ErrorCode),
+    /// Direct mode, for whoever answered the invite: no path for [`SEEK_SLOW_MS`]. Perhaps the
+    /// inviter has not applied the answer yet, so the search goes on; going on through Tor is
+    /// possible as after [`Event::NoPath`].
+    SlowPath,
+    /// The peer, a direct chat, told us its onion key ([`Session::contact_onion`]).
+    Onion,
     /// Chat closed: by the peer (GOODBYE), by an error, or by expiry.
     Closed(ErrorCode),
 }
@@ -287,6 +311,10 @@ pub struct Session {
     hello_rx: bool,
     /// The handshake of this path must be done by then (0 = none is running) (C-9).
     hs_deadline_ms: u64,
+    /// Direct mode: when the search for a path began (0 = not searching; set by the first tick),
+    /// and whether the user was told that it takes long.
+    seek_since_ms: u64,
+    seek_slow: bool,
     /// Frames of this path (both directions) when the keys were last changed (§10.1).
     rekey_base: u64,
     /// Ratchet, the path's offerer: our proposal, until the answer arrives.
@@ -371,6 +399,18 @@ pub struct Session {
     onion_pk: [u8; 32],
     /// The peer's onion service key: from the invite (dialer) or IK message 1 (host).
     peer_onion: [u8; 32],
+    /// The same from an ONION record of a direct chat (§7.5).
+    contact_onion: Option<[u8; 32]>,
+    /// A direct chat that went on through Tor (§13.5).
+    continued: bool,
+    /// Direct mode: the channel of the first path opened, so the key our code committed to may
+    /// have been used and must not serve a second handshake (F-01).
+    opened: bool,
+    /// A contact dialer that took the peer's own call and is its host until that handshake is
+    /// confirmed: the `invite_id` of our dial, to go back to dialling with.
+    yielded: Option<[u8; 16]>,
+    yields: u8,
+    yield_window_ms: u64,
 }
 
 #[inline]
@@ -442,6 +482,8 @@ impl Session {
             tx: [0; MAX_FRAME],
             hello_rx: false,
             hs_deadline_ms: 0,
+            seek_since_ms: 0,
+            seek_slow: false,
             rekey_base: 0,
             offer: None,
             fresh: None,
@@ -498,6 +540,12 @@ impl Session {
             tor: false,
             onion_pk: [0; 32],
             peer_onion: [0; 32],
+            contact_onion: None,
+            continued: false,
+            opened: false,
+            yielded: None,
+            yields: 0,
+            yield_window_ms: 0,
         }
     }
 
@@ -719,6 +767,8 @@ impl Session {
         s.invite_id = card_secret;
         s.remote = peer;
         s.peer_onion = peer_onion;
+        // Messages can be written before the first connection (§13.6), as member 1.
+        (s.me_idx, s.peer_idx) = (1, 0);
         s.state = State::Gathering;
         s
     }
@@ -746,7 +796,7 @@ impl Session {
     /// Re-encodes the host's Tor invite after a flag change. Not once it was used (its key is
     /// gone then): the invite's bytes are the Noise prologue of every later redial.
     fn encode_tor_invite(&mut self) {
-        if !self.tor || self.role != Role::Offerer || self.contact() || self.my_e.is_none() {
+        if !self.tor || self.role != Role::Offerer || self.continued || self.contact() || self.my_e.is_none() {
             return;
         }
         let code = Code {
@@ -808,10 +858,115 @@ impl Session {
         self.tor && &self.invite[..self.invite_len as usize] == CONTACT_PROLOGUE
     }
 
-    /// The peer's onion service key (Tor mode; kept with a contact, §28.7).
+    /// The onion service to dial (Tor mode).
     #[inline(always)]
     pub fn peer_onion(&self) -> [u8; 32] {
         self.peer_onion
+    }
+
+    /// The onion service of the peer's identity, to keep with a contact (§7.5, §28.7): known from
+    /// a Tor chat, or told in a direct one.
+    #[inline]
+    pub fn contact_onion(&self) -> Option<[u8; 32]> {
+        self.contact_onion.or((self.tor && !self.continued).then_some(self.peer_onion))
+    }
+
+    /// Direct chat (also one that went on through Tor): tells the peer our onion key, so that it
+    /// can call us through Tor without a code (§7.5). Only for a peer saved as a contact: nobody
+    /// else's calls are taken. In a Tor chat the handshake has done it.
+    pub fn send_onion(&mut self, now_ms: u64, onion: &[u8; 32], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.connected() || (self.tor && !self.continued) || self.transfer || self.code_flags & flags::GROUP != 0 {
+            return Ok(());
+        }
+        self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::ONION, rflags::IGNORABLE, onion))
+    }
+
+    /// Whether this chat may go on through Tor (§13.5): a direct 1:1 chat that lost its path, or
+    /// never found one after both codes were exchanged.
+    pub fn can_continue(&self) -> bool {
+        let stuck = match self.state {
+            State::Connecting | State::Suspended => self.ever_connected || !self.opened,
+            State::Gathering | State::AwaitingAnswer => self.ever_connected,
+            State::Connected => self.degraded,
+            State::Closed => false,
+        };
+        stuck && !self.tor && !self.transfer && self.code_flags & flags::GROUP == 0
+    }
+
+    /// The direct chat goes on through Tor (§13.5), as if from a TOR_INVITE both already have. The
+    /// meeting point, prologue and invite id come from [`Identity::continue_seeds`], so nothing
+    /// new is exchanged. Returns the seed of the meeting point's onion service; the side that is
+    /// [`Role::Offerer`] afterwards hosts it, the other one dials it.
+    ///
+    /// The codes' answerer hosts: its answer committed to the ephemeral key of its message 2
+    /// (F-01), which has not been used while no channel opened, and the offerer holds that
+    /// commitment. So the safety code is as hard to forge as with a TOR_INVITE. Of a chat that was
+    /// connected the keys are pinned, and the same person hosts.
+    pub fn continue_over_tor(&mut self, id: &Identity, now_ms: u64) -> Result<[u8; 32], ErrorCode> {
+        if !self.can_continue() {
+            return Err(ErrorCode::NotPermitted);
+        }
+        let hosts = if self.ever_connected { self.me_idx == 1 } else { self.role == Role::Answerer };
+        let [seed, prologue, invite_id] = id.continue_seeds(&self.remote, &self.room_id);
+        self.drop_path();
+        if self.ever_connected {
+            self.my_e = None;
+            self.their_commit = None;
+        }
+        self.tor = true;
+        self.continued = true;
+        self.resume = false;
+        self.role = if hosts { Role::Offerer } else { Role::Answerer };
+        self.invite[..prologue.len()].copy_from_slice(&prologue);
+        self.invite_len = prologue.len() as u16;
+        self.answer_len = 0;
+        self.invite_id.copy_from_slice(&invite_id[..16]);
+        self.peer_onion = Identity::onion_pk_of(&seed);
+        self.expires_at = ((now_ms + CONTINUE_WAIT_MS) / 1000) as u32;
+        // The grace of a suspended chat, from now on and as long as CONTINUE_WAIT_MS.
+        self.suspended_at_ms = now_ms + CONTINUE_WAIT_MS - SUSPEND_GRACE_MS;
+        self.state = if hosts && !self.ever_connected { State::AwaitingAnswer } else { State::Suspended };
+        Ok(seed)
+    }
+
+    /// We are calling a contact and are not connected (also while we answer its own call).
+    pub fn calling(&self) -> bool {
+        self.contact() && !matches!(self.state, State::Connected | State::Closed) && (self.role == Role::Answerer || self.yielded.is_some())
+    }
+
+    /// Messages are waiting for a contact: the chat goes on trying until they are delivered or
+    /// the user closes it (§13.6).
+    #[inline]
+    fn waits(&self) -> bool {
+        self.contact() && self.pending_count() > 0
+    }
+
+    /// The host of a contact chat whose dialer stayed away with messages waiting for it: from now
+    /// on we dial (the peer's tab was closed, so nobody else will). False: nothing to do.
+    pub fn call_back(&mut self, now_ms: u64) -> bool {
+        let due = self.role == Role::Offerer && self.ever_connected && self.state == State::Suspended && self.waits();
+        if !due || now_ms.saturating_sub(self.suspended_at_ms) < CALL_BACK_MS {
+            return false;
+        }
+        self.role = Role::Answerer;
+        self.invite_id = [0; 16];
+        true
+    }
+
+    /// Whether a contact dialer takes the peer's own call now. Both may call at once: while our
+    /// message 1 is on its way (Connecting), only the one with the smaller key gives way, so
+    /// exactly one of the two calls goes through.
+    fn may_yield(&mut self, now_ms: u64) -> bool {
+        let gives_way = match self.state {
+            State::Gathering | State::Suspended => true,
+            State::Connecting => self.local < self.remote,
+            _ => false,
+        };
+        if now_ms.saturating_sub(self.yield_window_ms) >= YIELD_WINDOW_MS {
+            self.yield_window_ms = now_ms;
+            self.yields = 0;
+        }
+        gives_way && self.contact() && self.yields < YIELDS
     }
 
     /// Tor mode, the dialer: prepares a (new) stream to the host: the first one, or a redial
@@ -883,12 +1038,17 @@ impl Session {
     /// neither lets her choose after seeing the other code. An invite serves one handshake, so
     /// there each try costs a new pair of codes.
     pub fn tor_accept(&mut self, id: &Identity, now_ms: u64, frame: &[u8], allow: impl Fn(&PeerId) -> bool, sink: &mut impl FnMut(Event<'_>)) -> Result<bool, ErrorCode> {
-        if !self.tor || self.role != Role::Offerer || self.state == State::Closed {
+        if !self.tor || self.state == State::Closed {
+            return Ok(false);
+        }
+        // We dial this contact ourselves, and it called us: its call may be the one that counts.
+        let yields = self.role == Role::Answerer;
+        if yields && !self.may_yield(now_ms) {
             return Ok(false);
         }
         // Before the first connection: nobody dialled yet, or a dialer is known (`first_hh`) that
         // has not proved it got message 2.
-        let first = !self.ever_connected && self.first_hh.is_none();
+        let first = !yields && !self.ever_connected && self.first_hh.is_none();
         if first && (self.state != State::AwaitingAnswer || (now_ms / 1000) as u32 > self.expires_at) {
             return Ok(false);
         }
@@ -898,7 +1058,7 @@ impl Session {
         }
         // The dialer lost message 2 and repeats message 1 (C-8): the same answer. The transport
         // keys have sealed and opened nothing yet, so they still fit.
-        if !self.ever_connected && self.m1_len != 0 && *frame == self.m1[..self.m1_len as usize] {
+        if !yields && !self.ever_connected && self.m1_len != 0 && *frame == self.m1[..self.m1_len as usize] {
             self.state = State::Connecting;
             self.hs_deadline_ms = now_ms + HANDSHAKE_MS;
             self.last_rx_ms = now_ms;
@@ -925,9 +1085,11 @@ impl Session {
         let (invite_id, rest) = payload.split_at(16);
         let (onion, commit) = rest.split_at(32);
         // Connected through our card, the peer's next session dials as a plain contact.
-        let named = *invite_id == self.invite_id || (contact && self.ever_connected && *invite_id == [0; 16]);
-        let same_dial = self.ever_connected || !contact || *commit == self.dial_commit[..];
-        if !named || (!first && (remote != self.remote || !same_dial)) || remote == self.local || !allow(&remote) {
+        let named = yields || *invite_id == self.invite_id || (contact && self.ever_connected && *invite_id == [0; 16]);
+        let same_dial = first || yields || self.ever_connected || !contact || *commit == self.dial_commit[..];
+        // A continued direct chat knows its peer before the first connection too.
+        let pinned = !first || self.continued;
+        if !named || !same_dial || (pinned && remote != self.remote) || remote == self.local || !allow(&remote) {
             return Ok(false);
         }
         if self.state == State::Connected {
@@ -936,7 +1098,17 @@ impl Session {
         self.drop_path();
         self.remote = remote;
         self.peer_onion.copy_from_slice(onion);
+        if yields {
+            // Our own dial ends here: its nonce was never revealed.
+            self.yielded = Some(self.invite_id);
+            self.yields += 1;
+            self.role = Role::Offerer;
+            self.nonce = None;
+            self.m1_len = 0;
+        }
         if contact {
+            // The same dialer may come back with this one.
+            self.invite_id.copy_from_slice(invite_id);
             self.dial_commit.copy_from_slice(commit);
         }
         self.my_e = None;
@@ -1087,10 +1259,18 @@ impl Session {
     }
 
     fn arm_handshake(&mut self, id: &Identity) -> Result<(), ErrorCode> {
-        // Each code serves one handshake, so the committed key is used once.
+        // Each code serves one handshake, so the committed key is used once. The first path keeps
+        // it until its channel opens: without a path the handshake may be the one over Tor.
+        let keep = !self.ever_connected;
         let c = match self.role {
-            Role::Offerer => Commitment::Theirs(self.their_commit.take().ok_or(ErrorCode::CryptoFailed)?),
-            Role::Answerer => Commitment::Mine(self.my_e.take().ok_or(ErrorCode::CryptoFailed)?),
+            Role::Offerer => {
+                let h = self.their_commit.ok_or(ErrorCode::CryptoFailed)?;
+                if !keep {
+                    self.their_commit = None;
+                }
+                Commitment::Theirs(h)
+            }
+            Role::Answerer => Commitment::Mine(if keep { self.my_e.clone() } else { self.my_e.take() }.ok_or(ErrorCode::CryptoFailed)?),
         };
         let hs = Handshake::new(
             id,
@@ -1109,7 +1289,7 @@ impl Session {
 
     /// Starts a new path of this chat with us as offerer; build the RESUME_INVITE next.
     pub fn resume_invite(&mut self, invite_id: [u8; 16], expires_at: u32) -> Result<(), ErrorCode> {
-        if !self.ever_connected || self.state == State::Closed {
+        if !self.ever_connected || self.tor || self.state == State::Closed {
             return Err(ErrorCode::NotPermitted);
         }
         self.drop_path();
@@ -1129,7 +1309,7 @@ impl Session {
         if c.kind != Kind::ResumeInvite {
             return Err(ErrorCode::InvalidInvite);
         }
-        if !self.ever_connected || self.state == State::Closed || c.room_id != self.room_id {
+        if !self.ever_connected || self.tor || self.state == State::Closed || c.room_id != self.room_id {
             return Err(ErrorCode::InvalidRoom);
         }
         if c.static_pk != self.remote.0 {
@@ -1153,6 +1333,8 @@ impl Session {
         self.tr = None;
         self.hello_rx = false;
         self.hs_deadline_ms = 0;
+        self.seek_since_ms = 0;
+        self.seek_slow = false;
         self.rekey_base = 0;
         self.offer = None;
         self.fresh = None;
@@ -1162,28 +1344,75 @@ impl Session {
         self.sdp_version = 2;
     }
 
+    /// Direct mode: the codes were exchanged and no channel has opened on this path yet.
+    #[inline]
+    fn seeking(&self) -> bool {
+        self.state == State::Connecting && !self.tor && self.hs_deadline_ms == 0
+    }
+
+    /// We answered a code and cannot know whether the other side has applied our answer. Until it
+    /// does, its router may drop our packets, so a failed ICE check proves nothing yet: the browser
+    /// keeps answering checks, and the path still comes up once the other side starts.
+    pub fn awaits_offerer(&self) -> bool {
+        self.seeking() && self.role == Role::Answerer
+    }
+
+    /// The browser does not always report that ICE found nothing (no usable pair: it stays
+    /// "new"), so the search has an end of its own: [`SEEK_MS`] once both sides have the codes. The
+    /// answerer waits as long as its answer may still be applied.
+    fn seek(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) {
+        if self.seek_since_ms == 0 {
+            self.seek_since_ms = now_ms;
+        }
+        let from = if self.role == Role::Answerer { self.seek_since_ms.max(self.expires_at as u64 * 1000) } else { self.seek_since_ms };
+        if now_ms >= from + SEEK_MS {
+            self.path_lost(now_ms, ErrorCode::NoDirectPath, sink);
+        } else if !self.seek_slow && self.role == Role::Answerer && now_ms >= self.seek_since_ms + SEEK_SLOW_MS && self.can_continue() && !self.ever_connected {
+            self.seek_slow = true;
+            sink(Event::SlowPath);
+        }
+    }
+
     /// The adapter lost the path (DataChannel closed or ICE failed). Before the first connection
     /// this ends the chat with `reason`; afterwards the chat is SUSPENDED and can be resumed.
     ///
     /// Tor, before the first connection (C-8): the host goes on waiting for its dialer; the
-    /// dialer is SUSPENDED too (it dials again), up to [`FIRST_RETRIES`] times.
+    /// dialer is SUSPENDED too (it dials again), up to [`FIRST_RETRIES`] times, or as long as
+    /// messages wait. Direct mode, codes exchanged but no channel ever opened: the chat waits for
+    /// the user's choice to go on through Tor (`Event::NoPath`).
     pub fn path_lost(&mut self, now_ms: u64, reason: ErrorCode, sink: &mut impl FnMut(Event<'_>)) {
         if self.state == State::Closed || self.state == State::Suspended {
             return;
         }
-        if !self.ever_connected {
+        if let Some(dial) = self.yielded.take() {
+            // The peer's call that we took did not work out: we dial again ourselves.
+            self.role = Role::Answerer;
+            self.invite_id = dial;
+            if !self.ever_connected {
+                self.first_hh = None;
+                self.m1_len = 0;
+            }
+            self.drop_path();
+        } else if !self.ever_connected {
+            if self.state == State::Connecting && self.can_continue() {
+                self.drop_path();
+                self.suspended_at_ms = now_ms;
+                self.state = State::Suspended;
+                sink(Event::NoPath(reason));
+                return;
+            }
             if self.tor && self.role == Role::Offerer {
                 // `tr` stays: it has not carried a frame and belongs to the kept message 2.
                 self.state = State::AwaitingAnswer;
                 self.hs_deadline_ms = 0;
                 return;
             }
-            if !(self.tor && self.state == State::Connecting && self.first_tries < FIRST_RETRIES) {
+            if !(self.tor && self.state == State::Connecting && (self.first_tries < FIRST_RETRIES || self.waits())) {
                 self.fail(reason, sink);
                 return;
             }
             // `hs` stays: it waits for message 2 to the message 1 we repeat.
-            self.first_tries += 1;
+            self.first_tries = self.first_tries.saturating_add(1);
             self.hs_deadline_ms = 0;
         } else {
             self.drop_path();
@@ -1199,7 +1428,7 @@ impl Session {
     /// The handshake of the current path failed with `e`. A suspended chat goes back to waiting
     /// for its peer (P-1): a bad resume must not end a chat that both people still hold.
     fn handshake_failed(&mut self, now_ms: u64, e: ErrorCode, sink: &mut impl FnMut(Event<'_>)) {
-        if self.ever_connected { self.path_lost(now_ms, e, sink) } else { self.fail(e, sink) }
+        if self.ever_connected || self.yielded.is_some() { self.path_lost(now_ms, e, sink) } else { self.fail(e, sink) }
     }
 
     // ---- transport ----
@@ -1217,6 +1446,7 @@ impl Session {
             (false, Role::Offerer) => self.send_handshake(0, now_ms, sink),
             (false, Role::Answerer) => Ok(()),
         };
+        self.opened = true;
         self.hs_deadline_ms = now_ms + HANDSHAKE_MS;
         if let Err(e) = res {
             self.handshake_failed(now_ms, e, sink);
@@ -1327,6 +1557,7 @@ impl Session {
         self.rekey_at_ms = now_ms + REKEY_MS;
         // Both sides start a connection as visible; a change is told at the next tick.
         (self.hidden, self.told_hidden) = (false, false);
+        self.yielded = None;
         let resumed = self.ever_connected;
         if !resumed {
             self.ever_connected = true;
@@ -1336,8 +1567,13 @@ impl Session {
             self.first_hh = None;
             self.m1_len = 0;
             if self.room.is_none() {
-                self.me_idx = if self.role == Role::Offerer { 0 } else { 1 };
-                self.peer_idx = 1 - self.me_idx;
+                let me = if self.role == Role::Offerer { 0 } else { 1 };
+                if me != self.me_idx {
+                    // What a contact dialer wrote before the peer called it instead (§13.6).
+                    self.pending.renumber(me);
+                    self.own_timers.renumber(me);
+                }
+                (self.me_idx, self.peer_idx) = (me, 1 - me);
             }
         }
         let sas = *self.sas.get_or_insert(sas);
@@ -1552,6 +1788,8 @@ impl Session {
                     if r.remaining() != 0 || frames > self.tr.as_ref().map_or(0, Transport::tx_seq) || !self.pending.ack(seq) {
                         return Err(Bad);
                     }
+                    // A deleted message right behind the acknowledged ones waits for nothing.
+                    self.pending.trim();
                     self.ops.confirm(frames);
                     if self.peer_caps & caps::READ == 0 {
                         self.own_timers.start_upto(seq, now_ms);
@@ -1637,6 +1875,10 @@ impl Session {
                         return Err(Bad);
                     }
                     sink(Event::Room { rtype: rec.rtype, body: rec.body });
+                }
+                rtype::ONION if !self.transfer && self.code_flags & flags::GROUP == 0 => {
+                    self.contact_onion = Some(rec.body.try_into().map_err(|_| Bad)?);
+                    sink(Event::Onion);
                 }
                 rtype::SIGNAL_OFFER | rtype::SIGNAL_ANSWER => {
                     let n = r.u8().ok_or(Bad)?;
@@ -1856,12 +2098,19 @@ impl Session {
 
     // ---- user actions ----
 
+    /// Whether messages can be written: from the first connection on, and to a contact we dial
+    /// before it too (they go out when it answers, §13.6).
+    #[inline]
+    fn writable(&self) -> bool {
+        self.state != State::Closed && (self.ever_connected || self.calling())
+    }
+
     fn queue(&mut self, now_ms: u64, h: OutHeader, text: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<u64, ErrorCode> {
         let OutHeader { at, rf, ttl_s, reply } = h;
         if self.transfer || self.me_observer() {
             return Err(ErrorCode::NotPermitted);
         }
-        if !self.ever_connected || self.state == State::Closed {
+        if !self.writable() {
             return Err(ErrorCode::PeerOffline);
         }
         let seq = match at {
@@ -1965,7 +2214,7 @@ impl Session {
         if own && (msg.seq == 0 || msg.seq > self.pending.last()) {
             return Err(ErrorCode::NotPermitted);
         }
-        if !self.ever_connected || self.state == State::Closed {
+        if !self.writable() {
             return Err(ErrorCode::PeerOffline);
         }
         let reached = !own || self.pending.get(msg.seq).is_none_or(|s| s.sent);
@@ -2173,7 +2422,7 @@ impl Session {
                     self.state = State::Suspended;
                     sink(Event::Suspended);
                 } else {
-                    self.fail(ErrorCode::ExpiredInvite, sink);
+                    self.fail(if self.continued { ErrorCode::PeerOffline } else { ErrorCode::ExpiredInvite }, sink);
                 }
                 return;
             }
@@ -2181,7 +2430,11 @@ impl Session {
                 self.path_lost(now_ms, ErrorCode::ConnectionTimeout, sink);
                 return;
             }
-            State::Suspended if now_ms.saturating_sub(self.suspended_at_ms) >= SUSPEND_GRACE_MS => {
+            State::Connecting if self.seeking() => {
+                self.seek(now_ms, sink);
+                return;
+            }
+            State::Suspended if now_ms.saturating_sub(self.suspended_at_ms) >= SUSPEND_GRACE_MS && !self.waits() => {
                 self.close_local();
                 sink(Event::Closed(ErrorCode::PeerOffline));
                 return;
@@ -2250,6 +2503,7 @@ impl Session {
         self.my_e = None;
         self.their_commit = None;
         self.nonce = None;
+        self.yielded = None;
         self.first_hh = None;
         self.m1_len = 0;
         self.xfer.fill(0);

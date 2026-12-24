@@ -298,6 +298,8 @@ function numberFloor(e) {
   return e.next_no + 120 * Math.max(0, Math.ceil((e.until - e.updated) / 60));
 }
 
+const ownOnScreen = (i) => current?.own === i && ctx.paneOnScreen('v-board-own', 'v-board-away');
+
 async function takeOver(i) {
   const o = owned.find((x) => x.i === i);
   if (!o || o.taking) return;
@@ -318,7 +320,7 @@ async function takeOver(i) {
     await channels.vaultApi.publishBoards(b).catch((e) => console.info('vault:', e?.message || e));
     scheduleRenew();
     renderOwned();
-    showOwn(i);
+    if (ownOnScreen(i)) showOwn(i);
   } catch (e) {
     $('ba-state').textContent = `The board could not be read from your other device or its mirrors (${e?.message || e}). You can continue it here without its posts: numbers continue, its threads come back if a mirror still has them.`;
     $('b-ba-continue').hidden = false;
@@ -341,7 +343,8 @@ async function continueHere(i) {
     claimedAt.set(i, Date.now());
     await channels.vaultApi.publishBoards(b).catch(() => {});
     scheduleRenew();
-    showOwn(i);
+    renderOwned();
+    if (ownOnScreen(i)) showOwn(i);
   } catch (err) {
     ctx.error(`The board could not continue here: ${err?.message || err}`);
   }
@@ -353,7 +356,7 @@ function standDown(i, why) {
   const o = owned.find((x) => x.i === i);
   if (o) Object.assign(o, { onion: '', away: true, why });
   renderOwned();
-  if (current?.own === i) showAway(o);
+  if (ownOnScreen(i)) showAway(o);
 }
 
 function showAway(o) {

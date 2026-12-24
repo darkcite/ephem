@@ -187,10 +187,36 @@ impl Identity {
         derive(&self.seed, &info)
     }
 
+    /// A direct chat that goes on through Tor (§13.5): `[onion service seed, Noise prologue,
+    /// invite id]`, each `HKDF(DH(our key, peer key), "p2pchat/continue-…/" ‖ room id ‖ min ‖ max)`
+    /// of the two PeerIds. Both people derive the same three from the codes they exchanged, and
+    /// nobody else can: no new code is needed. The caller wipes the seed.
+    pub fn continue_seeds(&self, peer: &PeerId, room_id: &[u8; 16]) -> [[u8; 32]; 3] {
+        let mine = self.peer_id();
+        let (lo, hi) = if mine.0 <= peer.0 { (&mine, peer) } else { (peer, &mine) };
+        let mut dh = self.dh(peer);
+        let mut info = [0u8; 27 + 16 + 64];
+        let mut one = |label: &[u8; 27]| {
+            info[..27].copy_from_slice(label);
+            info[27..43].copy_from_slice(room_id);
+            info[43..75].copy_from_slice(&lo.0);
+            info[75..].copy_from_slice(&hi.0);
+            derive(&dh, &info)
+        };
+        let out = [one(b"p2pchat/continue-onion-key/"), one(b"p2pchat/continue-prologue-/"), one(b"p2pchat/continue-invite-id/")];
+        dh.zeroize();
+        out
+    }
+
+    /// The onion service public key of `seed` (an Ed25519 seed).
+    pub fn onion_pk_of(seed: &[u8; 32]) -> [u8; 32] {
+        ed25519_dalek::SigningKey::from_bytes(seed).verifying_key().to_bytes()
+    }
+
     /// The onion service public key (the `.onion` address is its base32 form).
     pub fn onion_pk(&self) -> [u8; 32] {
         let mut s = self.onion_secret();
-        let pk = ed25519_dalek::SigningKey::from_bytes(&s).verifying_key().to_bytes();
+        let pk = Self::onion_pk_of(&s);
         s.zeroize();
         pk
     }

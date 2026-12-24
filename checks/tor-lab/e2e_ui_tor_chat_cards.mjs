@@ -108,7 +108,7 @@ await run(async ({ base, open }) => {
     const q = await textIs(a, '#card-req-text', /Bob/, 15_000);
     row('#card-req', 'B connects with the card', 'A is asked, with B\'s name; no chat, no field yet', /Bob.*from your contact card/.test(q) && await a.isHidden('#log') && await a.isHidden('#f-send'), q);
     // What B may do meanwhile.
-    await b.waitForSelector('#v-chat:not([hidden])', { timeout: T });
+    await chatUp(b);
     const bsees = await seen(b, '#chat-slot');
     row('#card-req', 'on B while A decides', 'B is told that A must accept first', /accept|waiting|asked/i.test(bsees), '', bsees);
     await say(b, 'hello?');

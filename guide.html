@@ -62,7 +62,7 @@
         <tr><th>Starting a chat</th><td>Two codes: an invite and an answer</td><td>One code, no answer</td></tr>
         <tr><th>Speed</th><td>Fast: browser to browser</td><td>About 0.5–2 s per message; the first connection can take a minute</td></tr>
         <tr><th>Saved contacts</th><td>Need a new invite each time</td><td><b>Connect</b> without any code, if you are in each other's contacts</td></tr>
-        <tr><th>Both sides</th><td>Your peer uses direct mode too</td><td>Your peer uses Tor mode too</td></tr>
+        <tr><th>Both sides</th><td>Your peer uses direct mode too. If no direct path exists, the chat can go on through Tor</td><td>Your peer uses Tor mode too</td></tr>
       </tbody>
     </table>
     <p>Rule of thumb: <strong>use Tor mode</strong> unless speed matters more than hiding where you are. Channels and boards always go through Tor, even when you open them from direct mode (Ephem then downloads its Tor part once, about 2 MB; your chats stay direct).</p>
@@ -77,10 +77,13 @@
       <li><b>⏱</b> sets self-destructing messages: off, 5 s, 30 s, 1 min, 5 min, 1 h or 1 day. It changes the timer for everyone in the chat, for messages sent from then on.</li>
       <li>Ticks show delivery and, if both of you allow it, that the message was read.</li>
       <li><b>ⓘ</b> shows how you are connected and, in direct mode, what your peer can see of you (<b>Show addresses</b>).</li>
-      <li><b>＋ Add to contacts</b> keeps their key and name (it needs a saved identity, see <a href="#identity">identity</a>). To call each other later without a code, you both have to do this, and use Tor mode.</li>
+      <li><b>＋ Add to contacts</b> keeps their key and name (it needs a saved identity, see <a href="#identity">identity</a>). To call each other later without a code, you both have to do this, and use Tor mode. It does not matter in which mode you met.</li>
     </ul>
     <h3>If the connection drops</h3>
-    <p>In direct mode a network change (Wi-Fi to mobile data, for example) can break the path. Ephem shows <b>Direct path lost</b>: one of you taps <b>Create reconnect code</b>, the other scans or pastes it and sends back the code it shows. Your messages, including unsent ones, are kept for 10 minutes. In Tor mode Ephem reconnects by itself; <b>Reconnect now</b> skips the wait.</p>
+    <p>In direct mode a network change (Wi-Fi to mobile data, for example) can break the path. Ephem shows <b>Direct path lost</b>. The easy way: both of you tap <b>Continue through Tor</b>; no code is needed, but the chat gets slower. To stay direct, one of you taps <b>Create reconnect code</b>, the other scans or pastes it and sends back the code it shows. Your messages, including unsent ones, are kept for 10 minutes. In Tor mode Ephem reconnects by itself; <b>Reconnect now</b> skips the wait.</p>
+    <h3 id="away">Writing to someone who is away</h3>
+    <p>In Tor mode, tap <b>Connect</b> next to a contact and write, even if they are offline. Your messages wait (🕓) and are sent once both of you are online, minutes or hours later. <strong>They exist only in your open tab</strong>: keep it open. You can still edit or delete them. If you close the tab, they are gone.</p>
+    <p>The contact list shows who is <b>Online</b>. Ephem looks every 3 minutes while it is on your screen.</p>
     <h3>Leaving</h3>
     <p><b>Leave</b>, or closing the tab, ends the chat for good. Nothing is stored anywhere: not on a server (there is none), not on your device. You can have up to 16 chats and rooms open at once.</p>
     <p class="note">Codes expire after 5 minutes by default (5, 15 or 30 in <b>Settings</b>). An invite works only once.</p>
@@ -167,6 +170,7 @@
       <dt>Tell me when a channel or board I follow comes back online</dt><dd>Checks its owner's address through Tor every 2 minutes while it is offline. In direct mode this starts once you open <b>Following</b> or <b>My channels</b>.</dd>
       <dt>Addresses in my codes</dt><dd>Direct mode: what your codes reveal. <b>LAN only</b> for the same network, <b>Drop IPv6 addresses</b> if your VPN covers only IPv4.</dd>
       <dt>Tor connection</dt><dd><b>Automatic</b> uses the Tor Project's Snowflake. <b>My own bridges</b> takes Snowflake bridge lines (from bridges.torproject.org, choose snowflake, or from whoever runs the bridge). Only Snowflake works in a web page. <b>Share my bridges</b> gives friends a link with them.</dd>
+      <dt>Show which contacts are online</dt><dd>Tor mode. Looking contacts up tells their Ephem that somebody who knows their address is there, not who. Switch it off if you do not want that.</dd>
       <dt>Code lifetime</dt><dd>5, 15 or 30 minutes.</dd>
     </dl>
   </section>
@@ -190,7 +194,7 @@
         <ul class="no">
           <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address.</li>
           <li>A peer can copy or screenshot anything you send. Channel and board posts are public and may be kept forever; the ones you publish or mirror are also stored unencrypted in your browser.</li>
-          <li>Messages travel only while both of you are online. There is no offline delivery.</li>
+          <li>Messages travel only while both of you are online. For someone who is away they wait in your open tab (see <a href="#away">above</a>), never on a server.</li>
           <li>The Snowflake volunteer proxy sees your IP address and that you use Tor, not whom you talk to.</li>
           <li>A compromised device, browser or extension can see everything. You trust the code this site serves.</li>
         </ul>
@@ -202,7 +206,7 @@
   <section id="trouble">
     <h2>10 · When something goes wrong</h2>
     <dl>
-      <dt>“No direct path between you and your peer”</dt><dd>Some networks (a VPN, a strict company or mobile network) cannot connect directly, and Ephem never uses a relay. Try another network, or use Tor mode on both sides.</dd>
+      <dt>“No direct path between you and your peer”</dt><dd>Some networks (a VPN, a strict company or mobile network) cannot connect directly, and Ephem never uses a relay. Both of you tap <b>Continue through Tor</b>: the chat goes on without a new code. Or try another network.</dd>
       <dt>Tor mode stays at “Connecting to Tor through Snowflake…”</dt><dd>The first connection can take a minute or two. If it never finishes, Tor may be blocked where you are: add your own Snowflake bridge lines in <b>Settings</b>.</dd>
       <dt>“Ephem could not start” or an <b>Update</b> bar appears</dt><dd>A new version was published. Tap <b>Update</b>. If no bar appears, reload the page after a minute; if that does not help, open Ephem in a private window. Clearing this site's data also works, but it <strong>deletes the identities remembered here, your channels and your boards</strong>: only do it if you have your key file and a channel backup.</dd>
       <dt>A code does not work</dt><dd>It may have expired (5 minutes by default) or been used already: ask for a new one. An answer or reconnect code must be opened in the tab that is waiting for it.</dd>

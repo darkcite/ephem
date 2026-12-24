@@ -10,7 +10,7 @@
 //
 // Needs `checks/tor-lab/lab.sh up` and `./build.sh`; LIVE=1 for the real Tor network.
 import { check, finish, launch, msgWith, PASS, problems, toAdd, toChats, toHome, toSettings, watch, openCode } from '../e2e_lib.mjs';
-import { T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
+import { connected, T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
 
 const srv = await serveTor();
 const base = `http://127.0.0.1:${srv.address().port}/app`;
@@ -101,12 +101,13 @@ try {
   await toChats(a);
   const stale = await a.waitForSelector('#card-req:not([hidden]), #v-chat:not([hidden])', { timeout: 60_000 }).then(() => false, () => true);
   check('after a reset, an old card opens nothing', stale);
+  if (await c.isVisible('#b-leave')) await c.click('#b-leave');
   await c.click('#b-again');
 
   // Bob is a contact now: a plain contact dial (no card secret, no prompt).
   const t2 = Date.now();
   await connectTo(b, 'Alice');
-  await Promise.all([a, b].map((p) => p.waitForSelector('#v-chat:not([hidden])', { timeout: T })));
+  await Promise.all([a, b].map((p) => connected(p)));
   check('Bob reconnects as a contact: no prompt this time', await a.isHidden('#card-req'), `${Date.now() - t2} ms`);
   check('no page errors or CSP violations', unexpected(problems).length === 0, unexpected(problems).join(' | '));
 } catch (e) {

@@ -9,7 +9,7 @@
 // Needs `checks/tor-lab/lab.sh up` and `./build.sh`; LIVE=1 runs it on the real Tor network
 // instead (tor_env.mjs).
 import { check, finish, launch, msgWith, PASS, problems, toChats, toHome, toSettings, watch, openCode } from '../e2e_lib.mjs';
-import { T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
+import { connected, T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
 
 const srv = await serveTor();
 const base = `http://127.0.0.1:${srv.address().port}/app`;
@@ -160,7 +160,7 @@ try {
   check('contact saved from a Tor chat offers "Connect"', await connect.isVisible());
   const t3 = Date.now();
   await connect.click();
-  await Promise.all([a, b].map((p) => p.waitForSelector('#v-chat:not([hidden])', { timeout: T })));
+  await Promise.all([a, b].map((p) => connected(p)));
   await toChats(b);
   await b.fill('#t-msg', 'called you');
   await b.press('#t-msg', 'Enter');

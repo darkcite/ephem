@@ -178,6 +178,11 @@ impl ChannelApp {
         st.id = id;
         st.label = label.to_owned();
     }
+
+    /// The page's Tor client, once started (a direct chat that goes on through Tor uses it).
+    pub fn tor_client(&self) -> Option<Rc<Tor>> {
+        self.st.borrow().tor.borrow().clone()
+    }
 }
 
 impl Default for ChannelApp {

@@ -39,6 +39,14 @@ export class App {
         return ret >>> 0;
     }
     /**
+     * Whether the selected chat can go on through Tor (it has no direct path).
+     * @returns {boolean}
+     */
+    can_continue_tor() {
+        const ret = wasm.app_can_continue_tor(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Expiry of our current card (Unix seconds; 0 = never or no card).
      * @returns {number}
      */
@@ -183,6 +191,24 @@ export class App {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export5(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * The selected chat goes on through Tor. Returns `1 (we host) or 0 (we dial) ‖ seed` for
+     * `Tunnel`, or nothing (ERROR says why). The page wipes it.
+     * @returns {Uint8Array}
+     */
+    continue_tor() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.app_continue_tor(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -855,6 +881,36 @@ export class App {
         wasm.app_tick(this.__wbg_ptr, hidden);
     }
     /**
+     * A frame of stream `sid` for chat `chat`. The first one of a stream we host decides whether
+     * the chat takes it (`Session::tor_accept`).
+     * @param {number} chat
+     * @param {number} sid
+     * @param {Uint8Array} frame
+     */
+    tunnel_frame(chat, sid, frame) {
+        try {
+            wasm.app_tunnel_frame(this.__wbg_ptr, chat, sid, addBorrowedObject(frame));
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * Stream `sid` of chat `chat` ended. The Tor part dials again by itself.
+     * @param {number} chat
+     * @param {number} sid
+     */
+    tunnel_lost(chat, sid) {
+        wasm.app_tunnel_lost(this.__wbg_ptr, chat, sid);
+    }
+    /**
+     * Chat `chat` dialled and its stream `sid` is up.
+     * @param {number} chat
+     * @param {number} sid
+     */
+    tunnel_open(chat, sid) {
+        wasm.app_tunnel_open(this.__wbg_ptr, chat, sid);
+    }
+    /**
      * @param {boolean} active
      */
     typing(active) {
@@ -1004,7 +1060,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_794(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_816(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1079,7 +1135,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_794_72(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_816_77(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1227,22 +1283,22 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 34, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_765);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_788);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 5, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_178);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_189);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("RTCPeerConnectionIceEvent")], shim_idx: 5, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_178_75);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_189_80);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 8, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_183);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_194);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
@@ -1264,30 +1320,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_183(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_183(arg0, arg1);
+function __wasm_bindgen_func_elem_194(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_194(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_178(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_178(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_189(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_189(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_178_75(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_178_75(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_189_80(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_189_80(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_794(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_794(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_816(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_816(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_794_72(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_794_72(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_816_77(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_816_77(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_765(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_788(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_765(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_788(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -1332,6 +1388,12 @@ function addHeapObject(obj) {
 
     heap[idx] = obj;
     return idx;
+}
+
+function addBorrowedObject(obj) {
+    if (stack_pointer == 1) throw new Error('out of js stack');
+    heap[--stack_pointer] = obj;
+    return stack_pointer;
 }
 
 const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
@@ -1459,6 +1521,8 @@ function passStringToWasm0(arg, malloc, realloc) {
     WASM_VECTOR_LEN = offset;
     return ptr;
 }
+
+let stack_pointer = 1024;
 
 function takeObject(idx) {
     const ret = getObject(idx);

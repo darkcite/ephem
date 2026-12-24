@@ -62,6 +62,9 @@ struct Seen {
     identity_sent: bool,
     identity: Vec<u8>,
     room: Vec<(u8, Vec<u8>)>,
+    no_path: Option<ErrorCode>,
+    slow: u32,
+    onion: bool,
 }
 
 fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + 'w {
@@ -95,6 +98,9 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::Closed(e) => seen.closed = Some(e),
         Event::PeerRestarted => seen.restarted += 1,
         Event::PeerHidden(h) => seen.hidden = Some(h),
+        Event::NoPath(e) => seen.no_path = Some(e),
+        Event::SlowPath => seen.slow += 1,
+        Event::Onion => seen.onion = true,
         Event::Degraded | Event::Alive => {}
     }
 }
@@ -994,4 +1000,307 @@ fn another_version_is_told_to_both() {
     notice[0] = 9; // as the other version sees it
     act!(p.a, on_frame(NOW_MS, &mut notice));
     assert_eq!(p.a.seen.closed, Some(ErrorCode::ProtocolMismatch));
+}
+
+fn side(id: Identity, s: Session) -> Side {
+    Side { id, s: Box::new(s), out: Wire { frames: vec![] }, seen: Seen::default() }
+}
+
+/// Two contacts whose tabs both dial the other one; `x` has the smaller key.
+fn callers() -> Pair {
+    let (mut x, mut y) = (Identity::from_seed(&[3; 32]), Identity::from_seed(&[4; 32]));
+    if x.peer_id() > y.peer_id() {
+        core::mem::swap(&mut x, &mut y);
+    }
+    let a = Session::tor_contact_dialer(&x, y.peer_id(), y.onion_pk(), Settings::default(), [0; 16]);
+    let b = Session::tor_contact_dialer(&y, x.peer_id(), x.onion_pk(), Settings::default(), [0; 16]);
+    Pair { a: side(x, a), b: side(y, b), now: NOW_MS }
+}
+
+/// A dialer's next stream is up: its first frame.
+fn ring(s: &mut Side, now: u64) -> Vec<u8> {
+    s.s.tor_dial(&s.id).unwrap();
+    act!(*s, on_open(now));
+    s.out.frames.remove(0)
+}
+
+/// `s` is offered an incoming stream's first frame.
+fn offer(s: &mut Side, now: u64, m1: &[u8]) -> bool {
+    let Side { id, s, out, seen } = s;
+    s.tor_accept(id, now, m1, |_| true, &mut sink(out, seen)).unwrap()
+}
+
+/// §7.5: a direct chat tells a saved contact our onion key; a Tor chat has it from the handshake.
+#[test]
+fn direct_chat_tells_the_onion() {
+    let mut p = connect();
+    let onion = p.a.id.onion_pk();
+    assert_eq!(p.b.s.contact_onion(), None);
+    act!(p.a, send_onion(NOW_MS, &onion)).unwrap();
+    p.settle();
+    assert!(p.b.seen.onion);
+    assert_eq!(p.b.s.contact_onion(), Some(onion));
+    assert_eq!(p.a.s.contact_onion(), None, "one side only");
+    assert_eq!((p.a.s.state(), p.b.s.state()), (State::Connected, State::Connected));
+}
+
+/// §13.6: messages for a contact that is away are kept while we dial, survive every lost stream
+/// and the grace period, and arrive in order once it answers.
+#[test]
+fn outbox_before_the_first_connection() {
+    let mut p = callers();
+    *p.b.s = Session::tor_contact_host(&p.b.id, Settings::default(), [0; 16]);
+    assert_eq!(p.a.s.me_idx(), 1);
+    let first = act!(p.a, send_chat(NOW_MS, None, b"are you there?", None)).unwrap();
+    act!(p.a, send_chat(NOW_MS, None, b"about that", Some(MsgRef { sender: 1, seq: first }))).unwrap();
+    let gone = act!(p.a, send_chat(NOW_MS, None, b"never mind", None)).unwrap();
+    act!(p.a, delete(NOW_MS, MsgRef { sender: 1, seq: gone })).unwrap();
+    assert_eq!(act!(p.b, send_chat(NOW_MS, None, b"x", None)), Err(ErrorCode::PeerOffline), "a host has nobody yet");
+    let mut now = NOW_MS;
+    for _ in 0..2 * FIRST_RETRIES {
+        ring(&mut p.a, now);
+        act!(p.a, path_lost(now, ErrorCode::IceFailed));
+        now += SUSPEND_GRACE_MS;
+        act!(p.a, tick(now, false));
+        assert_eq!(p.a.s.state(), State::Suspended, "goes on while messages wait");
+    }
+    p.now = now;
+    let m1 = ring(&mut p.a, now);
+    assert!(offer(&mut p.b, now, &m1));
+    p.settle();
+    let got: Vec<_> = p.b.seen.chats.iter().map(|c| (c.0, c.1.as_slice(), c.3)).collect();
+    assert_eq!(got, [(1, &b"are you there?"[..], None), (2, &b"about that"[..], Some(MsgRef { sender: 1, seq: 1 }))]);
+    assert_eq!(p.a.s.pending_count(), 0);
+    assert_eq!(p.a.seen.sas, p.b.seen.sas);
+
+    // Nothing waits any more: the grace counts again.
+    p.cut();
+    act!(p.a, tick(now + SUSPEND_GRACE_MS, false));
+    assert_eq!(p.a.s.state(), State::Closed);
+}
+
+/// Without messages a contact dialer still gives up as before (C-8).
+#[test]
+fn dialer_without_messages_gives_up() {
+    let mut p = callers();
+    for _ in 0..=FIRST_RETRIES {
+        ring(&mut p.a, NOW_MS);
+        act!(p.a, path_lost(NOW_MS, ErrorCode::IceFailed));
+    }
+    assert_eq!(p.a.s.state(), State::Closed);
+}
+
+/// §13.6: both call at once. Exactly one of the two calls goes through, both see the same code,
+/// and what both wrote before arrives, replies naming the right person.
+#[test]
+fn both_call_at_once() {
+    let mut p = callers();
+    for s in [&mut p.a, &mut p.b] {
+        act!(*s, send_chat(NOW_MS, None, b"one", None)).unwrap();
+        act!(*s, send_chat(NOW_MS, None, b"two", Some(MsgRef { sender: 1, seq: 1 }))).unwrap();
+    }
+    let (ma, mb) = (ring(&mut p.a, NOW_MS), ring(&mut p.b, NOW_MS));
+    assert!(!offer(&mut p.b, NOW_MS, &ma), "the larger key goes on dialling");
+    assert!(offer(&mut p.a, NOW_MS, &mb), "the smaller one gives way");
+    p.settle();
+    assert_eq!((p.a.s.state(), p.b.s.state()), (State::Connected, State::Connected));
+    assert_eq!(p.a.seen.sas, p.b.seen.sas);
+    assert_eq!((p.a.s.me_idx(), p.b.s.me_idx()), (0, 1));
+    for (s, them) in [(&p.a, 1), (&p.b, 0)] {
+        assert_eq!(s.seen.chats.len(), 2);
+        assert_eq!(s.seen.chats[1].3, Some(MsgRef { sender: them, seq: 1 }), "a reply to the writer's own message");
+        assert_eq!(s.s.pending_count(), 0);
+    }
+}
+
+/// §13.6: a call we took that comes to nothing does not cost us ours, and a caller that never
+/// confirms gets no more tries than at a contact host (C-1, rule 3).
+#[test]
+fn a_taken_call_that_fails() {
+    let mut p = callers();
+    act!(p.a, send_chat(NOW_MS, None, b"hi", None)).unwrap();
+    ring(&mut p.a, NOW_MS);
+    act!(p.a, path_lost(NOW_MS, ErrorCode::IceFailed));
+    for _ in 0..YIELDS {
+        let mb = ring(&mut p.b, NOW_MS);
+        assert!(offer(&mut p.a, NOW_MS, &mb));
+        assert_eq!(p.a.s.role(), Role::Offerer);
+        assert!(p.a.seen.sas.is_none(), "no code before the caller confirmed");
+        act!(p.a, path_lost(NOW_MS, ErrorCode::IceFailed));
+        act!(p.b, path_lost(NOW_MS, ErrorCode::IceFailed));
+        assert_eq!((p.a.s.role(), p.a.s.state()), (Role::Answerer, State::Suspended));
+        p.a.out.frames.clear();
+    }
+    let mb = ring(&mut p.b, NOW_MS);
+    assert!(!offer(&mut p.a, NOW_MS, &mb), "enough for this minute");
+    act!(p.b, path_lost(NOW_MS, ErrorCode::IceFailed));
+    // Ours goes through, to the peer's own dialer.
+    let ma = ring(&mut p.a, NOW_MS);
+    assert!(offer(&mut p.b, NOW_MS, &ma));
+    p.settle();
+    assert_eq!(p.b.seen.chats[0].1, b"hi");
+    assert_eq!(p.a.seen.sas, p.b.seen.sas);
+
+    // Somebody else's call is not taken, whatever it carries.
+    let mut q = callers();
+    let mallory = Identity::from_seed(&[9; 32]);
+    let m = Session::tor_contact_dialer(&mallory, q.a.id.peer_id(), q.a.id.onion_pk(), Settings::default(), [0; 16]);
+    let m1 = ring(&mut side(mallory, m), NOW_MS);
+    assert!(!offer(&mut q.a, NOW_MS, &m1));
+}
+
+/// §13.6: the dialer's tab is gone and the host has messages for it: the host calls back, a new
+/// tab of the same person takes the call.
+#[test]
+fn host_calls_back() {
+    let mut p = callers();
+    *p.b.s = Session::tor_contact_host(&p.b.id, Settings::default(), [0; 16]);
+    let m1 = ring(&mut p.a, NOW_MS);
+    assert!(offer(&mut p.b, NOW_MS, &m1));
+    p.settle();
+    p.cut();
+    assert!(!p.b.s.call_back(NOW_MS + CALL_BACK_MS), "nothing to say");
+    act!(p.b, send_chat(NOW_MS, None, b"you left early", None)).unwrap();
+    assert!(!p.b.s.call_back(NOW_MS + CALL_BACK_MS - 1), "the dialer may still come");
+    let later = NOW_MS + 2 * SUSPEND_GRACE_MS;
+    act!(p.b, tick(later, false));
+    assert!(p.b.s.call_back(later));
+    assert_eq!(p.b.s.peer_onion(), p.a.id.onion_pk());
+    *p.a.s = Session::tor_contact_host(&p.a.id, Settings::default(), [0; 16]);
+    p.a.seen = Seen::default();
+    p.now = later;
+    let m1 = ring(&mut p.b, later);
+    assert!(offer(&mut p.a, later, &m1));
+    p.settle();
+    assert_eq!(p.a.seen.chats[0].1, b"you left early");
+    act!(p.a, send_chat(later, None, b"back", None)).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.chats.last().unwrap().1, b"back");
+}
+
+/// Neither browser reports a failure: the inviter gives up after 45 s, whoever answered only once
+/// the invite has expired (the answer may be applied late), but is offered Tor earlier.
+#[test]
+fn a_search_without_an_end() {
+    let mut p = armed(Settings::default(), Settings::default(), true, true);
+    let expires = p.b.s.expires_at() as u64 * 1000;
+    assert!(!p.a.s.awaits_offerer() && p.b.s.awaits_offerer());
+    for t in [NOW_MS, NOW_MS + SEEK_SLOW_MS, NOW_MS + SEEK_MS - 1] {
+        act!(p.a, tick(t, false));
+        act!(p.b, tick(t, false));
+    }
+    assert_eq!((p.a.seen.slow, p.b.seen.slow), (0, 1), "said once");
+    assert_eq!((p.a.s.state(), p.b.s.state()), (State::Connecting, State::Connecting));
+    act!(p.a, tick(NOW_MS + SEEK_MS, false));
+    assert_eq!((p.a.s.state(), p.a.seen.no_path), (State::Suspended, Some(ErrorCode::NoDirectPath)));
+    act!(p.b, tick(expires, false));
+    assert_eq!(p.b.s.state(), State::Connecting, "the answer may still be applied");
+    act!(p.b, tick(expires.max(NOW_MS) + SEEK_MS, false));
+    assert_eq!(p.b.seen.no_path, Some(ErrorCode::NoDirectPath));
+}
+
+/// §13.5: no direct path after both codes were exchanged. Both go on through Tor without new
+/// codes; the meeting point is the same for both, and for nobody else.
+#[test]
+fn continue_through_tor_without_a_first_path() {
+    let mut p = armed(Settings::default(), Settings::default(), true, true);
+    let commit = p.a.s.their_commit;
+    for s in [&mut p.a, &mut p.b] {
+        act!(*s, path_lost(NOW_MS, ErrorCode::NoDirectPath));
+        assert_eq!((s.s.state(), s.seen.no_path, s.seen.closed), (State::Suspended, Some(ErrorCode::NoDirectPath), None));
+        assert_eq!(act!(*s, send_chat(NOW_MS, None, b"x", None)), Err(ErrorCode::PeerOffline));
+    }
+    let (sa, sb) = (p.a.s.continue_over_tor(&p.a.id, NOW_MS).unwrap(), p.b.s.continue_over_tor(&p.b.id, NOW_MS).unwrap());
+    assert_eq!(sa, sb);
+    assert_eq!(p.a.s.peer_onion(), Identity::onion_pk_of(&sa));
+    assert_eq!((p.a.s.role(), p.b.s.role()), (Role::Answerer, Role::Offerer), "the answerer hosts");
+    assert_eq!(p.a.s.their_commit, commit, "the host stays bound to the key its answer committed to");
+    assert_eq!(p.a.s.continue_over_tor(&p.a.id, NOW_MS), Err(ErrorCode::NotPermitted), "once");
+    let mallory = Identity::from_seed(&[9; 32]);
+    assert_ne!(mallory.continue_seeds(&p.b.id.peer_id(), &p.b.s.room_id())[0], sa);
+
+    // Somebody else at the meeting point, even with the whole transcript of the codes.
+    let mut m = Session::tor_contact_dialer(&mallory, p.b.id.peer_id(), [0; 32], Settings::default(), [0; 16]);
+    m.invite = p.a.s.invite;
+    m.invite_len = p.a.s.invite_len;
+    m.invite_id = p.a.s.invite_id;
+    let m1 = ring(&mut side(mallory, m), NOW_MS);
+    assert!(!offer(&mut p.b, NOW_MS, &m1), "only the person from the codes");
+    assert!(p.b.s.my_e.is_some(), "and the committed key is still unused");
+
+    let m1 = ring(&mut p.a, NOW_MS);
+    assert!(offer(&mut p.b, NOW_MS, &m1));
+    p.settle();
+    assert_eq!((p.a.s.state(), p.b.s.state()), (State::Connected, State::Connected));
+    assert_eq!(p.a.seen.sas, p.b.seen.sas);
+    assert_eq!(p.a.seen.sas_optional, Some(true), "both codes were scanned in person");
+    assert!(p.a.s.their_commit.is_none() && p.b.s.my_e.is_none());
+    assert_eq!((p.a.s.contact_onion(), p.b.s.contact_onion()), (None, None), "the meeting point is not a contact address");
+    let onion = p.a.id.onion_pk();
+    act!(p.a, send_onion(NOW_MS, &onion)).unwrap();
+    act!(p.b, send_chat(NOW_MS, None, b"through tor", None)).unwrap();
+    p.settle();
+    assert_eq!(p.b.s.contact_onion(), Some(onion));
+    assert_eq!(p.a.seen.chats[0].1, b"through tor");
+}
+
+/// §13.5: a chat that was connected goes on through Tor with its messages and numbering; reconnect
+/// codes are over.
+#[test]
+fn continue_through_tor_after_a_loss() {
+    for swapped in [false, true] {
+        let mut p = connect();
+        act!(p.a, send_chat(NOW_MS, None, b"first", None)).unwrap();
+        p.settle();
+        let sas = p.a.seen.sas;
+        assert_eq!(p.a.s.continue_over_tor(&p.a.id, NOW_MS), Err(ErrorCode::NotPermitted), "a live path stays");
+        p.cut();
+        if swapped {
+            // A direct reconnect with the roles the other way round, then another loss.
+            p.resume(false);
+            p.cut();
+        }
+        act!(p.a, send_chat(NOW_MS, None, b"while away", None)).unwrap();
+        let seeds = [p.a.s.continue_over_tor(&p.a.id, NOW_MS).unwrap(), p.b.s.continue_over_tor(&p.b.id, NOW_MS).unwrap()];
+        assert_eq!(seeds[0], seeds[1]);
+        assert_eq!((p.a.s.role(), p.b.s.role()), (Role::Answerer, Role::Offerer));
+        assert_eq!(p.a.s.resume_invite([5; 16], NOW_S + 600), Err(ErrorCode::NotPermitted));
+        act!(p.b, tick(NOW_MS + CONTINUE_WAIT_MS - 1, false));
+        assert_eq!(p.b.s.state(), State::Suspended, "waits for the other person");
+        let m1 = ring(&mut p.a, NOW_MS);
+        assert!(offer(&mut p.b, NOW_MS, &m1));
+        p.settle();
+        assert!(p.a.seen.resumed && p.b.seen.resumed);
+        assert_eq!((p.a.seen.sas, p.b.seen.sas), (sas, sas));
+        assert_eq!(p.b.seen.chats.last().map(|c| (c.0, c.1.as_slice())), Some((2, &b"while away"[..])));
+        // The next loss: the dialer dials again.
+        p.cut();
+        let m1 = ring(&mut p.a, NOW_MS);
+        assert!(offer(&mut p.b, NOW_MS, &m1));
+        p.settle();
+        assert_eq!(p.b.s.state(), State::Connected);
+    }
+}
+
+/// §13.5: what cannot go on through Tor: a chat whose channel opened before it failed (its
+/// committed key may be spent), a room link, an identity transfer.
+#[test]
+fn continue_through_tor_refused() {
+    let mut p = armed(Settings::default(), Settings::default(), false, false);
+    act!(p.b, on_open(NOW_MS));
+    act!(p.b, path_lost(NOW_MS, ErrorCode::IceFailed));
+    assert_eq!(p.b.seen.closed, Some(ErrorCode::IceFailed));
+    let mut p = armed(Settings::default(), Settings::default(), false, false);
+    p.a.s.add_flags(flags::GROUP);
+    act!(p.a, path_lost(NOW_MS, ErrorCode::NoDirectPath));
+    assert_eq!((p.a.seen.closed, p.a.seen.no_path), (Some(ErrorCode::NoDirectPath), None));
+    let mut p = armed(Settings::default(), Settings::default(), false, false);
+    p.b.s.transfer = true;
+    assert_eq!(p.b.s.continue_over_tor(&p.b.id, NOW_MS), Err(ErrorCode::NotPermitted));
+    // Nobody comes: the chat ends after the wait.
+    let mut p = armed(Settings::default(), Settings::default(), false, false);
+    act!(p.b, path_lost(NOW_MS, ErrorCode::NoDirectPath));
+    p.b.s.continue_over_tor(&p.b.id, NOW_MS).unwrap();
+    act!(p.b, tick(NOW_MS + CONTINUE_WAIT_MS + 1000, false));
+    assert_eq!(p.b.seen.closed, Some(ErrorCode::PeerOffline));
 }

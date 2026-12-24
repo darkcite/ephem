@@ -648,6 +648,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x40 | IDENTITY_CHUNK | `idx u16`, `total u16`, up to 12 KiB of the encrypted key-file blob. Only valid on a `TRANSFER` link after the SAS is confirmed (§7.6) | MVP-2 |
 | 0x41 | IDENTITY_READY | empty: the receiving device's user confirmed the SAS (§7.6) | MVP-2 |
 | 0x10 | SIGNAL_OFFER / 0x11 SIGNAL_ANSWER | `n_cand u8` + ICE body (ufrag, pwd, DTLS fingerprint, candidates; the §8.3 layout without ids): in-band ICE restart of this link | MVP-2 (T1) |
+| 0x13 | ONION | `onion_pk [32]`, with `rflags` IGNORABLE (older peers skip it). Direct 1:1 chats, to a saved contact only (§28.7) |
 | 0x30 | ROOM_STATE | the owner-signed room state: `room_id [16]`, `version u32`, `n u8`, n × (`idx u8`, `role u8`, `peer_id [32]`, `sign_pk [32]`), `sig [64]`. Owner → member only; strict decoding (§14.2) | MVP-3 |
 | 0x31 | ROOM_SIGNAL | `from u8`, `to u8`, sealed box (§10.3) of a §8.3 code (invite, answer, resume invite, resume answer) for the `from`→`to` member link. Member → owner → member; the owner checks that `from` is the member on the link it came in on | MVP-3 |
 | 0x32 | ROOM_LEAVE | empty: the member is leaving (the owner removes it and re-signs) | MVP-3 |
@@ -696,6 +697,7 @@ Room records are accepted only on links made from a `GROUP` invite. Unknown `rty
 | TX | JS string → wasm TX slot | **1 transcode** | Unavoidable: `TextEncoder.encodeInto` writes directly into a wasm memory view |
 | TX | Encrypt | 0 | In place |
 | TX | `send(Uint8Array view of wasm memory)` | 0 on our side | The browser copies into SCTP internally. The view is created right before `send`, and memory never grows after init, so the view stays valid |
+| Chat that went on through Tor (§13.5) | TX slot → the Tor part's write buffer; its reassembly buffer → RX slot | **1 copy** each way | Two WebAssembly modules have two memories. The frame goes from one to the other directly, through no JS buffer |
 | Room control (setup path) | ROOM_STATE / ROOM_SIGNAL / ROOM_LEAVE body → room inbox | **1 copy** | The room layer handles a record after the core call that produced it returns (it touches other links); these are admissions, introductions and reconnects, never chat |
 | Room control (setup path) | Relayed code → sealed box → ROOM_SIGNAL body | **2 copies** (≤ 400 B) | Sealing writes a new buffer; the owner forwards the body as received. Once per introduction or T2 attempt |
 | Room chat | One message to N members | N encryptions | Inherent to pairwise links (§10.3): each link encrypts in place from the same text slot; no plaintext copy |
@@ -780,6 +782,10 @@ Answerer: NEW → CODE_PARSED → GATHERING → ANSWER_READY ─────┤
                                                         CLOSED (keys zeroized)
 ```
 
+- **The search for a path** (direct mode, 2026-12-24) has limits of its own, because browsers report failure too early or never:
+  - **Whoever answered** cannot know whether the inviter has applied the answer. Until then the inviter's router may drop its packets, and Chromium reports `failed` after 15 s; measured: the same connection still comes up when the answer is applied later. So for the answerer of a code `failed` is not final. It keeps the answer on screen until 45 s after the code's expiry, and after 20 s offers Tor next to it (§13.5). (Before, its chat was closed after 15 s.)
+  - **The inviter** gives up 45 s after applying the answer: with no usable pair of addresses Chromium stays in `new` and never reports anything.
+  - Links between room members start on both sides at once (§14.4): there `failed` is final.
 - `AWAITING_ANSWER` times out at `expires_at` with `E_EXPIRED_INVITE`. There is **no retry before the first connection** (§25.1 R7).
 - **Liveness:** ICE consent freshness (RFC 7675) is the authority on the path. The application PING is sent every 15 s when idle, and 2 missed PONGs lead to `DEGRADED`. This catches frozen or backgrounded tabs.
 - **Throttled background tabs (E8):** browsers delay JS timers in hidden tabs (Safari: gaps of about 100 s were measured), while ICE consent and SCTP keep-alives run in the browser's network stack and are not throttled. So: (a) the PING interval is best-effort; (b) a peer's missed PONGs lead to `DEGRADED` only after **120 s**, not 30 s, unless ICE itself reports `disconnected`; (c) PING carries a `hidden` flag (`document.visibilityState`), so the other side shows "in background" instead of "connection problem".
@@ -802,6 +808,25 @@ Honest baseline: when a device's **only** network changes, all of its links drop
   - T0–T2: "Reconnecting…"
   - T3: "Direct path lost — share a reconnect code."
   - The words "backup server" MUST NOT appear.
+
+### 13.5 Continue through Tor (direct 1:1 chats)
+
+When the two codes were exchanged and no path was found, or a connected chat lost its path, the chat can go on over Tor **in the same view, with the same session**: messages, numbering, timers and safety code stay. It never happens by itself: **each person taps "Continue through Tor"** on their own side, within 15 minutes.
+
+- **Nothing new is exchanged.** Both sides derive the same meeting point from what they share already: `HKDF` over the X25519 agreement of their static keys, bound to the room id, gives the seed of an onion service, the handshake prologue and the invite id (`Identity::continue_seeds`). Nobody else can compute the address, so nobody else can knock.
+- **Who hosts:** whoever answered the codes (of a chat that was connected: member 1). The other side dials, again and again with backoff, until the host is there. The handshake is that of a TOR_INVITE (Noise IK, §28.4), and the host takes only the key it knows from the codes.
+- **The safety code stays as hard to forge:** the answer code committed to the answerer's ephemeral key (§10.4). As host it uses exactly that key, and only if no channel ever opened with it. After a first connection the static keys are pinned instead.
+- **Two WebAssembly modules:** the session stays in the direct build. The page's Tor part (the one its channels use) carries the frames: `Tunnel` (`crates/wasm/src/tunnel.rs`) ↔ `app/tunnel.js` ↔ `App` (`continued.rs`). Only encrypted frames cross. Copies: §11.6.
+- **Not in rooms** and not during an identity transfer. The peer may have seen our IP address in the codes; going on through Tor does not take that back.
+
+### 13.6 Messages to a contact who is away (Tor mode)
+
+"Connect" opens the chat at once, before the contact is reached. What is written waits **in this tab only** (RAM, at most the 256 messages of the resend ring): nothing is stored, and closing the tab deletes it (the page asks first).
+
+- Unsent messages can be edited and deleted; a deleted one is never sent.
+- **As long as messages wait, the dialer goes on**: pauses grow to 16 s, after 8 attempts to 2 minutes. With nothing waiting, the limits of §12 and §28.5 apply.
+- The host of a contact chat with messages waiting calls back itself when its dialer stays away for 60 s: the dialer's tab was probably closed.
+- **Both call at once:** each side dials and hosts. The side with the smaller key takes the other's call while its own is still in progress; a side that is waiting between attempts takes any call of that contact. Its member index may become 0, and its waiting messages are renumbered before the first one is sent. If the call it took fails, it dials again. At most 2 taken calls per 60 s, so a contact that calls without end cannot stop our own attempts.
 
 ## 14. Groups (MVP-3)
 
@@ -1230,6 +1255,8 @@ Legend: ✅ passed · ⚠️ caveat · ❌ failed · 🔬 established from sourc
 | APP-E2E-TOR-CHANNEL | Do public channels work end to end? | ✅ **Lab, 19/19** (`checks/tor-lab/e2e_tor_channel.mjs`, five browsers, v1.2 app): in Tor mode the owner's **My channels** uses the chat identity (no second sign-in, D3); warnings must be acknowledged; a channel, 3 posts, 1 deleted, online on its own onion (~5 s); **a second channel, both online at once** (UI-5); a reader verifies it over Tor (newest first, deleted shown) and **follows** it; a new post arrives when the Following tab refreshes; the second channel reads too; the reader mirrors the first on a second onion; the owner signs the mirror list, the reader gets version 7; **C-P3**: 1 000 more posts, read in 0.4 s; **IPNS record published through a Tor exit** (HTTPS PUT to a stand-in routing server with its own CA, body = the record); after a reload both channels come back from the store and go online again; backup exports; Kubo instructions and downloads; **without Tor**, read through a (stand-in) public gateway after the IP warning; **a direct-mode page loads the Tor build only when its Following tab is used** (no request before), then reads the channel (UI-3); **owner offline: a new reader gets it from the mirror**; no CSP violations | 🤖 lab | §27, App. D, F.3 |
 | APP-E2E-TOR-BRIDGES | Do the user's own bridge lines work? | ✅ **Lab, 9/9** (`checks/tor-lab/e2e_tor_bridges.mjs`): a `#b=` link on the direct page opens Tor mode; with “my own bridges” chosen Tor waits for them; an obfs4 line is refused with its reason and Tor does not start; the lab Snowflake pasted as bridge lines starts Tor (onion hosted in ~6 s); “Share my bridges” gives a `#b=` link with the lines; the lines move into the key file on save, a reload waits and the sign-in starts Tor with them; a `#b=` link fills another user's setting without applying it; a chat runs through the pasted bridges | 🤖 lab | App. F.2 |
 | APP-E2E-MULTI | Several chats in one tab (direct)? | ✅ **Chromium, 12/12** (`checks/e2e_multi.mjs`): Alice holds chats with Bob and Carol at once; each keeps its own messages, receipts and draft; a message in the background chat raises its unread count (row and tab), cleared on opening; Bob leaving ends only his chat; tabs, tab panels and the live log carry ARIA roles; a 390 px phone window shows the list first, a pane full screen with Back, no horizontal scrolling | 🤖 | App. F.3 |
+| APP-E2E-TOR-REACH | Continue through Tor, messages to someone away, both calling at once, who is online? | ✅ **Lab, 30/30** (`checks/tor-lab/e2e_tor_reach.mjs`, two parts at the same time). **Contacts, 16/16:** two people meet in direct mode and save each other; in Tor mode both can Connect; one is shown online, then offline; a chat with someone away takes three messages, one edited, one deleted; 21 s after he opens Ephem and signs in he has exactly the other two; both call at the same moment, both having written: one chat, both messages. **Direct, 14/14:** no usable path: the inviter is told after 45 s, the other side is offered Tor meanwhile; both tap; same safety code, messages, a dropped stream comes back; a connected chat that lost its path goes on through Tor and delivers what was written meanwhile. **Not tested:** the public Tor network, Safari, Firefox | 🤖 lab | §13.5, §13.6, §28.7 |
+| APP-E2E-LATE-ANSWER | Does an answer applied late still connect? | ✅ **Chromium, 5/5** (`checks/e2e_late_answer.mjs`): the answering browser reports `failed` after 15 s, the chat keeps waiting, the answer is applied after 25 s, both chats open. The version before closed the answerer's chat | 🤖 | §12 |
 | APP-E2E-TOR-MULTI | Several chats over one onion? | ✅ **Lab, 6/6** (`checks/tor-lab/e2e_tor_multi.mjs`): two Tor invites of one onion reach their own chats; a redial in Bob's chat leaves Carol's untouched; a contact dials while Alice is in another chat: a new chat appears in her list (Bob's stays on screen) and opens on a tap | 🤖 lab | App. F.3.2 |
 | CH-INTEROP | Are our channel formats what IPFS software expects? | ✅ **6/6** (`checks/channel_interop.mjs`): the name is a libp2p-key CIDv1 (`k51…`); **the js-ipns reference validator accepts our records** (V1 + V2 fields); the record points at the CAR's root; every block hashes to its CID and decodes as strict DAG-CBOR in `cborg` | 🤖 | App. D |
 | C-P2, C-P3 | Two onions in one tab; 1 000 posts | ✅ (App. D.10) | 🤖 lab | App. D |
@@ -1340,7 +1367,7 @@ None.
 ### 28.2 Mode selection and isolation
 
 - The connection mode is chosen **per signed-in session**, on the sign-in screen: **Direct** (the default) or **Tor**.
-- It cannot be changed without signing out, so a single session never mixes the two.
+- It cannot be changed without signing out, so a single session never mixes the two. **One exception, from direct to Tor only and only if both people ask for it:** a direct chat without a path goes on through Tor (§13.5). A Tor session never opens a direct connection.
 - **A Tor session runs on its own page, `tor.html`,** which loads the **Tor build** of the app, `pkg/ephem_tor_bg.wasm` (the same adapter compiled with the cargo feature `tor`: arti and Snowflake inside, the WebRTC chat transport refused). Direct sessions never download the Tor code; the service worker caches the Tor files only when `tor.html` is used.
 - `tor.html` is generated from `index.html` (`tools/stamp.py`): the same page with `data-mode="tor"`, its own CSP (§28.6) and the Tor build. A `#t=` link opened on the direct page moves to `tor.html`, and a direct code opened on `tor.html` moves to the direct page, before anything else runs.
 
@@ -1422,10 +1449,13 @@ worker-src 'self'; manifest-src 'self'; media-src 'self' blob:; base-uri 'none';
 ### 28.7 Contacts reconnect without a QR, and rooms over Tor
 
 - **Contacts:** a contact entry with `onion_pk` (§7.5) enables **"Connect"**. It dials the stored onion address directly, from any network, whenever the contact has a Tor session open.
+  - The chat opens at once and takes messages before the contact is reached (§13.6).
   - The onion address comes from the identity seed, so it is stable for saved identities and survives moving to another device (§7.6).
   - While signed in in Tor mode, the tab keeps the onion service up. The UI shows "Reachable by contacts via Tor while this tab is open".
+- **Contacts made in direct mode (2026-12-24):** in a direct 1:1 chat each side sends its `onion_pk` to a peer it has **saved as a contact**, and only then: record ONION (0x13, 32 bytes, `IGNORABLE`), after each HELLO and when the contact is saved. Only a saved identity sends it. So people who met in direct mode can call each other in Tor mode without a code.
+- **Who is online:** while the page is on screen, it asks each contact's onion for a stream every 3 minutes and drops it at once (3 at a time, 24 per round, not for contacts with an open chat). Nothing is sent. The contact's Ephem can notice that somebody who knows its address looked, not who. The setting "Show which contacts are online" turns it off.
 - **Rooms:** the same owner model (§14), with each member hosting an onion service. The owner invites with TOR_INVITEs; members are introduced through the owner as in direct mode, but the sealed code is a TOR_INVITE (it carries the offering member's `onion_pk`), so the other member dials that onion **directly**. Nothing is answered, and nobody is asked about IP exposure (§29.2 does not apply). A lost member link is redialled by its dialler (no T2). The cap is 16.
-- **As built:** a contact saved after a Tor chat stores its `onion_pk`; "Connect" in the contact list dials it (prologue `p2pchat/contact`, zero `invite_id`). The onion service follows the signed-in identity (re-hosted on sign-in and sign-out).
+- **As built:** a contact saved after a Tor chat, or told in a direct one, stores its `onion_pk`; "Connect" in the contact list dials it (prologue `p2pchat/contact`, zero `invite_id`). The onion service follows the signed-in identity (re-hosted on sign-in and sign-out).
 
 ### 28.8 What Tor mode hides, and its limits
 

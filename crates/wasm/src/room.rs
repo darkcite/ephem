@@ -570,8 +570,11 @@ pub(crate) fn drain(inner: &Shared) {
             }
             let (id, rt, body) = g.inbox.remove(0);
             let Some(owner) = g.room.as_ref().map(|r| r.owner) else {
-                g.inbox.clear();
-                return;
+                if crate::swap_onions(&mut g, id, rt) {
+                    drop(g);
+                    crate::emit(crate::ev::CARD, 4.0, &[]);
+                }
+                continue;
             };
             let Some(i) = g.find(id) else { continue };
             let member = g.links[i].member;

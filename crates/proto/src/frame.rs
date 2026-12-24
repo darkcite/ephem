@@ -92,6 +92,9 @@ pub mod rtype {
     pub const REKEY_ANSWER: u8 = 0x0F;
     /// The offerer has the answer; its next frame has its new key. Empty body.
     pub const REKEY_DONE: u8 = 0x12;
+    /// The sender's onion service key, 32 bytes (§7.5): sent in a direct 1:1 chat to a saved
+    /// contact, who can then call through Tor without a code. IGNORABLE.
+    pub const ONION: u8 = 0x13;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;

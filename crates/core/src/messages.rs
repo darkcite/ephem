@@ -137,6 +137,17 @@ impl Pending {
         Some(self.push(rflags, ttl_s, reply, text))
     }
 
+    /// Our member index became `me` (it was the other one of 0 and 1): replies to our own messages
+    /// name us by it. Only before the first connection, when no other message exists.
+    pub fn renumber(&mut self, me: u8) {
+        for seq in self.acked + 1..=self.last {
+            let s = &mut self.slots[Self::idx(seq)];
+            if s.reply != MsgRef::NONE {
+                s.reply.sender = me;
+            }
+        }
+    }
+
     /// Frees the deleted slots at the head: they are never sent, so nothing is ever acknowledged
     /// for them alone.
     pub fn trim(&mut self) {
@@ -440,6 +451,13 @@ impl Timers {
     pub fn shift(&mut self) {
         for t in self.t[..self.n].iter_mut() {
             t.msg.seq = t.msg.seq.saturating_add(RESTART_SHIFT);
+        }
+    }
+
+    /// Our member index became `me` ([`Pending::renumber`]).
+    pub fn renumber(&mut self, me: u8) {
+        for t in self.t[..self.n].iter_mut() {
+            t.msg.sender = me;
         }
     }
 

@@ -66,6 +66,19 @@ try {
   await o.fill('#i-label', 'Channels');
   await o.fill('#i-pass', PASS);
   await o.fill('#i-pass2', PASS);
+  // The search for channels of this identity on other devices is held until the first channel is
+  // online here: the tab then reaches itself, which must neither list it twice nor reopen it.
+  await o.waitForFunction(() => globalThis.ephemChannel);
+  await o.evaluate(() => {
+    const ch = globalThis.ephemChannel, read = ch.read.bind(ch);
+    ch.read = async (...a) => {
+      // (Its address is published by then: an earlier read may fail.)
+      while (!globalThis.formOpen || !/^online through Tor/.test(document.querySelector('#owns li .sub')?.textContent)) await new Promise((r) => setTimeout(r, 100));
+      const r = await read(...a).catch((e) => { globalThis.readFailed = String(e?.message || e); throw e; });
+      globalThis.readItself = true;
+      return r;
+    };
+  });
   await Promise.all([o.waitForEvent('download'), o.click('#b-id-do-save')]);
   await tab(o, 'own');
   await o.waitForSelector('#v-own-new:not([hidden]) #ch-new:not([hidden])', { timeout: 30_000 });
@@ -100,6 +113,18 @@ try {
         && page.body.includes("the channel's own onion address") && !/<script/i.test(page.body) && (await o.textContent('#o-plain-url')) === `http://${onion}/`,
       `${page.body.length} B`);
   }
+
+  // The search ends while a form is open: the form stays (it was replaced by the channel).
+  await o.click('#b-board-new');
+  await o.fill('#bn-title', 'Half typed');
+  await o.evaluate(() => { globalThis.formOpen = true; });
+  // (The list is drawn again below, with the second channel: it must hold exactly two.)
+  check('created while the search ran: the tab reached itself', await o.waitForFunction(() => globalThis.readItself, null, { timeout: 90_000 }).then(() => true, () => false),
+    await o.evaluate(() => globalThis.readFailed || ''));
+  await o.waitForFunction(() => globalThis.ephemChannel.vault() && document.querySelector('#own-sync').hidden, null, { timeout: 120_000 });
+  await o.waitForTimeout(1500);
+  check('the search ends: the form being filled in stays on screen', await o.isVisible('#v-board-new') && await o.inputValue('#bn-title') === 'Half typed');
+  await tab(o, 'own');
 
   // UI-5: a second channel, both online at once.
   await newChannel(o, 'Lab two', 'A second channel');

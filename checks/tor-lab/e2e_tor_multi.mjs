@@ -8,7 +8,7 @@
 //
 // Needs `checks/tor-lab/lab.sh up` and `./build.sh`; LIVE=1 for the real Tor network.
 import { check, finish, launch, msgWith, PASS, problems, toChats, toHome, toSettings, watch, openCode } from '../e2e_lib.mjs';
-import { T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
+import { connected, T, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
 
 const srv = await serveTor();
 const base = `http://127.0.0.1:${srv.address().port}/app`;
@@ -104,7 +104,7 @@ try {
   await toChats(c);
   await c.locator('#contacts li', { hasText: 'Alice' }).locator('button', { hasText: 'Connect' }).click();
   await toChats(c);
-  await c.waitForSelector('#v-chat:not([hidden])', { timeout: T });
+  await connected(c);
   await a.waitForFunction((n) => document.querySelectorAll('#chats li').length > n - 1 && [...document.querySelectorAll('#chats li')].some((l) => /Carol/.test(l.textContent) && /connected/.test(l.textContent)), before, { timeout: T });
   check('a contact dials while Alice is in another chat: a new chat in her list, Bob\'s stays on screen',
     /Bob/.test(await a.textContent('#peer')));

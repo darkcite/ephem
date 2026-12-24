@@ -25,21 +25,17 @@ mod rtc;
 #[cfg(feature = "tor")]
 mod tor;
 
-/// A chat link's Tor stream (Tor build only, §28): frames with a u16 length prefix.
+#[cfg(feature = "tor")]
+mod tunnel;
+#[cfg(not(feature = "tor"))]
+mod continued;
+
+/// The direct build: a stream of the page's Tor part (§13.5).
+#[cfg(not(feature = "tor"))]
+pub(crate) use continued::TorWire;
+/// A chat link's Tor stream (Tor build, §28): frames with a u16 length prefix.
 #[cfg(feature = "tor")]
 pub(crate) use tor::TorWire;
-/// The direct build has no Tor streams (uninhabited).
-#[cfg(not(feature = "tor"))]
-pub(crate) enum TorWire {}
-#[cfg(not(feature = "tor"))]
-impl TorWire {
-    pub(crate) fn send(&self, _frame: &[u8]) {
-        match *self {}
-    }
-    pub(crate) fn close(&self) {
-        match *self {}
-    }
-}
 
 use core::cell::RefCell;
 use ephem_core::messages::RESTART_SHIFT;
@@ -52,7 +48,7 @@ use ephem_proto::b64url;
 use ephem_proto::buf::Buf;
 use ephem_proto::card::{Card, MAX_CARD_LEN};
 use ephem_proto::code::{Code, Kind, MAX_CODE_LEN, flags};
-use ephem_proto::frame::{MAX_FRAME, MAX_TEXT};
+use ephem_proto::frame::{MAX_FRAME, MAX_TEXT, rtype};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -120,8 +116,8 @@ pub mod ev {
     pub const TOR: u32 = 26;
     /// Contact cards (§7.5): num = 1 the chat that just connected came through our card (ask
     /// the user: accept = save the contact, decline = leave); 2 our card changed, 3 the first
-    /// connection through somebody's card used up its secret (both: save the key
-    /// file).
+    /// connection through somebody's card used up its secret, 4 a contact of a direct chat told
+    /// us its Tor address (2 to 4: save the key file).
     pub const CARD: u32 = 27;
     /// Tor build: the dialer tries to reach the peer's onion again (§28.5). num = attempt
     /// (1, 2, …); text = why the previous attempt failed (empty on the first).
@@ -132,6 +128,13 @@ pub mod ev {
     /// Room: num = 0 the member (meta[MEMBER]) has too many messages waiting, so from now on
     /// it misses ours; num = n > 0 it receives again, after missing n of them.
     pub const MISSED: u32 = 30;
+    /// Direct mode: no path to the peer was found after both codes were exchanged. The chat waits:
+    /// it can go on through Tor (`App::continue_tor`). num = error code; text = `E_...` name.
+    /// num = 0: not yet found, for whoever answered; the search goes on.
+    pub const NO_PATH: u32 = 31;
+    /// Direct mode, a chat that went on through Tor: a frame for stream num of its `Tunnel`;
+    /// empty = close that stream.
+    pub const TUNNEL: u32 = 32;
 }
 
 /// Byte offsets inside the meta block.
@@ -206,7 +209,7 @@ pub(crate) struct Link {
     pub(crate) member: u8,
     pub(crate) sess: Box<Session>,
     pub(crate) rtc: Option<rtc::Rtc>,
-    /// Tor mode: the link's Tor stream instead of an RTCPeerConnection.
+    /// The link's Tor stream instead of an RTCPeerConnection (Tor mode, or §13.5).
     pub(crate) tor: Option<TorWire>,
     /// Codes of this link go to the peer sealed through the room owner (§14.4), not to the UI.
     pub(crate) via_owner: bool,
@@ -442,7 +445,7 @@ impl Inner {
 
     /// Every link of every chat.
     #[cfg(any(feature = "tor", test))]
-    fn all_links(&self) -> impl Iterator<Item = &Link> {
+    pub(crate) fn all_links(&self) -> impl Iterator<Item = &Link> {
         self.links.iter().chain(self.parked.iter().flat_map(|c| c.links.iter()))
     }
 
@@ -611,8 +614,34 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
         Event::Alive => emit(ev::ALIVE, 0.0, &[]),
         Event::PeerHidden(h) => emit(ev::PEER_HIDDEN, h as u8 as f64, &[]),
         Event::Suspended => emit(ev::SUSPENDED, 0.0, &[]),
+        Event::NoPath(e) => emit_err(ev::NO_PATH, e),
+        Event::SlowPath => emit(ev::NO_PATH, 0.0, &[]),
+        // Handled once the borrow ends (`swap_onions`).
+        Event::Onion => o.inbox.push((o.link, rtype::ONION, Vec::new())),
         Event::Closed(e) => emit_err(ev::CLOSED, e),
     }
+}
+
+/// Direct 1:1 chat with a saved contact (§7.5): its HELLO is in, so it is told our onion key; or it
+/// told us its own, which goes to the contact. True if the contacts changed.
+pub(crate) fn swap_onions(g: &mut Inner, id: u32, rt: u8) -> bool {
+    let Some(i) = g.find(id) else { return false };
+    let peer = g.links[i].sess.remote();
+    let Some(c) = g.saved.as_ref().and_then(|s| s.contacts.get(&peer)).copied() else { return false };
+    if rt == room::HELLO {
+        tell_onion(g, i);
+        return false;
+    }
+    let Some(o) = g.links[i].sess.contact_onion() else { return false };
+    let news = c.flags & contacts::cflags::HAS_ONION == 0 || c.onion_pk != o;
+    news && g.saved.as_mut().is_some_and(|s| s.contacts.set_onion(&peer, o).is_ok())
+}
+
+/// Tells the peer of direct chat link `i` our onion key.
+fn tell_onion(g: &mut Inner, i: usize) {
+    let (now, onion) = (now_ms(), g.id.onion_pk());
+    // Not connected any more: the next HELLO brings it.
+    let _ = on_link!(g, i, |s, k, _t| s.send_onion(now, &onion, &mut k));
 }
 
 fn hex(b: &[u8]) -> String {
@@ -740,6 +769,18 @@ impl App {
     /// Dials a contact's onion (§28.7): the chat opens when the contact's Tor tab accepts.
     pub fn contact_connect(&self, peer_hex: &str) -> u32 {
         status(peer_from_hex(peer_hex).ok_or(ErrorCode::NotAContact).and_then(|p| tor::call(&self.inner, p)))
+    }
+
+    /// Whether contact `peer_hex` is reachable now (its Ephem is open in Tor mode). Nothing is sent.
+    /// Resolves to a bool, or to undefined if it cannot be known (Tor not ready, no address).
+    pub fn contact_probe(&self, peer_hex: &str) -> js_sys::Promise {
+        let target = peer_from_hex(peer_hex).and_then(|p| tor::probe_target(&self.inner.borrow(), &p));
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(match target {
+                Some((tor, onion, circuits)) => tor::probe(tor, onion, circuits).await.into(),
+                None => JsValue::UNDEFINED,
+            })
+        })
     }
 
     /// Gives the page's channels (`ChannelApp`) this tab's Tor client and identity: channel keys
@@ -971,13 +1012,17 @@ impl App {
             (Some(l), Some(sv)) if room.is_none() && l.sess.ever_connected() && !l.sess.transfer() => {
                 let c = &mut sv.contacts;
                 let r = c.save(l.sess.remote(), Some(l.sess.peer_sign_pk()), l.sess.sas_confirmed(), nick.trim().as_bytes(), (now_ms() / 1000) as u32);
-                // A Tor chat also gives the contact's onion: "Connect" without a code (§28.7).
-                r.and_then(|()| if l.sess.tor() { c.set_onion(&l.sess.remote(), l.sess.peer_onion()) } else { Ok(()) })
+                // The contact's onion, from a Tor chat or told in a direct one: "Connect" without a
+                // code (§28.7).
+                r.and_then(|()| l.sess.contact_onion().map_or(Ok(()), |o| c.set_onion(&l.sess.remote(), o)))
                     .map(|()| l.peer.card = false) // a card request is accepted by saving the contact
                     .map_err(contact_err)
             }
             _ => Err(ErrorCode::NotPermitted),
         };
+        if r.is_ok() {
+            tell_onion(&mut g, 0);
+        }
         drop(g);
         status(r)
     }
@@ -1573,6 +1618,8 @@ impl App {
                 self.redial_lapsed();
                 tor::tick(&self.inner);
             }
+            #[cfg(not(feature = "tor"))]
+            continued::tick(&self.inner);
             room::tick(&self.inner);
         }
     }

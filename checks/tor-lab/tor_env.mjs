@@ -103,6 +103,12 @@ export async function torReady(page, who) {
   }
 }
 
+/** Until `page` shows a connected chat (that of a called contact is on screen before, §13.6). */
+export const connected = (page, timeout = T) => page.waitForFunction(() => {
+  const v = document.querySelector('#v-chat');
+  return v && !v.hidden && /onnected (to|through|directly)/.test(v.querySelector('#log').textContent);
+}, null, { timeout });
+
 /** Browser noise that says nothing about the app. */
 export const noise = (text) => /Password field is not contained in a form/.test(text);
 

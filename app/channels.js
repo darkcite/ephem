@@ -57,9 +57,10 @@ export function init(c) {
 }
 
 /** The page's ChannelApp and the Tor build's module, once loaded (direct mode: on first use).
- *  Boards share its identity and Tor client. */
-export async function torEngine() {
-  if (!(await ready())) throw new Error('the Tor part did not start');
+ *  Boards share its identity and Tor client. `quiet`: the screen stays as it is (a chat that goes
+ *  on through Tor shows the progress itself). */
+export async function torEngine(quiet = false) {
+  if (!(await ready(quiet))) throw new Error('the Tor part did not start');
   return { ch, mod: torMod || ctx.mod };
 }
 
@@ -184,22 +185,22 @@ export async function openLink(text) {
 }
 
 // ---- the engine (Tor build) and its Tor client --------------------------------------------------
-async function ready() {
-  if (!engine) engine = loadEngine();
+async function ready(quiet = false) {
+  if (!engine) engine = loadEngine(quiet);
   try {
     await engine;
     return true;
   } catch (e) {
-    ctx.showPane('v-channels-off');
+    if (!quiet) ctx.showPane('v-channels-off');
     $('ch-state').textContent = `Channels could not start: ${e?.message || e}`;
     return false;
   }
 }
 
 // Direct mode: the Tor build, fetched with the SHA-384 pinned in the page (§17.2).
-async function loadEngine() {
+async function loadEngine(quiet) {
   // The progress page, unless a phone is showing the tab's list (its page opens on a tap).
-  if (!ctx.phone()) ctx.showPane('v-channels-off');
+  if (!quiet && !ctx.phone()) ctx.showPane('v-channels-off');
   $('ch-state').textContent = 'Loading the Tor part of Ephem…';
   const mod = await import('./pkg/ephem_tor.js');
   torMod = mod;
@@ -228,7 +229,7 @@ async function connectTor() {
     torReady();
   } catch (e) {
     $('ch-state').textContent = `Tor failed: ${e?.message || e}. Ephem keeps trying while this tab is open.`;
-    ctx.setStatus('Tor failed', 'bad');
+    ctx.torFailed();
     torFailed();
     setTimeout(connectTor, 5_000);
   }
@@ -723,6 +724,8 @@ async function serveOwned(o) {
   }
 }
 
+const ownerOnScreen = () => current?.own !== undefined && ctx.paneOnScreen('v-own', 'v-own-away');
+
 function showOwner(i) {
   const o = owned.find((x) => x.i === i);
   if (!o) return newChannel();
@@ -1040,7 +1043,7 @@ async function syncVault(takeover = false) {
     await publishVault();
     for (const o of owned) if (!o.onion) serveOwned(o);
     renderOwned();
-    if (current?.own !== undefined && owned.some((o) => o.i === current.own)) showOwner(current.own);
+    if (ownerOnScreen() && owned.some((o) => o.i === current.own)) showOwner(current.own);
     backfillOwned();
     boardsHook?.();
   } catch (e) {
@@ -1066,7 +1069,7 @@ function standDown() {
   owned.sort((a, b) => a.i - b.i);
   if (lost) ctx.error(`Your other device took over your channels (until at least ${timeOf(vault.until)}). This tab stopped hosting them; take over again from My channels.`);
   renderOwned();
-  if (current?.own !== undefined) showOwner(current.own);
+  if (ownerOnScreen()) showOwner(current.own);
 }
 
 /** Channel `e` of the vault on this device: the newest version from its onion or mirrors,
@@ -1107,6 +1110,8 @@ async function probeOwned() {
     const n = ch.channel_name(i);
     try {
       const r = await Promise.race([ch.read(n, ch.channel_onion(i), 0), new Promise((_, no) => setTimeout(() => no(new Error('no answer')), RESTORE_MS))]);
+      // Created here meanwhile: this tab answered itself, with a version that may be older.
+      if (owned.some((o) => o.i === i)) return;
       ch.open(i, r.car(), r.record());
       await store('channels', n, ch.car(i), ch.record(i));
       owned.push({ i, n, t: JSON.parse(ch.view(i)).title, onion: '' });

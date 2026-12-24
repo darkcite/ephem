@@ -208,6 +208,10 @@ fn build(inner: &Shared, id: u32, privacy: Privacy, srflx_at: Rc<Cell<f64>>) -> 
     let on_state = Closure::<dyn FnMut()>::new(move || {
         if pc2.connection_state() == RtcPeerConnectionState::Failed {
             with_link(&w, id, |g, i| {
+                // In a room both ends of a link start at once (§14.4): there a failure is final.
+                if !g.links[i].via_owner && g.links[i].sess.awaits_offerer() {
+                    return;
+                }
                 let connected = g.links[i].sess.state() == State::Connected;
                 lost(g, i, if connected { ErrorCode::IceFailed } else { ErrorCode::NoDirectPath });
             });

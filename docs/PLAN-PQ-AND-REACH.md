@@ -67,9 +67,10 @@ What stops people from reaching each other today, in order of how often it bites
 
 | Id | Change | Effect |
 |---|---|---|
-| R-1 | Put our onion key into the direct-mode handshake | Contacts made in direct mode become callable in Tor mode, with no code |
-| R-2 | When no direct path is found, offer "Continue through Tor" in the same chat (asked, never automatic) | Ends the "No direct path" dead end |
-| R-3 | Show in the contact list who is reachable now (the probe that followed channels already have) | You see whether calling makes sense |
+| R-1 | ✅ **Built (2026-12-24).** Saved contacts tell each other their onion key in a direct chat (not in the handshake: only contacts get it) | Contacts made in direct mode become callable in Tor mode, with no code (`P2P-CHAT.md` §28.7) |
+| R-2 | ✅ **Built (2026-12-24).** When no direct path is found or it is lost, offer "Continue through Tor" in the same chat (asked, never automatic) | Ends the "No direct path" dead end (§13.5) |
+| R-3 | ✅ **Built (2026-12-24), with an off switch.** Show in the contact list who is reachable now (the probe that followed channels already have) | You see whether calling makes sense (§28.7) |
+| R-5 | ✅ **Built (2026-12-24).** Write to a contact who is away: messages wait in the open tab and go out once both are online | No server and nothing stored; both tabs must be open at the same time at some point (§13.6) |
 | R-4 | Your own second device answers for you: a desktop tab signed in as you takes messages while the phone sleeps, and hands them over | An offline mailbox that is your own computer |
 
 ### New protocols, ranked
@@ -82,7 +83,7 @@ What stops people from reaching each other today, in order of how often it bites
 | 4 | **iroh relays** | A fallback path when direct mode fails | A relay sees both IP addresses: breaks principle P8. Browsers can only use iroh through relays; the public ones are meant for development | Not recommended; R-2 solves the same problem through Tor |
 | – | libp2p, Matrix, SimpleX | – | libp2p in a browser needs relays; Matrix needs accounts on servers; for SimpleX I found no browser client | Rejected |
 
-**Recommendation:** R-1, R-2 and R-3 first (small, no new trust), then Web Push, then Nostr for offline messages. Together they remove points 1–4.
+**Recommendation:** R-1, R-2, R-3 and R-5 first (done), then Web Push, then Nostr for offline messages. Together they remove points 1–4.
 
 ## 3. Being found
 
