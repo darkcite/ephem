@@ -7,7 +7,7 @@
 | Field | Value |
 |---|---|
 | Product | **Ephem** |
-| Document | The **single** project document. It replaces the earlier SPEC, REVIEW, plans and spike notes (all merged here on 2026-09-28). Beside it: [boards](BOARDS.md), [the review of 2026-12-24](security/REVIEW-2026-12-24.md) and [the plan for post-quantum encryption and reachability](PLAN-PQ-AND-REACH.md) |
+| Document | The **single** project document. It replaces the earlier SPEC, REVIEW, plans and spike notes (all merged here on 2026-09-28). Beside it: [boards](BOARDS.md), [why there is no I2P mode](I2P.md), [the review of 2026-12-24](security/REVIEW-2026-12-24.md) and [the plan for post-quantum encryption and reachability](PLAN-PQ-AND-REACH.md) |
 | Spec level | v1.2 (see the decision log, §25) |
 | Status | MVP-1…MVP-3, **Tor mode (TOR-1…TOR-4, also on the real Tor network and laptop ↔ iPhone)**, **contact cards**, **public channels (CH-1…CH-5)**, **Tor bridge lines (BR-1…BR-3)** and **one app with Chats, Following and My channels, up to 16 chats per tab (UI-1…UI-6)** built and tested end to end (§24.2, Appendix F). Open: iOS memory under Tor (G4), live runs of v1.2, C-P5 on each browser |
 | Deployment | GitHub Pages, project site `https://<owner>.github.io/ephem/` |
