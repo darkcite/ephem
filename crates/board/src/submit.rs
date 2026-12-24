@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-//! The submit format (G.6.1): a fixed 188-byte header, then `s` (dag-cbor) and, in v2, image
-//! bytes. Everything needed to refuse a submission is in the header, so the host checks the
+//! The submit format (G.6.1): a fixed 188-byte header, then `s` (dag-cbor). Boards are
+//! text only, for good (G.7). Everything needed to refuse a submission is in the header, so the host checks the
 //! proof of work before reading a single body byte. Little-endian, parsed in place.
 //!
 //! | Off | Size | Field |
@@ -10,13 +10,13 @@
 //! | 4 | 1 | `kind` |
 //! | 5 | 1 | `flags` (bit0 sage; others 0 in v1) |
 //! | 6 | 2 | `text_len` |
-//! | 8 | 4 | `img_len` (0 in v1) |
+//! | 8 | 4 | `img_len` (always 0: text only) |
 //! | 12 | 4 | `epoch` |
 //! | 16 | 4 | `effort` |
 //! | 20 | 8 | `thread` |
 //! | 28 | 32 | `k` |
 //! | 60 | 16 | `n` |
-//! | 76 | 32 | `h` = BLAKE2b-256(s ‖ image) |
+//! | 76 | 32 | `h` = BLAKE2b-256(s) |
 //! | 108 | 16 | `solution` |
 //! | 124 | 64 | `sig` |
 
@@ -28,8 +28,6 @@ pub const MAGIC: &[u8; 4] = b"EPB2";
 pub const HEADER_LEN: usize = 188;
 /// `s` (the action map for owner actions), dag-cbor.
 pub const MAX_TEXT: usize = 2_400;
-/// v1 is text only (an image is refused at the header); v2 raises this to 512 KiB.
-pub const MAX_IMAGE: u32 = 0;
 pub const MAX_SUBMIT: usize = HEADER_LEN + MAX_TEXT;
 
 /// Submission kinds (`kind`).
@@ -94,7 +92,7 @@ impl Header {
         let ok = (kind::THREAD..=kind::CAPCODE).contains(&h.kind)
             && h.flags & !flag::KNOWN == 0
             && (1..=MAX_TEXT as u16).contains(&h.text_len)
-            && h.img_len == 0 // v1: text only (MAX_IMAGE is 0)
+            && h.img_len == 0 // boards never carry images (G.7)
             && (h.kind == kind::THREAD) == (h.thread == 0);
         ok.then_some(h)
     }
@@ -122,7 +120,7 @@ impl Header {
     }
 }
 
-/// `h` of a body (`s ‖ image`).
+/// `h` of a body (`s`).
 pub fn body_hash(body: &[u8]) -> [u8; 32] {
     Blake2b::<U32>::digest(body).into()
 }
@@ -150,7 +148,7 @@ mod tests {
         assert!(refuse(&|x| x[5] = 0x80), "unknown flag");
         assert!(refuse(&|x| x[6..8].copy_from_slice(&0u16.to_le_bytes())), "empty body");
         assert!(refuse(&|x| x[6..8].copy_from_slice(&(MAX_TEXT as u16 + 1).to_le_bytes())), "text too long");
-        assert!(refuse(&|x| x[8] = 1), "an image in v1");
+        assert!(refuse(&|x| x[8] = 1), "an image: boards are text only, for good (G.7)");
         assert!(refuse(&|x| x[20..28].copy_from_slice(&0u64.to_le_bytes())), "a reply to thread 0");
         assert!(refuse(&|x| x[4] = kind::THREAD), "a new thread naming a thread");
     }

@@ -391,7 +391,7 @@ impl Intake {
         Ok(Next::ReadBody(free as u32))
     }
 
-    /// Step 4: the body (`s`, then image bytes in v2) against the header. The decoded `s` is the
+    /// Step 4: the body (`s`) against the header. The decoded `s` is the
     /// only allocation here (≤ 2.4 KiB, bounded by the header's length).
     pub fn check_body(&self, h: &Header, body: &[u8]) -> Result<Signed, Refusal> {
         if body.len() + HEADER_LEN != h.total_len() || body_hash(body) != h.h {

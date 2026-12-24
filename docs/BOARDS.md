@@ -6,7 +6,7 @@
 
 It extends Appendix D of `docs/P2P-CHAT.md` and follows every principle there, P10 most of all. Unknowns are spikes (G.16). The existing channel type (§27, Appendix D: one owner posts, followers read) **stays exactly as it is**: its blocks, record, gateway and UI are not changed by this proposal.
 
-**What changed in revision 2, in one paragraph:** text-only boards come first (v1); images, helpers, discovery crawl and scale work move to later versions. The PoW is bound to the post key and solved while the user types, checked from the header before any body byte is read. A new bounded accept loop in `crates/tor` sits under everything. Records carry a time-based sequence, a 72 h validity with a labelled stale mode, and a signed deletion list. Taking a board to another device is explicit, fenced and keeps moderation state. Capacity claims are cut to what has been measured ("low thousands of Tor readers"), and the honest weak points (one desktop tab over one volunteer proxy; PoW is a speed bump, not a wall) are stated up front.
+**What changed in revision 2, in one paragraph:** boards are text only (for good, G.7); helpers, discovery crawl and scale work move to later versions. The PoW is bound to the post key and solved while the user types, checked from the header before any body byte is read. A new bounded accept loop in `crates/tor` sits under everything. Records carry a time-based sequence, a 72 h validity with a labelled stale mode, and a signed deletion list. Taking a board to another device is explicit, fenced and keeps moderation state. Capacity claims are cut to what has been measured ("low thousands of Tor readers"), and the honest weak points (one desktop tab over one volunteer proxy; PoW is a speed bump, not a wall) are stated up front.
 
 ## G.1 Goal and constraints
 
@@ -40,7 +40,7 @@ It extends Appendix D of `docs/P2P-CHAT.md` and follows every principle there, P
 | Pages, pruning, archive | **Yes** | Oldest-bump pruned, with **prune protection** (G.8); a text-only archive, pinned (G.5) |
 | Sticky, locked | **Yes** | Owner actions |
 | Catalog view | **Yes** | Built by readers from 10 catalog buckets (G.5.1) |
-| Images | **Not in v1.** v2: off by default, owner opt-in, pre-moderated, decoded only in our wasm (G.7) | JPEG only |
+| Photos, images | **No, for good** | Text only is a fixed rule (G.7) |
 | Video, animated GIF, audio, files | **No** | |
 | Captcha | **No** | Solvable by paid services, hurts Tor users most |
 | Flags, country, IP-based anything | **No** | There is no IP |
@@ -131,7 +131,7 @@ IPNS record ──▶ root {v:1, kind:"board", manifest⁴², cat:[bucket⁴² �
 | Accepted posts, board-wide | 120 / min | 600 / min | Above it: effort-ordered intake (G.8) |
 | Board text in RAM | 64 MiB per board, **128 MiB per hosting tab in all** | same | Pruned by RAM bytes as well as by thread count (B-M11); wasm memory never shrinks |
 | Board store (OPFS) | 512 MiB | 2 GiB, and the browser quota (C-P5) | |
-| Submit request | ≤ 4 KiB in v1 (text); ≤ 520 KiB in v2 (one image) | same | |
+| Submit request | ≤ 4 KiB (text) | same | |
 | Rendezvous in flight / stream ring / submit slots | 4 / 32 / 8 (writer) | same | G.6.2 |
 | Archive | 256 threads, 7 days, text only, pinned | same | |
 | Record validity | **72 h** (R1) | 72 h | G.5.3 |
@@ -170,7 +170,7 @@ IPNS record ──▶ root {v:1, kind:"board", manifest⁴², cat:[bucket⁴² �
 |---|---|---|---|
 | 0 | 4 | `magic` | `EPB2` |
 | 4 | 1 | `kind` | 1 thread, 2 reply, 3 self-delete, 4 report, 5 owner/janitor action, 6 capcode post |
-| 5 | 1 | `flags` | bit0 `sage`; others MUST be 0 in v1 (bit1 `image` in v2) |
+| 5 | 1 | `flags` | bit0 `sage`; others MUST be 0 |
 | 6 | 2 | `text_len` | dag-cbor `s` (or the action map), ≤ 2 400 |
 | 8 | 4 | `img_len` | 0 in v1 |
 | 12 | 4 | `epoch` | current or previous |
@@ -178,10 +178,10 @@ IPNS record ──▶ root {v:1, kind:"board", manifest⁴², cat:[bucket⁴² �
 | 20 | 8 | `thread` | 0 for a new thread |
 | 28 | 32 | `k` | the signing key (poster, owner or janitor) |
 | 60 | 16 | `n` | the per-post nonce, also inside `s` |
-| 76 | 32 | `h` | `BLAKE2b-256(s ‖ image)` |
+| 76 | 32 | `h` | `BLAKE2b-256(s)` |
 | 108 | 16 | `solution` | Equi-X solution |
 | 124 | 64 | `sig` | Ed25519 by `k` over the kind's signing prefix ‖ `s` |
-| 188 | var | `s`, then image bytes (v2) | nothing after them |
+| 188 | var | `s` | nothing after them |
 
 ### G.6.2 The front door: bounded from the Tor layer up
 
@@ -215,22 +215,15 @@ The channel gateway and the chat onion adopt the same loop (they share `Tor::lau
 
 ### G.6.3 Error codes (additions to §19)
 
-`0x0070 E_BOARD_POW` (bad or insufficient work, or a stale epoch) · `0x0071 E_BOARD_BUSY` (no slot, ring full, the posts cap, or new threads closed by the budget) · `0x0072 E_BOARD_REFUSED` (banned key, filter, locked or pruned thread, duplicate) · `0x0073 E_BOARD_PAUSED` (paused, or trips-only and no trip) · `0x0074 E_BOARD_IMAGE` (v2) · `0x0075 E_BOARD_OFFLINE` (the host cannot be reached; reading may still work from mirrors).
+`0x0070 E_BOARD_POW` (bad or insufficient work, or a stale epoch) · `0x0071 E_BOARD_BUSY` (no slot, ring full, the posts cap, or new threads closed by the budget) · `0x0072 E_BOARD_REFUSED` (banned key, filter, locked or pruned thread, duplicate) · `0x0073 E_BOARD_PAUSED` (paused, or trips-only and no trip) · `0x0075 E_BOARD_OFFLINE` (the host cannot be reached; reading may still work from mirrors).
 
-## G.7 Images (v2, not in v1)
+## G.7 No photos, no videos: a fixed rule
 
-Revision 1 had the host decode every attacker image in its own browser's native decoder, in the one renderer that holds the owner's IP (through the Snowflake WebRTC connection) and every key (**B3/A-M7**). Revision 2:
+**Boards carry text only, for good** (the owner's decision, 2026-12-24). No photos, videos, audio or files, on no board, not as an owner's option either. The image design of revision 2 was removed from this document; it is not a later version.
 
-| Question | Decision |
-|---|---|
-| When | **v2**, after text boards pass v1. Off by default per board; turning it on needs the G.9.3 warning **and** pre-moderation of image posts (B-M8) |
-| Poster side | Decode in the browser (`createImageBitmap`) → RGBA → **our pure-Rust JPEG encoder** in a terminable Worker (B-m7: wasm memory never shrinks; the worker is killed after the post) → only SOI, APP0, DQT, SOF0/SOF2, DHT, DRI, SOS, EOI. Same bytes on every engine for the same pixels |
-| Host side | Rust segment whitelist (fuzzed), then **decode with a memory-safe pure-Rust decoder (`zune-jpeg`) in a terminable Worker**, with dimension caps; the thumbnail is made from those pixels. **The browser's native decoder never sees an unmoderated image in the owner's tab.** The pre-moderation view shows the host-made thumbnail; the full image only on an explicit click (the owner's own legal exposure) |
-| Reader side | The same whitelist; images shown only through `blob:` URLs of verified bytes; "show images" **off** per board until the reader turns it on |
-| Thumbnails | **View refs** in posts and catalog, pinned through a per-thread media index that thread and chunk CARs do **not** follow (B-M7: in revision 1 a reader with images off still downloaded every thumbnail). Fetched `format=raw` only when the reader shows images. Mirrors are **text only** by default |
-| Anti-fingerprinting noise | Brave's farbling is seeded per session, so noise in two images from one session correlates and links "IDs off" posts (A-M8). B-P4 measures it; prefer an unfarbled readback path (WebCodecs `ImageDecoder` → `VideoFrame.copyTo`) where it exists; otherwise add fresh per-image noise and downscale, and warn |
-| Byte budget | When the store budget is hit, full images are pruned first; thumbnails and text stay (A-B3) |
-| Video, GIF, audio | No |
+- **Why:** strangers post here, and the owner's and the mirrors' devices would store and hand out whatever they upload.
+- **In the format:** `img_len` in the submit header MUST be 0 and `flags` bit1 stays unused; a host refuses anything else from the header, before it reads the body.
+- **Links in posts** stay plain text: the app never loads what they point to.
 
 ## G.8 Anti-spam without IPs
 
@@ -285,7 +278,7 @@ Revision 1 had the host decode every attacker image in its own browser's native 
 - **The owner is the publisher.** The owner's tab signs and serves everything it accepts.
 - **No automatic scanning.** Known-abuse hash lists are not available to a browser app without a server of ours (P1).
 - **Deletion:** removes the blocks from the owner's store and from every later snapshot, and puts the post's hash on the signed **deletion list**, which mirrors and readers enforce even against older roots (G.5.1). With the 72 h validity, a pre-deletion snapshot stops verifying within 3 days at most. **Kubo nodes, gateway caches and readers' caches may still keep older copies.**
-- v1 is text only. In v2, images are off by default and need pre-moderation; readers' "show images" is off by default; mirrors are text only by default.
+- Boards are text only, for good (G.7).
 
 ### G.9.3 Warnings shown before creating a board (one checkbox, as channels do)
 
@@ -294,7 +287,6 @@ Revision 1 had the host decode every attacker image in its own browser's native 
 3. "Deleting removes a post from your board and tells mirrors and readers to drop it. Copies made by others before that may survive."
 4. "Your board is hosted in this tab, beside your chats and channels: their onions go online and offline together, which can link them. To keep them apart, host the board from another browser profile." (R6)
 5. "Your hosting tab's IP is visible to the volunteer Snowflake proxy it uses, and anyone can make it send traffic by posting. For stronger protection use bridges you trust (Settings → Tor bridges)." (A-M5)
-6. (v2, images on) "Images greatly raise the risk. Turn them on only if you will pre-moderate."
 7. The channel warnings of D.3 (writing style, posting times; a separate identity is recommended).
 
 ## G.10 Availability and mirrors
@@ -321,7 +313,7 @@ Revision 1 had the host decode every attacker image in its own browser's native 
 
 ### G.11.2 Tor Browser (plain page, no JS)
 
-- The onion serves `/` (catalog, 10 pages) and `/t/<no>` (a thread), built by `crates/board::page`. CSP `default-src 'none'; style-src 'unsafe-inline'; form-action 'none'` (v2 adds `img-src 'self'` for thumbnails), `X-Content-Type-Options: nosniff`, no referrer.
+- The onion serves `/` (catalog, 10 pages) and `/t/<no>` (a thread), built by `crates/board::page`. CSP `default-src 'none'; style-src 'unsafe-inline'; form-action 'none'`, `X-Content-Type-Options: nosniff`, no referrer.
 - **Posting from the plain page: no** (B3). The page says: "Posting needs the Ephem app."
 
 ### G.11.3 Public IPFS gateways
@@ -367,7 +359,6 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 | Malicious host | Cannot forge posts under existing keys or move a post (`s.b`, `s.t` signed) | Can drop, delay, reorder, delete and invent anonymous posts; can show different states to different readers (no gossip detects it) |
 | Malicious mirror, Sybil copy, rollback | CIDs, record, poster signatures, high-water marks; **72 h validity**; the **deletion list** enforced against older roots; `sequence` > now + 1 h refused | Withholding; serving the newest state up to 72 h late |
 | Malicious poster: oversized, malformed, no PoW, slow | Bounded accept loop; header-first PoW; minimum transfer rate; strict, fuzzed decoders; `panic = "abort"` never reachable from input | — |
-| Malicious image (v2) | Decoded only in our memory-safe Rust decoder in a terminable Worker on the host; readers' "show images" off | A browser decoder bug for readers who turned images on |
 | Host exhaustion | Bounded accept loop, slots, deadlines, RAM and byte budgets, effort-ordered intake, thread budget, panic modes | Introduction floods (G.8) until v1.5 or the Tor PoW patches |
 | Board key compromise | — | No key rotation yet: a signed **successor statement** ("this board moved to key K′") is a later design item (A-M11) |
 | Illegal content | G.9.2 | Copies made before deletion |
@@ -384,7 +375,6 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 | Serve | refusal, answer, `/pow` | 0 | Written into a 256-byte stack buffer (`gateway::SHORT`) |
 | Reopen | OPFS → JS → wasm | **2 copies** | Setup path: the store Worker reads each file, wasm copies it in (`BoardApp.open`) |
 | v2 poster TX | canvas RGBA → encoder Worker's memory | **1 copy** | Setup path, a documented exception (§22); the Worker is terminated after the post |
-| v2 host | image bytes → decoder Worker; pixels → thumbnail | **1 copy** each | Isolation is the point: the decoder runs in a separate, killable instance |
 
 ## G.15 Decisions
 
@@ -392,7 +382,7 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 
 | # | Question | Decision |
 |---|---|---|
-| B1 | Images | Supported, **off by default** (revision 2: from v2, pre-moderated, decoded in our wasm) |
+| B1 | Images | **Never.** Boards are text only, for good (the owner, 2026-12-24; G.7) |
 | B2 | Posting while the owner is offline | **Pauses** in v1; mirrors as the front door in v1.5 (BD-8, R4) |
 | B3 | No-JS posting from Tor Browser | **No** |
 | B4 | Boards per identity, default size | **4 boards**; **10 pages × 15 threads** (150 live threads), bump limit 300, text archive kept |
@@ -429,7 +419,7 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 | **Step 0, gating** | Spikes B-P1b, B-P6, B-P11; **BD-0** (the bounded accept loop and the vault write guard) | ~1.5–2 weeks |
 | **v1: text boards** | BD-1 → BD-2 → BD-3 → BD-5 → BD-6 → BD-7 | ~8–11 weeks |
 | **v1.5** | B-P12 → BD-8 (mirrors as the front door, restricted-discovery writer, writer onion rotation) | ~3–4 weeks |
-| **v2** | B-P4 → BD-4 (images); BD-5b (janitors, filters, reports); BD-12 (helpers, off by default, text only); BD-10 (discovery crawl); BD-14 (event log, only if B-P6/B-P9 show snapshots are the limit) | later |
+| **v2** | BD-5b (janitors, filters, reports); BD-12 (helpers, off by default, text only); BD-10 (discovery crawl); BD-14 (event log, only if B-P6/B-P9 show snapshots are the limit) | later |
 | Parked | B-P8/BD-11 (DHT rendezvous), B-P9 swarm scale, B-P10 | only if usage justifies it |
 
 **Riskiest phase: BD-3**, the first time a tab accepts uploads from strangers: a new store (one OPFS file per block with GC), Workers (the app has none today), and the first "done" that depends on real-network behaviour the lab cannot show (B-P11).
@@ -442,10 +432,8 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 | **B-P1b** | The same on a mid-range Android, an iPhone, Firefox and Safari, **with 4 workers**; the p95; k-of-n sub-puzzles (k = 4) to narrow the p95; Wake Lock behaviour | ◐ **iPhone measured** (2026-10-03, iOS 18.7, Safari 26.5.2, 4 cores): 45.4 solutions/s on one core, 96.8 with 4 Workers (2.13×). Effort 350: reply median 2.5 s, p95 10.8 s; thread (2 800) median 20 s, p95 87 s. A 10 s median reply on this iPhone is effort ≈ 1 400. Container, headless Chromium: 15.3 per core, 64.7 with 4 Workers. **Default base effort set to 700** (thread ×8 = 5 600): ~10 s median on a phone half as fast as this iPhone; on the iPhone a reply is 5 s median (p95 22 s), a thread 40 s (p95 2.9 min). **Closed without an Android (2026-10-04, the owner has none):** the defaults stay where they are (700 / 5 600: a 10 s median on a phone half as fast as the iPhone), and instead of a table of devices **every reply box measures its own device** (attempts per second from its last solve, kept in `localStorage` as `ephem-pow-rate`) and says how long a post takes here before it starts ("about 8 s on this device"). Owners lower or raise the base effort from what posters report. Firefox desktop can still be checked in a few minutes on the bench page |
 | B-P2 | Tor onion-service PoW in our arti | ✅ answered: in arti 0.46.0 behind `hs-pow-full`; compiles for wasm32 but uses `spawn_blocking` + `reenter_block_on` (panics in our runtime) and solves on `std::thread::spawn`. Needs patches to vendored `tor-hsservice` and `tor-hsclient` |
 | B-P3 | Which circuit did a stream come on? | ✅ **answered from the code, no spike** (both reviewers): `RendRequest::accept()` yields a per-circuit `Stream<StreamRequest>` (`vendor/tor-hsservice/src/req.rs:209`); only the helper flattens it. BD-0 uses it |
-| B-P4 | Pixel readback and the pure-Rust encoder/decoder (v2): iPhone memory, noise correlation under Brave/Firefox RFP/Safari | A 12 MP photo re-encoded under 2 s on an iPhone; noise correlation measured (G.7) |
 | B-P5 | A 512 KiB upload to an onion from a tab | ✅ Lab: 512 KiB in 357 ms. `RELAY=1` (local Snowflake broker and proxies relaying to the Tor Project bridge, **not volunteer proxies**, n = 5 per size, so "p95" is the max of 5): stream open ~0.5 s, 512 KiB in 1.6 s, ≈ 320 KiB/s. **An upper bound, not a per-tab capacity.** ⏳ `LIVE=1` with real volunteers |
 | **B-P6** | Host throughput: posts/s verified, built, signed and written; OPFS with thousands of block files (Worker `SyncAccessHandle` vs main-thread `createWritable`); startup time with 1 200+ files | ≥ 10 posts/s sustained in CPU, or the caps lowered to what is measured ✅ **Measured 2026-10-03.** CPU, native (`cargo run --release -p ephem-board --example throughput`): intake (header, Equi-X verify, body, signature, admit) **0.14 ms per post**; a publish of a 60-post batch on a 150-thread board (changed blocks built, record signed) **13.5 ms**; end to end **~2 700 posts/s** (wasm ≈ 3× slower, B-P1: still ≫ 10/s; the caps, not the CPU, bound a board). Store, headless Chromium (`checks/spikes/board_store/run.mjs`, the app's store Worker): a full board's 1 368 files (18.7 MB) written in **3.6 s** (2.6 ms/file), a publish (25 written, 25 deleted) **108 ms**, startup reading all files back **2.4 s**; main-thread `createWritable` 2.9 ms/file, so the Worker's gain is small, its point is keeping the tab responsive |
-| B-P7 | Tor Browser Safest: thumbnails through `img-src 'self'` (v2) | Shown, or the plain page stays text-only |
 | B-P9 | Swarm reads (parked) | Only with LIVE Snowflake, the 30 s thread refresh and real rendezvous costs (G.18) |
 | B-P10 | `rate_limit_at_intro` under an introduction flood | Folded into BD-0's done-when |
 | **B-P11** | **An 8–24 h LIVE hosting soak** from desktop Chrome: share of time the onion is reachable from a second network, proxy switches, memory | **Gates BD-3.** Reachable ≥ 90 % of 24 h, or v1 says plainly what owners should expect ⏳ **Probe page ready** (2026-10-03): `https://darkcite.github.io/ephem/checks/spikes/board_soak/probe.html`. Host a board from the laptop (desktop Chrome, Tor mode, tab open), open the probe on a second device on another network (a phone on mobile data), paste the board's link, Start, leave it 8–24 h; it reads the board through its own Tor client every 5 minutes and reports the share reachable, the longest outage and the median read time (Copy the result). **Changed 2026-10-04:** the owner's phone cannot run for hours, so the probe runs from the build container instead (headless Chromium, the real Tor network through Snowflake, as the `RELAY`/`LIVE` runs): the owner only hosts a board in desktop Chrome and keeps the tab open; short phone checks (≤ 15 min) still confirm reads from a phone ✅ **Measured 2026-10-04 09:55Z → 10-05 09:57Z.** Host: the owner's laptop, desktop Chrome, Tor mode, one tab. Reader: the build container, headless Chromium, the app's own Tor client over the real Snowflake network, a fresh client per read. **Method: hourly samples, not a read every 5 minutes**: the cloud container is suspended while the session is idle, so a continuous probe died twice; each hourly check-in started the relay and the probe, did one read and stopped. **Result: 25/25 reads succeeded** (24 hourly + 1 extra), no outage seen at hourly resolution, the board's signed version unchanged (no posts during the run). Read time: median 18.8 s, 9.8 s at best, p90 107 s, max 199 s; **10 of 25 reads took 70–200 s.** **Why (arti debug log, `?log=debug` on the probe, `SOAK_VERBOSE=1`):** bootstrap, descriptor, rendezvous point and INTRODUCE1 are all quick (INTRODUCE_ACK success within ~3 s); the wait is for RENDEZVOUS2, i.e. for the *host* to build its circuit to the reader's rendezvous point. On a bad attempt it never arrives; the same intro point answered on the next attempt with another rendezvous point (06:59Z), so it is per attempt, not a dead intro point. The reader's `read()` waits `FETCH_MS` = 90 s per round before retrying on fresh circuits, so a lost attempt costs ~90 s (one read lost two, 199 s). Successful rendezvous took ≤ 10 s in all but one read (09:57Z: 69 s, completed). **Fix (1), reader, applied 2026-10-05:** a read with no answer after `HEDGE_MS` = 25 s starts a second attempt on fresh circuits *beside* the first and takes whichever answers (`ephem_tor::hedge::hedged`, used by `BoardApp::read`; cancelling at 25 s would have lost the 69 s one); expected slow reads ~35–45 s instead of 100–200 s, to be confirmed by the next live run. **(2) host, open:** find why the tab's rendezvous circuit sometimes never completes (its circuit build through its own Snowflake proxy; background-tab timer throttling; or the H-2 cap `REND_IN_FLIGHT` dropping introductions unanswered while earlier rendezvous builds hang) |
@@ -463,7 +451,6 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 | BD-6 | Reader UI (catalog from buckets, thread, reply box solving while typing, drafts, confirmation), cached catalog, Following (`k: board`), `#B=` links, the plain page, text-only board mirrors (pull ≤ 1/10 s, deletion list, unexpired re-`PUT`), "see also" links shown on the board page | Lab E2E: owner offline → read from a mirror, posting says `E_BOARD_OFFLINE` and keeps the draft; plain page through a C Tor client; stale mode after expiry ✅ **Built 2026-10-03** except as noted: `crates/board/src/page.rs` (catalog in 10 pages, threads; decoded from the served blocks), mirrors in `BoardApp` (pull every 10 s, only changed threads fetched and verified, read-only, `E_BOARD_OFFLINE` for `/pow` and `/submit`), `verify_stale`, the screens in `app/boards.js` (My channels: New board, the owner view with every BD-5 action; Following: ▦ rows, catalog, threads, the reply box solving on focus, its draft kept per thread in `sessionStorage`, Follow, Mirror this board). Reads try every address at once, newest wins. Lab E2E `checks/tor-lab/e2e_tor_board_ui.mjs` **13/13** (owner offline → read from the mirror in 27 s; posting says `E_BOARD_OFFLINE`, the draft stays; plain pages through the lab's C Tor client, from the owner's onion and the mirror's). Stale mode runs natively (`stale_mode_after_expiry`). Done since (2026-10-03): the last verified catalog kept across visits (`localStorage`, no thread bodies), mirrors restarted when Ephem opens, the optional routing `PUT` (owner's record, or a mirror's while valid; opt-in, at most every 10 minutes, through a Tor exit), "see also" links (`<name>@<onion>`, signed into the manifest, shown in the app and on the plain page), catalog sort (bump, new, replies) and search |
 | BD-7 | Several devices (G.13): vault v2, per-board lease, host-capable flag, no silent takeover, fencing, `next_no` bound, `own` restore | Lab E2E: take over on B explicitly; numbers continue; bans survive; a phone never becomes host; two writers → one stops ✅ **Built 2026-10-03**: vault v2 (`crates/channel/src/vault.rs`: board entries with their own leases; a vault of a newer version is refused, `E_VAULT_NEWER`, and never overwritten; board lease publishes read the vault first), `BoardApp.take_over` (the whole board, the `own` block included, which mirrors now keep, read from the board's onion or its mirrors), `continue_board` (no source: an empty catalog, numbers from the bound), fencing every 30 s (`fence_loop`: the record from the mirrors and the board's own onion on a fresh circuit; newer → stop, the page says why), `canHost()` (desktop Chrome and Firefox only), automatic takeover only two renewal periods after a lease ran out, otherwise "Host this board here". **Numbers after a takeover jump by the G.13.6 bound** (120 per minute of the old lease left: up to 1 800 with the 15-minute lease) so that posts the old device took before it stopped never collide; numbers are never reused, gaps are expected. Lab E2E `checks/tor-lab/e2e_tor_board_devices.mjs` |
 | BD-8 (v1.5) | Mirrors as the front door; restricted-discovery writer (after B-P12); writer onion rotation sent to mirrors encrypted, never in the public manifest | Lab E2E: posts via a mirror; the writer unreachable without a mirror key; a rotation under a flood |
-| BD-4 (v2) | Images (G.7) | Lab E2E: EXIF/GPS stripped; a COM segment refused; images-off readers fetch no thumbnail bytes |
 | BD-5b (v2) | Janitors (actions with epoch and nonce), word filters, reports | Lab E2E: a janitor deletes; a replayed action is refused |
 | BD-9/10, BD-12, BD-14 (v2) | Discovery card and crawl (G.17), helpers (G.18), event log | Separate designs when their time comes |
 
@@ -555,7 +542,7 @@ Two reviewers read revision 1 and the code it builds on, then each checked the o
 |---|---|---|---|
 | B-B1 | Archived threads were referenced, not pinned: the host's GC deleted its own archive, and mirrors and Kubo lost it | G.5.1 refs are not followed; `Hosted::dag` follows only tag-42 links (`crates/channel/src/gateway.rs:59-75`) | `arch_threads` pin index; GC rule stated (G.5.1, G.5.3) |
 | B-B2 / A-M11 | After a takeover the new writer published a lower IPNS `sequence` (the vault lags by up to ~600 publishes), so every reader refused it as a rollback; `next_no` bound by "now" over-jumped | `channel.rs:404-410`; G.13 rev 1 | `sequence = max(last + 1, unix_ms)`; `next_no` bounded by the old lease's end; future-sequence refusal (G.5.3, G.13) |
-| B-B3 / A-M7 | The owner's tab decoded every attacker image in the browser's native decoder, the renderer that holds the owner's IP | G.6.2 step 8, G.7 rev 1 | Images moved to v2; host decodes with `zune-jpeg` in a terminable Worker; the native decoder never sees an unmoderated image (G.7) |
+| B-B3 / A-M7 | The owner's tab decoded every attacker image in the browser's native decoder, the renderer that holds the owner's IP | G.6.2 step 8, G.7 rev 1 | Moot: boards never carry images (G.7) |
 | A-B1 | G.18 capacity inputs were wrong: 17–29 MB/s and 56–150 helpers, not 3.4 MB/s and 12; rendezvous per second, not bytes, is the unmeasured limit; tier 3 does not exist for a live board | G.11.1 30 s refresh; 45–128 KiB catalog; D.7.2 is a manual import | Scale claims removed; "low thousands" until B-P9 LIVE; pinning push named as the large-audience path (G.18.1) |
 | A-B2 | Write amplification: 8 mirrors pulling ~68 KiB at 1 Hz exceeded the writer's link at 1 post/s | G.5.3, G.18.1 rev 1 | Catalog buckets; mirrors pull ≤ 1/10 s; publish ≤ 1/5 s under load; event log reserved for v2 (G.5, G.10, G.18.2) |
 | A-B3 | PoW economics: a 4-core laptop pruned all 150 threads in ~4 min; one VM core saturated the cap and adaptive effort then punished phones | B-P1 numbers; G.8 rev 1 | Thread budget, prune protection, effort-ordered intake, automatic panic modes; PoW described as a speed bump (G.8) |
@@ -570,7 +557,7 @@ Two reviewers read revision 1 and the code it builds on, then each checked the o
 | A-M4 | 30-day validity let Sybil copies serve pre-deletion snapshots for a month; freeze attacks | 72 h validity (R1), stale mode, deletion list, mirrors re-`PUT` only unexpired records (G.5.3, G.9.2) |
 | A-M5 | Owner deanonymisation: Snowflake proxies see the IP, anyone can make the host send bursts; one shared Tor client links chat and board onions; `ts` leaks clock skew | Dedicated hosting tab and Tor client; `ts` rounded; warnings; restricted discovery in v1.5 (G.3, G.9.3, G.14.1). **Open:** traffic padding between writer and mirrors (BD-8) |
 | A-M6 | Helpers on by default re-served thumbnails readers never saw; battery and metered checks don't exist outside Chromium | Helpers v2, off by default, text only (G.18.1) |
-| A-M8 | Anti-fingerprinting noise correlates across images from one session | B-P4 measures it; G.7 |
+| A-M8 | Anti-fingerprinting noise correlates across images from one session | Moot: no images, ever (G.7) |
 | A-M9 | Circuit reuse let the host link one poster's posts | A fresh isolation group per submit (G.6.1) |
 | A-M10 | Janitor actions replayable; one signing prefix for every kind | Per-kind prefixes; epoch and nonce in actions (G.4, G.9.1) |
 | B-M1 | One VPS fills the cap; phone threads ~80 s median before any attack | Measured phone calibration with p95 (B-P1b); trips-only and approved-trips switches; pre-moderation in v1 |
@@ -578,8 +565,8 @@ Two reviewers read revision 1 and the code it builds on, then each checked the o
 | B-M3 | Content-bound PoW forced the wait after Post | Bound to `k` and `n`, solved while typing (G.8) |
 | B-M5 | A phone could silently become the board host | Per-board lease, host-capable flag, no silent takeover (G.13) |
 | B-M6 | Split-brain writers; bans lost on takeover; old apps re-encode the vault without board entries | Fencing; `own` block; vault v2 with the write guard shipped first (G.13, BD-0) |
-| B-M7 | "Images off" still downloaded thumbnails | Thumbnails as view refs with a separate media index (G.7) |
-| B-M8 | Pre-moderation promised for images but scheduled after them | Images require pre-moderation; pre-moderation in v1 (BD-5) |
+| B-M7 | "Images off" still downloaded thumbnails | Moot: no images, ever (G.7) |
+| B-M8 | Pre-moderation promised for images but scheduled after them | Pre-moderation in v1 (BD-5); no images, ever (G.7) |
 | B-M9 | No mass tools; "ban" a no-op with IDs off | Mass delete; ban shown only for trips and IDs-on (G.9.1) |
 | B-M10 | One `format=car` request for the root built the whole board in RAM | Refused for root and pin indexes; streamed export (G.5.3) |
 | B-M11 | Board text could exceed the RAM maximum; "no allocation" contradicted itself | Per-tab RAM budget, prune by RAM bytes; the rule scoped to the refusal path (G.5.2, G.6.2) |
@@ -603,7 +590,7 @@ Two reviewers read revision 1 and the code it builds on, then each checked the o
 | B-m6 | Reader rules implicit | Listed (G.5.1) |
 | B-m7 | Encoder memory never freed in the main instance | Terminable Workers (G.7) |
 | B-m9 | Retries after a dropped stream were refused | Idempotent resubmit (G.6.1) |
-| B-m10 | One `media` block for every image | Per-thread media index (G.7) |
+| B-m10 | One `media` block for every image | Moot: no images, ever (G.7) |
 | B-m11 | Vault update cadence stated two ways | Irrelevant with the time-based sequence |
 | B-m14 | Keep-alive not worth it | Cut from v1 |
 | B-m15 | Host-asserted fields not listed | Listed (G.4) |
