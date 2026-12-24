@@ -5,6 +5,7 @@
 //! - [`identity`]: 32-byte seed → X25519 static (Noise) + Ed25519 signing key, `PeerId`, handle.
 //! - [`noise`]: Noise_KK handshake (snow, setup only) and the in-place transport cipher
 //!   (ChaCha20-Poly1305 over the raw split keys, frame header as AAD, nonce = frame `seq`).
+//! - [`pq`]: ML-KEM-768, the post-quantum half of the handshake and of the ratchet.
 //! - [`sas`]: short authentication string from the handshake hash.
 //! - [`keyfile`]: encrypted identity key file (Argon2id + XChaCha20-Poly1305).
 //! - [`contacts`]: the contacts table kept in the key file.
@@ -14,6 +15,7 @@ pub mod contacts;
 pub mod identity;
 pub mod keyfile;
 pub mod noise;
+pub mod pq;
 pub mod sas;
 pub mod seal;
 

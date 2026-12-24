@@ -72,7 +72,7 @@ try {
 
   // ---- diagnostics and in-band ICE restart (§13 T1, §18) ----
   await a.click('#b-info');
-  await a.waitForFunction(() => /Noise KK/.test(document.querySelector('#diag-core')?.textContent), null, { timeout: 5000 });
+  await a.waitForFunction(() => /post-quantum/.test(document.querySelector('#diag-core')?.textContent), null, { timeout: 5000 });
   check('diagnostics show crypto and connection state', /ice connected/.test(await a.textContent('#diag-core')), (await a.textContent('#diag-core')).replace(/\n/g, ' | '));
   await a.click('#b-restart');
   await a.waitForFunction(() => /ICE restarts 1/i.test(document.querySelector('#diag-core')?.textContent), null, { timeout: 8000 });
@@ -82,10 +82,23 @@ try {
   await msgWith(a, 'them', 'after the ICE restart').waitFor({ timeout: 8000 });
   check('in-band ICE restart keeps the chat', /ice (connected|completed)/.test(await a.textContent('#diag-core')), (await a.textContent('#diag-core')).split('\n')[1]);
 
+  // ---- the ratchet (§10.1): ten minutes later both sides have new keys, and the chat goes on ----
+  for (const p of [a, b]) await p.evaluate(() => { const now = Date.now; window.realNow = now; Date.now = () => now() + 600_000; });
+  await a.waitForFunction(() => /key change 1,/.test(document.querySelector('#diag-core')?.textContent), null, { timeout: 8000 });
+  await a.fill('#t-msg', 'under the new keys');
+  await a.press('#t-msg', 'Enter');
+  await msgWith(b, 'them', 'under the new keys').waitFor({ timeout: 5000 });
+  await b.fill('#t-msg', 'here too');
+  await b.press('#t-msg', 'Enter');
+  await msgWith(a, 'them', 'here too').waitFor({ timeout: 5000 });
+  check('keys change after 10 minutes, the chat continues', true, (await a.textContent('#diag-core')).split('\n')[0]);
+
   await b.click('#b-leave');
   await a.waitForSelector('#v-note:not([hidden])', { timeout: 10000 });
   await a.click('#b-again');
   await b.click('#b-again');
+  // Back to the real time: the next device's codes expire by it.
+  for (const p of [a, b]) await p.evaluate(() => { Date.now = window.realNow; });
   await toSettings(a);
   await a.waitForSelector('#backup-stale:not([hidden])');
   check('backup marked out of date after the contact change', /Backup out of date/.test(await a.textContent('#backup-stale')));

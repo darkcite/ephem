@@ -178,6 +178,7 @@
         <h3>Protected</h3>
         <ul class="yes">
           <li>Every chat and room is end-to-end encrypted. Ephem has no server that could read or store anything.</li>
+          <li>Chats and rooms use <strong>post-quantum</strong> encryption (ML-KEM-768 together with X25519): someone who records your traffic today should not be able to read it with a quantum computer later. The keys change every 10 minutes.</li>
           <li>In Tor mode your peer never sees your IP address, and nobody sees both who you are and whom you talk to.</li>
           <li>Close the tab and the chat is gone. A saved identity and its contacts persist only encrypted with your passphrase.</li>
           <li>Channel and board posts are signed and checked by every reader: they cannot be forged.</li>

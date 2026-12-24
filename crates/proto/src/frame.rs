@@ -38,6 +38,17 @@ impl Header {
         b.u64(self.seq)
     }
 
+    /// Whether `frame` comes from another protocol version. The receiver then answers with
+    /// [`Self::VERSION_NOTICE`], so that both people are told to update and not only one.
+    #[inline]
+    pub fn other_version(frame: &[u8]) -> bool {
+        frame.len() >= HEADER_LEN && frame[0] != FRAME_VERSION
+    }
+
+    /// A handshake header of our version and nothing else: every version refuses it with
+    /// `E_PROTOCOL_MISMATCH`.
+    pub const VERSION_NOTICE: [u8; HEADER_LEN] = [FRAME_VERSION, FrameType::Handshake as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
     pub fn read(src: &[u8]) -> Result<Self, crate::ErrorCode> {
         use crate::ErrorCode::ProtocolMismatch;
         let mut r = Rd::new(src.get(..HEADER_LEN).ok_or(ProtocolMismatch)?);
@@ -66,6 +77,7 @@ pub mod rtype {
     pub const PING: u8 = 0x04;
     pub const PONG: u8 = 0x05;
     pub const GOODBYE: u8 = 0x06;
+    /// Ratchet (§10.1), from the path's offerer: X25519 key ‖ ML-KEM-768 key.
     pub const REKEY: u8 = 0x07;
     pub const TYPING: u8 = 0x08;
     pub const READ: u8 = 0x09;
@@ -76,6 +88,10 @@ pub mod rtype {
     pub const PAD: u8 = 0x0D;
     /// The sender changed its receipt or typing setting during the chat: `caps u32` as in HELLO.
     pub const CAPS: u8 = 0x0E;
+    /// Answer to REKEY: X25519 key ‖ ciphertext. The sender's next frame has its new key.
+    pub const REKEY_ANSWER: u8 = 0x0F;
+    /// The offerer has the answer; its next frame has its new key. Empty body.
+    pub const REKEY_DONE: u8 = 0x12;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;

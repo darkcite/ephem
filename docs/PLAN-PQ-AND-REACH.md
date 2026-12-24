@@ -2,7 +2,7 @@
 <!-- Copyright 2026 Anton (darkcite) -->
 # Plan: post-quantum protection, reachability and discovery (2026-12-24)
 
-Status: **proposal**, nothing here is built. The defects found in the same review are fixed separately ([review](security/REVIEW-2026-12-24.md)). Each part ends with the decision it needs from the owner.
+Status: **PQ-1 and PQ-2 are built** (2026-12-24, frame version 3; specification: [P2P-CHAT §10.1](P2P-CHAT.md)). Everything else here is a proposal. The defects found in the same review are fixed separately ([review](security/REVIEW-2026-12-24.md)). Each part ends with the decision it needs from the owner.
 
 ## 1. Post-quantum: where it matters
 
@@ -12,7 +12,7 @@ The threat that counts today is **record now, decrypt later**: somebody stores o
 
 | Where | Today | Record-now risk | Verdict |
 |---|---|---|---|
-| Chats and rooms, Tor mode | Noise IK/KK with X25519, inside Tor | **High.** One recording at the entry (the Snowflake volunteer, the bridge) holds *every* layer, and every layer is X25519: Tor's TLS in arti, each circuit hop, the onion handshake, and our Noise | **Switch first (PQ-1)** |
+| Chats and rooms, Tor mode | Noise IK/KK with X25519, inside Tor | **High.** One recording at the entry (the Snowflake volunteer, the bridge) holds *every* layer, and every layer is X25519: Tor's TLS in arti, each circuit hop, the onion handshake, and our Noise | **Done (PQ-1)** |
 | Chats and rooms, direct mode | Noise KK, inside WebRTC's DTLS | Lower. **Measured:** Chromium 159 already picks `X25519MLKEM768` (group `0x11EC`) in the DTLS handshake between two tabs. Safari and Firefox: not measured. We neither control nor see it | Covered by PQ-1 as well |
 | Identity transfer between devices | Same channel; the key file inside is also encrypted with the passphrase | High value: the whole identity | Covered by PQ-1 |
 | Long chats | One key exchange per connection. The 10-minute rekey is a one-way hash: it protects the past, not the future | A stolen key opens everything until the next reconnect | **PQ-2** |
@@ -22,23 +22,26 @@ The threat that counts today is **record now, decrypt later**: somebody stores o
 | Channel, board, room and trip signatures | Ed25519 | None today; forgeable later | **PQ-3**: prepare now, switch later |
 | Onion addresses | Ed25519 and X25519, by the Tor protocol | Tor's to solve. Its TLS layer has the hybrid since 0.4.8.17; circuits and onion services have only an informational proposal (355) that does not cover onion services | Follow upstream |
 
-### PQ-1: a hybrid key exchange inside the chat handshake
+### PQ-1: a hybrid key exchange inside the chat handshake (built)
 
-After the Noise handshake, and before any message or nickname:
+Built differently from the proposal in two points, both for the better:
 
-1. The initiator sends a fresh ML-KEM-768 public key (1,184 bytes) in the encrypted channel.
-2. The responder answers with the ciphertext (1,088 bytes).
+- **No extra round trip.** The ML-KEM public key travels inside Noise message 1 and the ciphertext with message 2, so the traffic keys are hybrid from the first frame.
+- **Not negotiated, required.** Frame version 3 always has it, so there is nothing to switch off and no chat without it. Older versions are told to update.
+
+1. The initiator sends a fresh ML-KEM-768 public key (1,184 bytes) in the encrypted payload of message 1.
+2. The responder answers with the ciphertext (1,088 bytes) and a key confirmation after message 2.
 3. Both replace the traffic keys: `k' = HKDF(k ‖ kem_secret, transcript)`.
 
 - **An invite or QR code does not grow.** Putting the ML-KEM key into the invite would take the QR code from version 13 (69×69 modules) to version 36 (161×161): not scannable from a phone.
 - An active attacker is kept out by today's authentication and safety code. A recorder who breaks X25519 later sees the ML-KEM exchange and is still stopped.
-- **Measured cost** (ML-KEM-768 compiled to our WebAssembly target): 18 KB gzipped; 0.12 ms to make a key, 0.21 ms to encapsulate, 0.34 ms to decapsulate. One extra round trip when a chat opens (0.5–2 s in Tor mode), none per message.
-- It is negotiated through the capabilities in HELLO, inside the authenticated channel, so nobody can quietly switch it off. A chat without it says so in ⓘ.
+- **Measured cost** (ML-KEM-768 compiled to our WebAssembly target): 18 KB gzipped; 0.12 ms to make a key, 0.21 ms to encapsulate, 0.34 ms to decapsulate.
+- The ciphertext is kept out of the hash behind the safety code: the responder picks it last and could otherwise try values until two codes match.
 - Library: RustCrypto `ml-kem` 0.3 (FIPS 203). Its own documentation says it has **never been independently audited**. Because the scheme is hybrid, a flaw in it leaves us where we are today, not worse. `libcrux-ml-kem` is formally verified in parts but is pre-release; both can be checked against the NIST test vectors in our tests.
 
-### PQ-2: a real ratchet instead of the hash rekey
+### PQ-2: a real ratchet instead of the hash rekey (built)
 
-Every 10 minutes (or 2²⁰ frames) run a fresh X25519 + ML-KEM exchange inside the channel and mix it in, as PQ-1. About 2.3 KB per link. A stolen key then opens at most 10 minutes. This is Signal's idea (its Triple Ratchet, 2025) in a simpler form: both sides are always online here, so no message ever has to be readable out of order.
+Every 10 minutes (or 2²⁰ frames) the two sides run a fresh X25519 + ML-KEM exchange inside the channel and mix it in, as in PQ-1. About 2.3 KB per link. A stolen key then opens at most 10 minutes. This is Signal's idea (its Triple Ratchet, 2025) in a simpler form: both sides are always online here, so no message ever has to be readable out of order.
 
 ### PQ-3: prepare signatures
 
@@ -48,7 +51,7 @@ Put the hash of an **ML-DSA-65** public key, derived from the same identity seed
 
 The TLS library in our Tor client has no post-quantum key exchange (its newest version marks our provider deprecated for exactly this reason; the provider that has it is C code that does not build for the browser). The same `ml-kem` code can supply the missing key-exchange group. It helps only when the Snowflake bridge accepts it, which has to be measured. Do it after PQ-1.
 
-**Order:** PQ-1, then PQ-2 on top of it (the smaller step), then PQ-3. PQ-4 starts with a spike: does the bridge accept the hybrid?
+**Order:** PQ-1 and PQ-2 are done; next PQ-3. PQ-4 starts with a spike: does the bridge accept the hybrid?
 
 ## 2. Reaching people
 

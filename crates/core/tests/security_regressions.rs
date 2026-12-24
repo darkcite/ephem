@@ -8,7 +8,7 @@ use ephem_core::messages::{MsgRef, PENDING_CAP, RESTART_SHIFT};
 use ephem_core::room::RoomRole;
 use ephem_core::session::{CONTACT_PROLOGUE, Event, FIRST_RETRIES, HANDSHAKE_MS, Privacy, RoomLink, Session, Settings, State};
 use ephem_crypto::Identity;
-use ephem_crypto::noise::{Commitment, Ephemeral, Handshake, IK_CONTACT_PAYLOAD_LEN, IK_PAYLOAD_LEN, Transport};
+use ephem_crypto::noise::{Commitment, Ephemeral, Handshake, IK_CONTACT_PAYLOAD_LEN, IK_PAYLOAD_LEN, MAX_HS_MSG_LEN, Transport};
 use ephem_crypto::sas::{Sas, SasNonce};
 use ephem_proto::ErrorCode;
 use ephem_proto::buf::Buf;
@@ -93,7 +93,7 @@ fn try_rig(transfer: bool, e: Ephemeral, c: [u8; COMMIT_LEN]) -> Option<Rig> {
     let m1 = out.pop().unwrap();
     let mut hs = Handshake::new(&b, &a.peer_id(), false, &invite, &abuf[..an], &Commitment::Mine(e)).unwrap();
     hs.read(&m1[HEADER_LEN..]).unwrap();
-    let mut m2 = [0u8; 128];
+    let mut m2 = [0u8; HEADER_LEN + MAX_HS_MSG_LEN];
     Header { ftype: FrameType::Handshake, flags: 0, seq: 1 }.write(&mut m2).unwrap();
     let n = hs.write(&mut m2[HEADER_LEN..]).unwrap();
     let mut f = m2[..HEADER_LEN + n].to_vec();
@@ -335,7 +335,7 @@ fn mallory_dials(mal: &Identity, host: &Identity, commit: &[u8]) -> (Handshake, 
     let mut p = [0u8; IK_CONTACT_PAYLOAD_LEN];
     p[16..48].copy_from_slice(&mal.onion_pk());
     p[48..48 + commit.len()].copy_from_slice(commit);
-    let mut m = [0u8; 256];
+    let mut m = [0u8; MAX_HS_MSG_LEN];
     let n = hs.write_payload(&p[..48 + commit.len()], &mut m).unwrap();
     (hs, hs_frame(0, &m[..n]))
 }
@@ -355,7 +355,7 @@ fn responder_cannot_compute_the_code_of_a_contact_dial() {
     let mut p = [0u8; IK_CONTACT_PAYLOAD_LEN];
     assert_eq!(hs.read_payload(&m1[HEADER_LEN..], &mut p), Ok(IK_CONTACT_PAYLOAD_LEN));
     let commit = &p[IK_PAYLOAD_LEN..];
-    let mut m2 = [0u8; 64];
+    let mut m2 = [0u8; MAX_HS_MSG_LEN];
     let n = hs.write(&mut m2).unwrap();
     let (mut tr, hh) = hs.finish().unwrap();
     b.on_frame(NOW_MS, &mut hs_frame(1, &m2[..n]), &mut l.sink());

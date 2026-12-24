@@ -546,7 +546,7 @@ The builder filters by mode **regardless of what the browser exposes**.
 
 ## 10. Application cryptography
 
-### 10.1 1:1 session: Noise KK
+### 10.1 1:1 session: Noise KK with ML-KEM-768
 
 - Protocol: `Noise_KK_25519_ChaChaPoly_BLAKE2s`, using the `snow` crate with RustCrypto backends.
 - KK fits because both static keys are already known from the invite and the answer. The handshake is 1 round trip:
@@ -554,8 +554,15 @@ The builder filters by mode **regardless of what the browser exposes**.
   - `← e, ee, se`
 - **Prologue** = `"p2pchat/1" ‖ invite_bytes ‖ answer_bytes`. These are exactly the bytes that were exchanged, which binds the session to the same out-of-band data that pins both DTLS fingerprints.
 - **Initiator** = the offerer (Alice). On resume (§13 T3), the initiator is whoever made the resume invite.
-- **Transport:** Noise CipherState semantics. snow runs only the handshake; its raw split keys (`risky-raw-split`) then drive `chacha20poly1305` directly, because snow's transport API cannot take associated data and §11.1 authenticates the frame header. Nonce encoding (4 zero bytes ‖ LE counter) and `REKEY` are exactly Noise's, so the wire is still standard Noise ChaChaPoly. Encryption and decryption are in place in the frame buffer. The nonce is an implicit 64-bit counter. The DataChannel is ordered and reliable, so the receiver expects exactly `n+1`. Anything else causes `E_CRYPTO_FAILED` and closes the connection.
-- **Rekey:** `REKEY` (Noise `rekey()`) every 2^20 messages or 10 minutes, whichever comes first.
+- **Transport:** Noise CipherState semantics. snow runs only the handshake; its raw split keys (`risky-raw-split`) then drive `chacha20poly1305` directly, because snow's transport API cannot take associated data and §11.1 authenticates the frame header. The nonce encoding (4 zero bytes ‖ LE counter) is Noise's. Encryption and decryption are in place in the frame buffer. The nonce is an implicit 64-bit counter. The DataChannel is ordered and reliable, so the receiver expects exactly `n+1`. Anything else causes `E_CRYPTO_FAILED` and closes the connection.
+- **Post-quantum hybrid** (frame version 3, 2026-12-24): every chat and room link, in both modes, also needs ML-KEM-768 (FIPS 203) broken. Traffic recorded today stays closed to a later quantum computer, nicknames in HELLO included. It is not optional: there is no way to negotiate it away.
+  - Message 1 carries the initiator's one-time ML-KEM public key (1,184 B) at the end of its encrypted Noise payload. After Noise message 2 follow the ciphertext (1,088 B) and a key confirmation (16 B). No extra round trip; codes and QR codes do not change.
+  - Both split keys are replaced before the first transport frame: `t = BLAKE2s("ephem-hybrid-v1" ‖ handshake_hash ‖ ct)`, `k' = HKDF-BLAKE2s(salt = t, ikm = k ‖ 0^32 ‖ kem_secret, "ephem-hybrid-key")`. The confirmation is `HKDF-BLAKE2s(t, k_r2i ‖ k_i2r ‖ kem_secret, "ephem-hybrid-confirm")[..16]`: a changed ciphertext fails the handshake.
+  - **The ciphertext is not in the handshake hash, on purpose.** The safety code is made from that hash (§10.4) and the responder picks the ciphertext last. If it counted, a man in the middle could try ciphertexts until two codes match, which `e_commit` exists to prevent.
+  - Library: RustCrypto `ml-kem`, checked in our tests against NIST's vectors (`crates/crypto/tests/vectors`). It has not been independently audited; a flaw in it would leave the X25519 protection as it was.
+- **Ratchet:** every 10 minutes or 2^20 frames (both directions together), a fresh X25519 and ML-KEM exchange inside the channel. A stolen key opens nothing after the next step, and past traffic stays closed.
+  - The path's offerer sends REKEY (`x25519_pk ‖ ek`). The answerer replies REKEY_ANSWER (`x25519_pk ‖ ct`) and changes its sending key right after that frame. The offerer changes its receiving key, sends REKEY_DONE and changes its sending key; on REKEY_DONE the answerer changes its receiving key.
+  - `k' = HKDF-BLAKE2s(salt = BLAKE2s("ephem-ratchet-v1" ‖ offer ‖ answer), ikm = k ‖ dh ‖ kem_secret, "ephem-ratchet-key")` per direction. The frame counters go on. One step at a time; a record out of turn closes the chat. About 2.3 KB per step.
 
 ### 10.2 Why two layers
 
@@ -604,7 +611,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 
 | Off | Size | Field |
 |---|---|---|
-| 0 | 1 | `ver` = 2 (2026-12-24; version 1 differs in the contact handshake, HELLO and ACK, and is refused with `E_PROTOCOL_MISMATCH`) |
+| 0 | 1 | `ver` = 3 (2026-12-24: ML-KEM-768, §10.1). Another version is refused with `E_PROTOCOL_MISMATCH`, and both sides are told to update: the refusing one answers with a bare 12-byte header of its own version, in Tor mode too (the only answer an unknown dialler gets) |
 | 1 | 1 | `ftype`: `1` NOISE_HS, `2` NOISE_TRANSPORT (rooms use the same frames, §10.3) |
 | 2 | 2 | `flags` (reserved, must be 0) |
 | 4 | 8 | `seq`: the transport counter. It must equal the Noise nonce and is carried for diagnostics and assertions |
@@ -630,7 +637,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x03 | ACK | `chat_seq u64`, cumulative: **delivered**; `frames u64`: transport frames opened on this path (confirms EDIT and DELETE, §11.3) | MVP-1 |
 | 0x04 | PING / 0x05 PONG | t_ms u64; PING adds `hidden u8` (1 = the sender's page is hidden, §12) | MVP-1 |
 | 0x06 | GOODBYE | ErrorCode u16 (`E_SAS_REJECTED` is shown to the peer's user; any other reads as "your peer left") | MVP-1 |
-| 0x07 | REKEY | – | MVP-1 |
+| 0x07 | REKEY / 0x0F REKEY_ANSWER / 0x12 REKEY_DONE | `x25519_pk [32]`, `ek [1184]` / `x25519_pk [32]`, `ct [1088]` / empty: one step of the ratchet (§10.1) | MVP-3 |
 | 0x08 | TYPING | `u8` state (0 = stopped, 1 = typing) | MVP-1 |
 | 0x09 | READ | `chat_seq u64`, cumulative: **read** | MVP-1 |
 | 0x0A | EDIT | `target_seq u64`, new UTF-8 text (≤ 4 096 B). Own messages only | MVP-1 |
@@ -938,7 +945,7 @@ Path        IPv6 · srflx ↔ host        Relay: NO (checked 12:04:31)
 RTT         21 ms (ICE)  · 23 ms (app) Loss: n/a
 Bytes       ↑ 18.2 KB  ↓ 22.9 KB       Buffered: 0 B
 Transport   healthy (ICE connected, DTLS connected, DC open)
-Crypto      healthy (Noise KK, epoch 0, rekey in 7:12)
+Crypto      X25519 + ML-KEM-768 (post-quantum), key change 0, next in 7:12
 Peer        authenticated (static key pinned by invite)
 Members     4 / 8  (links 5 / 6)
 ```
@@ -1007,7 +1014,7 @@ Members     4 / 8  (links 5 / 6)
 | Argon2id (key file) | m = 19 MiB, t = 4, p = 1 |
 | App ping interval | 15 s idle |
 | Suspended grace | 10 min |
-| Rekey | 2^20 messages or 10 min |
+| Ratchet step (§10.1) | 2^20 frames or 10 min |
 
 ## 21. Security model
 
@@ -1019,7 +1026,8 @@ Members     4 / 8  (links 5 / 6)
 - a saved identity key and **contacts list** at rest (Argon2id + XChaCha20-Poly1305; as strong as the passphrase);
 - in **Tor mode**: your IP address, hidden from the peer and from network observers (§28);
 - no central storage or relay;
-- no traffic replay across sessions.
+- no traffic replay across sessions;
+- chats and rooms recorded today, against a later quantum computer (ML-KEM-768 with X25519, §10.1). Not the fact that you use Tor or whom you reach through it: Tor's own layers are X25519 only.
 
 **Not protected:**
 
@@ -1048,6 +1056,7 @@ Members     4 / 8  (links 5 / 6)
 
 **Allowed claims:**
 
+- "Chats and rooms use hybrid post-quantum encryption (X25519 and ML-KEM-768)." Not: "quantum-proof"; and not for Tor itself, channels, boards or signatures.
 - "Messages are encrypted in transit (DTLS) and end-to-end at the application layer."
 - "Chat traffic travels directly between peers; the app uses no relay and rejects relay paths."
 - "There is no server-side or app-side chat history."
@@ -1375,7 +1384,7 @@ tor.html ── core (sans-IO, Noise, rooms) ── Tor streams (crates/wasm fea
 The virtual port is fixed. There are no ICE candidates, fingerprints or answer.
 
 - **Single QR:** Bob dials Alice's onion address straight from the invite. **No answer code is needed.** Alice's tab must be open, and on iOS in the foreground, until Bob connects.
-- **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator is the dialler (Bob, or a contact reconnecting). The prologue is the invite bytes, or `"p2pchat/contact"` for contact reconnects. The first handshake payload carries `invite_id` (16 B), or a `card_secret` for card-based dials, plus the initiator's `onion_pk`. A contact or card dial adds the 16-byte commitment to `r` (§10.4); one without it is refused.
+- **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator is the dialler (Bob, or a contact reconnecting). The prologue is the invite bytes, or `"p2pchat/contact"` for contact reconnects. The first handshake payload carries `invite_id` (16 B), or a `card_secret` for card-based dials, plus the initiator's `onion_pk`. A contact or card dial adds the 16-byte commitment to `r` (§10.4); one without it is refused. Last in the payload is the one-time ML-KEM-768 key (§10.1).
 - **Lost message 2:** the dialler repeats the same message 1 (up to 3 times) and the host answers with the same message 2. The committed `e` serves one message 1 only; a different one is answered with a fresh key, which the dialler rejects because the invite does not vouch for it.
 - **Who is accepted:** an incoming stream is accepted only in one of these cases:
   1. its static key is in **contacts**;

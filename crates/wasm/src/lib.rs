@@ -1537,7 +1537,7 @@ impl App {
         let d = l.sess.diag(now_ms());
         let secs = d.rekey_in_ms / 1000;
         let mut out = format!(
-            "app RTT {} · Noise KK, epoch {} · rekey in {}:{:02} · pending {}",
+            "app RTT {} · X25519 + ML-KEM-768 (post-quantum) · key change {}, next in {}:{:02} · pending {}",
             if d.app_rtt_ms > 0 { format!("{} ms", d.app_rtt_ms) } else { "n/a".into() },
             d.rekeys,
             secs / 60,

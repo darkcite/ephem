@@ -4,6 +4,7 @@
 
 use super::*;
 use core::fmt::Write;
+use ephem_crypto::pq::OFFER_LEN;
 
 const NOW_S: u32 = 1_790_000_000;
 const NOW_MS: u64 = NOW_S as u64 * 1000;
@@ -173,6 +174,16 @@ impl Pair {
 }
 
 fn connect_with(sa: Settings, sb: Settings, a_scanned: bool, b_scanned: bool) -> Pair {
+    let mut p = armed(sa, sb, a_scanned, b_scanned);
+    act!(p.b, on_open(NOW_MS));
+    act!(p.a, on_open(NOW_MS));
+    assert_eq!(p.a.out.frames.len(), 1);
+    p.settle();
+    p
+}
+
+/// Both codes are exchanged; the channel is not open yet.
+fn armed(sa: Settings, sb: Settings, a_scanned: bool, b_scanned: bool) -> Pair {
     let alice = Identity::from_seed(&[1; 32]);
     let bob = Identity::from_seed(&[2; 32]);
     let mut a = Box::new(Session::offerer(&alice, [7; 16], [9; 16], NOW_S + 300, Privacy::Default, false, sa));
@@ -185,16 +196,11 @@ fn connect_with(sa: Settings, sb: Settings, a_scanned: bool, b_scanned: bool) ->
     assert_eq!(a.apply_answer(&alice, &answer, NOW_S + 10, a_scanned), Err(ErrorCode::InviteConsumed));
     let r = a.remote_sdp(&mut sdp).unwrap();
     assert!(r.contains("a=setup:active") && r.contains("a=ice-ufrag:BBBB"));
-    let mut p = Pair {
+    Pair {
         a: Side { id: alice, s: a, out: Wire { frames: vec![] }, seen: Seen::default() },
         b: Side { id: bob, s: b, out: Wire { frames: vec![] }, seen: Seen::default() },
         now: NOW_MS,
-    };
-    act!(p.b, on_open(NOW_MS));
-    act!(p.a, on_open(NOW_MS));
-    assert_eq!(p.a.out.frames.len(), 1);
-    p.settle();
-    p
+    }
 }
 
 fn connect() -> Pair {
@@ -820,7 +826,7 @@ fn tor_card_dial() {
     assert_eq!(p.a.seen.sas, p.b.seen.sas);
 }
 
-/// §10.1: the frame count triggers a rekey also when it passes 2^20 between two ticks.
+/// §10.1: the frame count triggers the ratchet also when it passes 2^20 between two ticks.
 #[test]
 fn rekey_counts_frames_since_the_last_one() {
     assert!(!rekey_due(0, 1, REKEY_FRAMES - 1, 0));
@@ -828,13 +834,94 @@ fn rekey_counts_frames_since_the_last_one() {
     assert!(!rekey_due(0, 1, REKEY_FRAMES + 8, REKEY_FRAMES + 7), "counted from the last one");
     assert!(rekey_due(1, 1, 0, 0), "10 minutes");
     let mut p = connect();
-    let sent = p.a.s.tr.as_ref().unwrap().tx_seq();
-    act!(p.a, tick(NOW_MS + REKEY_MS, false));
-    assert_eq!((p.a.s.rekey_base, p.a.s.rekeys), (sent + 1, 1));
+    // Only the path's offerer proposes, and once.
+    act!(p.b, tick(NOW_MS + REKEY_MS, false));
     p.settle();
+    assert_eq!((p.a.s.rekeys, p.b.s.rekeys), (0, 0));
+    act!(p.a, tick(NOW_MS + REKEY_MS, false));
+    let n = p.a.out.frames.len();
+    act!(p.a, tick(NOW_MS + REKEY_MS + 1000, false));
+    assert_eq!(p.a.out.frames.len(), n, "the proposal waits for its answer");
+    p.settle();
+    assert_eq!((p.a.s.rekeys, p.b.s.rekeys), (1, 1));
+    assert!(p.a.s.offer.is_none() && p.b.s.fresh.is_none(), "nothing of the exchange is kept");
+    assert!(p.a.s.rekey_base > 0);
     p.cut();
     p.resume(true);
     assert_eq!(p.a.s.rekey_base, 0, "a new path has new keys");
+}
+
+/// The keys change while both people write: every message arrives, in order, whatever was in
+/// flight at each step; several rounds, and one interrupted by a lost path.
+#[test]
+fn ratchet_under_traffic() {
+    let mut p = connect();
+    let mut now = NOW_MS;
+    for round in 0..5u32 {
+        now += REKEY_MS;
+        act!(p.a, tick(now, false));
+        // One delivery per turn, a message from each side before and after every step.
+        for step in 0..8u32 {
+            act!(p.a, send_chat(now, None, format!("a{round}.{step}").as_bytes(), None)).unwrap();
+            act!(p.b, send_chat(now, None, format!("b{round}.{step}").as_bytes(), None)).unwrap();
+            for mut f in p.a.out.frames.drain(..).collect::<Vec<_>>() {
+                act!(p.b, on_frame(now, &mut f));
+            }
+            for mut f in p.b.out.frames.drain(..step as usize % 3).collect::<Vec<_>>() {
+                act!(p.a, on_frame(now, &mut f));
+            }
+        }
+        p.settle();
+        assert_eq!((p.a.s.rekeys, p.b.s.rekeys), (round + 1, round + 1));
+    }
+    let texts = |s: &Seen| s.chats.iter().map(|c| String::from_utf8(c.1.clone()).unwrap()).collect::<Vec<_>>();
+    let want = |who: char| (0..5).flat_map(|r| (0..8).map(move |s| format!("{who}{r}.{s}"))).collect::<Vec<_>>();
+    assert_eq!((texts(&p.b.seen), texts(&p.a.seen)), (want('a'), want('b')));
+    assert_eq!((p.a.seen.closed, p.b.seen.closed), (None, None));
+
+    // The path dies between the answer and its confirmation: the next path starts clean.
+    act!(p.a, tick(now + REKEY_MS, false));
+    for mut f in p.a.out.frames.drain(..).collect::<Vec<_>>() {
+        act!(p.b, on_frame(now, &mut f));
+    }
+    assert!(p.a.s.offer.is_some() && p.b.s.fresh.is_some());
+    p.cut();
+    assert!(p.a.s.offer.is_none() && p.b.s.fresh.is_none());
+    p.resume(true);
+    act!(p.a, send_chat(now, None, b"later", None)).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.chats.last().unwrap().1, b"later");
+}
+
+/// A ratchet record out of turn, repeated or of the wrong length ends the chat: an authenticated
+/// peer never sends one.
+#[test]
+fn ratchet_out_of_turn_is_refused() {
+    let offer = Offer::random();
+    let cases: [(bool, u8, &[u8]); 6] = [
+        (true, rtype::REKEY_ANSWER, &[1; ANSWER_LEN]), // to an offerer that proposed nothing
+        (true, rtype::REKEY, offer.bytes()),           // the answerer never proposes
+        (true, rtype::REKEY_DONE, &[]),
+        (false, rtype::REKEY_DONE, &[]),
+        (false, rtype::REKEY, &offer.bytes()[1..]),
+        (false, rtype::REKEY, &[0; OFFER_LEN]), // no usable key
+    ];
+    for (to_offerer, rt, body) in cases {
+        let mut p = connect();
+        let (from, to) = if to_offerer { (&mut p.b, &mut p.a) } else { (&mut p.a, &mut p.b) };
+        from.s.send_records(NOW_MS, &mut sink(&mut from.out, &mut from.seen), |b| frame::write_record(b, rt, 0, body)).unwrap();
+        let mut f = from.out.frames.remove(0);
+        act!(*to, on_frame(NOW_MS, &mut f));
+        assert!(to.seen.closed.is_some(), "record {rt:#x} to_offerer={to_offerer}");
+    }
+    // A second proposal before the first one is finished.
+    let mut p = connect();
+    for left in [1, 0] {
+        p.a.s.send_records(NOW_MS, &mut sink(&mut p.a.out, &mut p.a.seen), |b| frame::write_record(b, rtype::REKEY, 0, offer.bytes())).unwrap();
+        let mut f = p.a.out.frames.remove(0);
+        act!(p.b, on_frame(NOW_MS, &mut f));
+        assert_eq!(p.b.seen.closed.is_none(), left == 1);
+    }
 }
 
 /// C-13: the one-time material of the first connection is gone once it was used, and all of it
@@ -889,4 +976,22 @@ fn another_protocol_version_is_named() {
     f[0] = 1;
     act!(p.b, on_frame(NOW_MS, &mut f));
     assert_eq!(p.b.seen.closed, Some(ErrorCode::ProtocolMismatch));
+}
+
+/// The side that refuses an older or newer first message tells the other one, which would
+/// otherwise wait on its invite.
+#[test]
+fn another_version_is_told_to_both() {
+    let mut p = armed(Settings::default(), Settings::default(), false, false);
+    act!(p.a, on_open(NOW_MS));
+    let mut m1 = p.a.out.frames.remove(0);
+    m1[0] -= 1;
+    act!(p.b, on_frame(NOW_MS, &mut m1));
+    assert_eq!(p.b.seen.closed, Some(ErrorCode::ProtocolMismatch));
+    let mut notice = p.b.out.frames.remove(0);
+    assert_eq!(notice, Header::VERSION_NOTICE);
+    assert!(p.b.out.frames.is_empty());
+    notice[0] = 9; // as the other version sees it
+    act!(p.a, on_frame(NOW_MS, &mut notice));
+    assert_eq!(p.a.seen.closed, Some(ErrorCode::ProtocolMismatch));
 }

@@ -259,7 +259,7 @@ try {
     await a.check('#c-addr');
     const shownIp = await a.textContent('#diag-path');
     await a.uncheck('#c-addr');
-    row('b-info', 'click', 'path and connection details open', /↔/.test(hid) && /Noise KK/.test(await textIs(a, '#diag-core', /Noise/)), hid);
+    row('b-info', 'click', 'path and connection details open', /↔/.test(hid) && /post-quantum/.test(await textIs(a, '#diag-core', /ML-KEM/)), hid);
     row('c-addr', 'on, off', 'addresses appear, then are masked again', !/\d+\.\d+\.\d+\.\d+/.test(hid) && /\d+\.\d+\.\d+\.\d+/.test(shownIp) && (await a.textContent('#diag-path')).includes('•••'), `${hid} → ${shownIp}`);
     await a.click('#b-restart');
     const r = await holds(a, () => /ice restarts 1/i.test(document.querySelector('#diag-core').textContent));

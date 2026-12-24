@@ -5,8 +5,8 @@
 Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the browser (Rust → WebAssembly). No account, no server, no history.
 
 - **Chats and rooms** (up to 16 people), up to 16 of them open at once in one tab: replies, edits, deletes, reactions, read receipts, self-destructing messages.
-- **Direct mode** (`app/`): WebRTC DataChannel between the browsers, Noise KK; two codes, one each way, by QR or link; never a relay.
-- **Tor mode** (`app/tor.html`): the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats go onion service to onion service with Noise IK, so nobody sees anyone's IP address. One code, no answer; saved contacts reconnect without a code. Optional Snowflake **bridge lines** for networks where the defaults are blocked.
+- **Direct mode** (`app/`): WebRTC DataChannel between the browsers, Noise KK with ML-KEM-768 (post-quantum hybrid); two codes, one each way, by QR or link; never a relay.
+- **Tor mode** (`app/tor.html`): the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats go onion service to onion service with Noise IK and ML-KEM-768, so nobody sees anyone's IP address. One code, no answer; saved contacts reconnect without a code. Optional Snowflake **bridge lines** for networks where the defaults are blocked.
 - **Contacts and contact cards**, kept only in an encrypted key file (Argon2id); several saved identities per device; identity transfer between devices (direct mode).
 - **Public channels**: the owner posts, anyone with the link reads, through Tor. A channel is IPFS data (CIDv1, DAG-CBOR, CAR, IPNS records) served on an onion service from the owner's tab, verified by every reader; followers can mirror it. In the app's **Following** and **My channels** tabs.
 - **Boards** (`docs/BOARDS.md`): 4chan-like, text only. Anyone with the link posts anonymously after a small proof of work (Equi-X, solved in Web Workers while typing); threads bump and fall off. The owner's tab hosts the board on its own onion and moderates (deletes with undo, mass delete, lock, sticky, bans of trips, trips-only, pre-moderation); readers verify every post; mirrors keep it readable while the owner is away; Tor Browser reads plain pages. Marked ▦ in **Following** and **My channels**.
@@ -22,7 +22,7 @@ Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the brows
 | `index.html`, `guide.html`, `site.css` | Landing page and user guide |
 | `app/` | The web app: `index.html` (direct) and `tor.html` (Tor, generated), `app.js` (chats, shell), `channels.js` (Following, My channels), `boards.js` with `pow-worker.js` and `store-worker.js` (boards), `bridges.js`, `slots.js`, `ui.js`; `app/pkg/` is the built WASM (committed so GitHub Pages can serve it) |
 | `crates/proto` | `no_std`, allocation-free wire formats: codes, cards, SDP template, frames |
-| `crates/crypto` | Identity, Noise KK/IK, in-place transport cipher, SAS, key file, contacts |
+| `crates/crypto` | Identity, Noise KK/IK with ML-KEM-768, ratchet, in-place transport cipher, SAS, key file, contacts |
 | `crates/core` | Sans-IO session and room state machines (natively tested) |
 | `crates/snowflake` | Snowflake client (Turbotunnel, KCP, smux), sans-IO |
 | `crates/tor` | arti in the page over Snowflake, onion services, bridge lines |

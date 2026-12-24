@@ -64,7 +64,7 @@
 
   <section>
     <h2>Under the hood</h2>
-    <p>Rust compiled to WebAssembly owns all protocol state. Direct mode: WebRTC DataChannel, public STUN only for address discovery, Noise KK pinned to the exchanged codes. Tor mode: the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats use Noise IK over onion services. Channels are plain IPFS data (CIDs, DAG-CBOR, CAR, signed IPNS records), served over an onion service from the owner's tab. The full design, including its limits, is in the <a href="https://github.com/darkcite/ephem/blob/main/docs/P2P-CHAT.md">specification</a>.</p>
+    <p>Rust compiled to WebAssembly owns all protocol state. Direct mode: WebRTC DataChannel, public STUN only for address discovery, Noise KK with ML-KEM-768 (post-quantum hybrid) pinned to the exchanged codes. Tor mode: the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats use Noise IK over onion services. Channels are plain IPFS data (CIDs, DAG-CBOR, CAR, signed IPNS records), served over an onion service from the owner's tab. The full design, including its limits, is in the <a href="https://github.com/darkcite/ephem/blob/main/docs/P2P-CHAT.md">specification</a>.</p>
   </section>
 
   <p class="cta"><a class="start" href="app/">Open Ephem</a></p>

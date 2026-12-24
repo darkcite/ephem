@@ -12,7 +12,8 @@
 
 use crate::messages::{MsgRef, Ops, Pending, TTL_CHOICES, Timer, Timers};
 use crate::room::{NO_INDEX, RoomRole};
-use ephem_crypto::noise::{Commitment, Ephemeral, HS_MSG_LEN, Handshake, IK_CONTACT_PAYLOAD_LEN, IK_PAYLOAD_LEN, MAX_HS_MSG_LEN, Transport};
+use ephem_crypto::noise::{Commitment, Ephemeral, HS_MSG1_LEN, HS_MSG2_LEN, Handshake, IK_CONTACT_PAYLOAD_LEN, IK_PAYLOAD_LEN, MAX_HS_MSG_LEN, Transport};
+use ephem_crypto::pq::{self, ANSWER_LEN, Fresh, Offer};
 use ephem_proto::code::COMMIT_LEN;
 use ephem_crypto::sas::{SAS_COMMIT_LEN, Sas, SasNonce};
 use ephem_crypto::{Identity, PeerId};
@@ -29,7 +30,7 @@ pub const PING_IDLE_MS: u64 = 15_000;
 pub const DEGRADED_AFTER_MS: u64 = 120_000;
 /// SUSPENDED grace before the chat is closed (§12).
 pub const SUSPEND_GRACE_MS: u64 = 600_000;
-/// Rekey period (§10.1): 10 minutes or 2^20 frames, whichever comes first.
+/// Ratchet period (§10.1): 10 minutes or 2^20 frames (both directions), whichever comes first.
 pub const REKEY_MS: u64 = 600_000;
 pub const REKEY_FRAMES: u64 = 1 << 20;
 /// A handshake that has not finished this long after its channel opened counts as a lost path
@@ -194,9 +195,9 @@ pub struct RoomLink {
 pub struct Diag {
     /// Last PING→PONG round trip, ms (0 = none yet).
     pub app_rtt_ms: u32,
-    /// Noise rekeys done on this path (the "epoch").
+    /// Ratchet steps done in this chat.
     pub rekeys: u32,
-    /// Time until the next scheduled rekey, ms.
+    /// Time until the next scheduled ratchet step, ms.
     pub rekey_in_ms: u64,
     /// Our messages not acknowledged yet.
     pub pending: u64,
@@ -286,8 +287,13 @@ pub struct Session {
     hello_rx: bool,
     /// The handshake of this path must be done by then (0 = none is running) (C-9).
     hs_deadline_ms: u64,
-    /// Own transport frames sent when the key was last changed (§10.1).
+    /// Frames of this path (both directions) when the keys were last changed (§10.1).
     rekey_base: u64,
+    /// Ratchet, the path's offerer: our proposal, until the answer arrives.
+    offer: Option<Offer>,
+    /// Ratchet, the answerer: the new secret, already in our sending key, until the offerer's
+    /// REKEY_DONE says that its own sending key has changed too.
+    fresh: Option<Fresh>,
     // ---- the chat's first connection ----
     /// The chat's safety code: fixed by its first handshake, never recomputed.
     sas: Option<Sas>,
@@ -303,7 +309,7 @@ pub struct Session {
     /// message 2, so the ephemeral key its invite committed to still serves one handshake.
     m1: [u8; HS_FRAME_MAX],
     m1_len: u16,
-    m2: [u8; HEADER_LEN + HS_MSG_LEN],
+    m2: [u8; HEADER_LEN + HS_MSG2_LEN],
     first_tries: u8,
     // ---- chat ----
     local: PeerId,
@@ -397,12 +403,12 @@ fn seal_records(tr: &mut Transport, tx: &mut [u8; MAX_FRAME], pad: bool, fill: i
     tr.seal(tx, n)
 }
 
-/// Whether it is time for a new transport key (§10.1): 10 minutes, or 2^20 frames since the last
+/// Whether it is time for new transport keys (§10.1): 10 minutes, or 2^20 frames since the last
 /// change. (Comparing the frame counter itself with a multiple of 2^20 missed it whenever the
 /// counter was not exactly there at a tick.)
 #[inline]
-fn rekey_due(now_ms: u64, at_ms: u64, tx_seq: u64, base: u64) -> bool {
-    now_ms >= at_ms || tx_seq - base >= REKEY_FRAMES
+fn rekey_due(now_ms: u64, at_ms: u64, frames: u64, base: u64) -> bool {
+    now_ms >= at_ms || frames - base >= REKEY_FRAMES
 }
 
 /// A record that does not fit the frame: only reachable through a caller bug.
@@ -437,13 +443,15 @@ impl Session {
             hello_rx: false,
             hs_deadline_ms: 0,
             rekey_base: 0,
+            offer: None,
+            fresh: None,
             sas: None,
             nonce: None,
             dial_commit: [0; SAS_COMMIT_LEN],
             first_hh: None,
             m1: [0; HS_FRAME_MAX],
             m1_len: 0,
-            m2: [0; HEADER_LEN + HS_MSG_LEN],
+            m2: [0; HEADER_LEN + HS_MSG2_LEN],
             first_tries: 0,
             local: id.peer_id(),
             sign_pk: id.sign_pk(),
@@ -946,7 +954,7 @@ impl Session {
     /// sent, so a lost message 2 can be repeated without using a transport nonce twice.
     fn answer_dial(&mut self, mut hs: Handshake, m1: &[u8], now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         Header { ftype: FrameType::Handshake, flags: 0, seq: 1 }.write(&mut self.m2).map_err(|_| ErrorCode::CryptoFailed)?;
-        if hs.write(&mut self.m2[HEADER_LEN..])? != HS_MSG_LEN {
+        if hs.write(&mut self.m2[HEADER_LEN..])? != HS_MSG2_LEN {
             return Err(ErrorCode::CryptoFailed);
         }
         let (tr, hh) = hs.finish()?;
@@ -1146,6 +1154,8 @@ impl Session {
         self.hello_rx = false;
         self.hs_deadline_ms = 0;
         self.rekey_base = 0;
+        self.offer = None;
+        self.fresh = None;
         // The next path sends every unconfirmed edit and delete again.
         self.ops.unsend();
         self.degraded = false;
@@ -1237,7 +1247,7 @@ impl Session {
     fn send_handshake(&mut self, seq: u64, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         let hs = self.hs.as_mut().ok_or(ErrorCode::CryptoFailed)?;
         Header { ftype: FrameType::Handshake, flags: 0, seq }.write(&mut self.tx).map_err(|_| ErrorCode::CryptoFailed)?;
-        let n = hs.write(&mut self.tx[HEADER_LEN..HEADER_LEN + HS_MSG_LEN])?;
+        let n = hs.write(&mut self.tx[HEADER_LEN..HEADER_LEN + HS_MSG1_LEN.max(HS_MSG2_LEN)])?;
         self.last_tx_ms = now_ms;
         sink(Event::Send(&self.tx[..HEADER_LEN + n]));
         Ok(())
@@ -1260,6 +1270,11 @@ impl Session {
     fn on_frame_inner(&mut self, now_ms: u64, frame: &mut [u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         if frame.len() > MAX_FRAME {
             return Err(ErrorCode::MessageTooLarge);
+        }
+        // Before the handshake there is no channel to say goodbye in: the peer learns from our
+        // version why we leave.
+        if Header::other_version(frame) && self.tr.is_none() {
+            sink(Event::Send(&Header::VERSION_NOTICE));
         }
         let h = Header::read(frame)?;
         self.last_rx_ms = now_ms;
@@ -1418,7 +1433,6 @@ impl Session {
         let outside = self.code_flags & flags::GROUP != 0 && !in_room;
         let mut ack = false;
         let mut pong = None;
-        let mut rekey = false;
         let mut send_identity = false;
         let mut greet = false;
         let mut restarted = false;
@@ -1681,15 +1695,42 @@ impl Session {
                     sink(Event::Closed(if rejected { ErrorCode::SasRejected } else { ErrorCode::PeerOffline }));
                     return Ok(());
                 }
-                rtype::REKEY => rekey = true,
+                // The ratchet (§10.1). The frame that carries the record is already open, so each
+                // key changes between two frames.
+                //
+                // | Offerer                        | Answerer                              |
+                // |--------------------------------|---------------------------------------|
+                // | REKEY (at a tick)              | REKEY_ANSWER, then a new sending key  |
+                // | new receiving key, REKEY_DONE, | new receiving key                     |
+                // | then a new sending key         |                                       |
+                rtype::REKEY => {
+                    // One at a time, and only from the path's offerer.
+                    if self.role == Role::Offerer || self.fresh.is_some() {
+                        return Err(Bad);
+                    }
+                    let mut answer = [0u8; ANSWER_LEN];
+                    let fresh = pq::answer(rec.body.try_into().map_err(|_| Bad)?, &mut answer)?;
+                    self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::REKEY_ANSWER, 0, &answer))?;
+                    self.tr.as_mut().ok_or(Bad)?.mix_tx(&fresh);
+                    self.fresh = Some(fresh);
+                }
+                rtype::REKEY_ANSWER => {
+                    let offer = self.offer.take().ok_or(Bad)?;
+                    let fresh = offer.accept(rec.body.try_into().map_err(|_| Bad)?)?;
+                    self.tr.as_mut().ok_or(Bad)?.mix_rx(&fresh);
+                    self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::REKEY_DONE, 0, &[]))?;
+                    self.tr.as_mut().ok_or(Bad)?.mix_tx(&fresh);
+                    self.keys_changed(now_ms);
+                }
+                rtype::REKEY_DONE => {
+                    let fresh = self.fresh.take().filter(|_| rec.body.is_empty()).ok_or(Bad)?;
+                    self.tr.as_mut().ok_or(Bad)?.mix_rx(&fresh);
+                    self.keys_changed(now_ms);
+                }
                 rtype::PAD => {}
                 _ if rec.rflags & rflags::IGNORABLE != 0 => {}
                 _ => return Err(Bad),
             }
-        }
-        if rekey {
-            self.tr.as_mut().ok_or(ErrorCode::CryptoFailed)?.rekey_rx();
-            self.rekeys += 1;
         }
         if greet {
             self.greet(now_ms, sink)?;
@@ -1718,6 +1759,19 @@ impl Session {
             })?;
         }
         Ok(())
+    }
+
+    /// Both directions have new keys: the next step is counted from here.
+    fn keys_changed(&mut self, now_ms: u64) {
+        self.rekeys += 1;
+        self.rekey_at_ms = now_ms + REKEY_MS;
+        self.rekey_base = self.frames();
+    }
+
+    /// Frames sent and received on this path.
+    #[inline]
+    fn frames(&self) -> u64 {
+        self.tr.as_ref().map_or(0, |t| t.tx_seq() + t.rx_seq())
     }
 
     /// The peer's HELLO named another session than before (C-4): its receive and send state are
@@ -2146,38 +2200,24 @@ impl Session {
             self.fail(e, sink);
             return;
         }
-        let tx_seq = self.tr.as_ref().map_or(0, Transport::tx_seq);
-        let rekey = rekey_due(now_ms, self.rekey_at_ms, tx_seq, self.rekey_base);
+        // The path's offerer proposes; the next proposal waits for the answer to this one.
+        if self.role == Role::Offerer && self.offer.is_none() && rekey_due(now_ms, self.rekey_at_ms, self.frames(), self.rekey_base) {
+            let offer = Offer::random();
+            if let Err(e) = self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::REKEY, 0, offer.bytes())) {
+                self.fail(e, sink);
+                return;
+            }
+            self.offer = Some(offer);
+        }
         // At once when our tab was hidden or shown: a side that only answers pings has no other.
-        let ping = now_ms.saturating_sub(self.last_tx_ms) >= PING_IDLE_MS || page_hidden != self.told_hidden;
-        if !rekey && !ping {
+        if now_ms.saturating_sub(self.last_tx_ms) < PING_IDLE_MS && page_hidden == self.told_hidden {
             return;
         }
-        let res = self.send_records(now_ms, sink, |b| {
-            if ping {
-                let mut body = [0u8; 9];
-                body[..8].copy_from_slice(&now_ms.to_le_bytes());
-                body[8] = page_hidden as u8;
-                frame::write_record(b, rtype::PING, 0, &body)?;
-            }
-            if rekey {
-                frame::write_record(b, rtype::REKEY, 0, &[])?;
-            }
-            Ok(())
-        });
-        if ping && res.is_ok() {
-            self.told_hidden = page_hidden;
-        }
-        match res {
-            Ok(()) if rekey => {
-                if let Some(tr) = self.tr.as_mut() {
-                    tr.rekey_tx();
-                    self.rekey_base = tr.tx_seq();
-                }
-                self.rekeys += 1;
-                self.rekey_at_ms = now_ms + REKEY_MS;
-            }
-            Ok(()) => {}
+        let mut body = [0u8; 9];
+        body[..8].copy_from_slice(&now_ms.to_le_bytes());
+        body[8] = page_hidden as u8;
+        match self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::PING, 0, &body)) {
+            Ok(()) => self.told_hidden = page_hidden,
             Err(e) => self.fail(e, sink),
         }
     }

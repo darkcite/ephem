@@ -21,7 +21,7 @@ use ephem_crypto::PeerId;
 use ephem_crypto::contacts::cflags;
 use ephem_proto::ErrorCode;
 use ephem_proto::code::{Code, TOR_CODE_LEN, flags};
-use ephem_proto::frame::MAX_FRAME;
+use ephem_proto::frame::{Header, MAX_FRAME};
 use ephem_tor::web::{Circuits, DataReader, DataStream, DataWriter, Snowflake, Tor, TorSlot, onion_address, sleep_ms};
 use futures::channel::mpsc;
 use futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
@@ -497,6 +497,11 @@ async fn incoming(inner: Shared, s: DataStream) {
         _ => return,
     };
     let wire = writer(w);
+    // Another version of the app: it is told so (dropping `wire` sends this, then closes).
+    if Header::other_version(&buf[2..2 + n]) {
+        wire.send(&Header::VERSION_NOTICE);
+        return;
+    }
     let taken = {
         let mut g = inner.borrow_mut();
         let now = now_ms();

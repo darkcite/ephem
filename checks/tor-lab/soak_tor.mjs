@@ -83,6 +83,11 @@ try {
   check('at the end both sides are connected, and reachable through Tor', sa.status === 'connected' && sb.status === 'connected' && sa.reach !== 'no' && sb.reach !== 'no',
     `drops A ${sa.drops} / B ${sb.drops}, reconnects A ${sa.back} / B ${sb.back}, proxy switches A ${counts.alice.proxy} / B ${counts.bob.proxy}`);
   check('no page errors or CSP violations', unexpected(problems).length === 0, unexpected(problems).join(' | '));
+  if (MINUTES > 10) {
+    await a.click('#b-info');
+    const keys = await a.waitForFunction(() => /key change \d+/.exec(document.querySelector('#diag-core')?.textContent)?.[0], null, { timeout: 10_000 });
+    check('the ratchet changed the keys (every 10 min)', await keys.evaluate((k) => k !== 'key change 0'), await keys.jsonValue());
+  }
 } catch (e) {
   check('soak flow', false, e.message.split('\n')[0]);
   dumpLogs(60);
