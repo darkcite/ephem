@@ -21,8 +21,9 @@
 use crate::{Inner, PENDING, Shared, emit, emit_err, ev, ids, now_ms, on_link, rtc};
 #[cfg(feature = "tor")]
 use crate::tor;
-use ephem_core::room::{MAX_MEMBERS, OWNER_IDX, RoomRole, RoomState, seal_context, signal_decode, signal_encode};
-use ephem_core::{Event, Privacy, RoomLink, Session, Settings, State};
+use ephem_core::messages::Timer;
+use ephem_core::room::{OWNER_IDX, RoomRole, RoomState, seal_context, signal_decode, signal_encode};
+use ephem_core::{Event, MsgRef, Privacy, RoomLink, Session, Settings, State};
 use ephem_crypto::{Identity, seal};
 #[cfg(feature = "tor")]
 use ephem_crypto::PeerId;
@@ -38,6 +39,14 @@ const INTRO_TTL_S: u32 = 300;
 const T2_TTL_S: u32 = 60;
 /// Between automatic T2 attempts of one link, and after an introduction found no direct path.
 const RETRY_MS: u64 = 15_000;
+/// Invites (introduction or T2) taken from one member (P-2; each costs a key exchange and a new
+/// connection): one per this time on average, up to [`INTRO_BURST`] at once. An honest member
+/// sends a T2 invite as soon as a link is lost, even right after its introduction, and an invite
+/// we ignored would leave it waiting for [`T2_TTL_S`].
+const INTRO_EVERY_MS: u64 = 5_000;
+const INTRO_BURST: u64 = 3;
+/// Self-destruct timers kept from links that ended (ours and the peer's at their caps, twice).
+const ORPHANS_CAP: usize = 1024;
 
 pub(crate) type Sink<'a> = dyn FnMut(Event<'_>) + 'a;
 
@@ -56,10 +65,23 @@ pub(crate) struct Room {
     confirmed: bool,
     /// Invites of members that arrived before the confirmation: (member, code).
     deferred: Vec<(u8, Vec<u8>)>,
-    /// Per member: no introduction before this time (ms) after one failed.
-    retry_at: [u64; MAX_MEMBERS],
-    /// Per member (bit): the last introduction found no direct path.
-    no_path: u16,
+    /// What we remember of the other members, by index (an index can be any number below 255,
+    /// C-7, so this is a list; at most one entry per member of the state).
+    notes: Vec<Note>,
+    /// Self-destruct timers of links that ended: their messages stay on screen (C-2).
+    orphans: Vec<Timer>,
+}
+
+/// A member's introductions.
+#[derive(Copy, Clone, Default)]
+struct Note {
+    idx: u8,
+    /// No introduction before this time (ms) after one failed.
+    retry_at: u64,
+    /// The last introduction found no direct path.
+    no_path: bool,
+    /// When the invites taken from this member are used up at the allowed rate (P-2).
+    intro_until: u64,
 }
 
 impl Room {
@@ -89,9 +111,47 @@ impl Room {
             ttl: 0,
             confirmed: false,
             deferred: Vec::new(),
-            retry_at: [0; MAX_MEMBERS],
-            no_path: 0,
+            notes: Vec::new(),
+            orphans: Vec::new(),
         }
+    }
+
+    fn note(&self, idx: u8) -> Note {
+        self.notes.iter().find(|n| n.idx == idx).copied().unwrap_or(Note { idx, ..Note::default() })
+    }
+
+    fn note_mut(&mut self, idx: u8) -> &mut Note {
+        let i = self.notes.iter().position(|n| n.idx == idx).unwrap_or_else(|| {
+            self.notes.push(Note { idx, ..Note::default() });
+            self.notes.len() - 1
+        });
+        &mut self.notes[i]
+    }
+
+    /// Whether to take an invite of member `from` now (P-2), and records that we did.
+    fn take_intro(&mut self, from: u8, now: u64) -> bool {
+        let n = self.note_mut(from);
+        let until = n.intro_until.max(now) + INTRO_EVERY_MS;
+        let ok = until <= now + INTRO_BURST * INTRO_EVERY_MS;
+        if ok {
+            n.intro_until = until;
+        }
+        ok
+    }
+
+    /// Link `s` ends: its timers go on here. Ours that never started are dropped: no copy of the
+    /// message reached that member, and the other links have their own timer for it.
+    pub(crate) fn adopt_timers(&mut self, s: &Session) {
+        let (own, peer) = s.timers();
+        self.orphans.extend(own.iter().filter(|t| t.deadline_ms != 0).chain(peer));
+        // Over the cap the oldest go at once: better early than never.
+        let n = self.orphans.len().saturating_sub(ORPHANS_CAP);
+        self.orphans[..n].iter_mut().for_each(|t| t.deadline_ms = 1);
+    }
+
+    /// Message `m` was on screen (its link may have ended since it came).
+    pub(crate) fn start_timer(&mut self, m: MsgRef, now: u64) {
+        self.orphans.iter_mut().filter(|t| t.msg == m).for_each(|t| t.start(now));
     }
 
     #[inline]
@@ -162,10 +222,7 @@ pub(crate) fn emit_state(g: &Inner) {
 /// Aborts link `i` with `e` and removes it.
 fn drop_link(g: &mut Inner, i: usize, e: ErrorCode) {
     on_link!(g, i, |s, k, _t| s.abort(e, &mut k));
-    let l = g.links.remove(i);
-    if let Some(r) = l.rtc {
-        r.close();
-    }
+    g.remove_link(i);
 }
 
 // ---- owner ----
@@ -175,7 +232,7 @@ fn drop_link(g: &mut Inner, i: usize, e: ErrorCode) {
 pub(crate) fn invite(inner: &Shared, observer: bool, ttl_s: u32) -> Result<(u32, Privacy), ErrorCode> {
     let mut g = inner.borrow_mut();
     let room_id = match g.room.as_ref() {
-        Some(Room { owner: true, state: Some(st), .. }) if st.members.len() < MAX_MEMBERS => st.room_id,
+        Some(Room { owner: true, state: Some(st), .. }) if !st.full() => st.room_id,
         Some(Room { owner: true, .. }) => return Err(ErrorCode::RoomFull),
         _ => return Err(ErrorCode::NotOwner),
     };
@@ -192,7 +249,12 @@ pub(crate) fn invite(inner: &Shared, observer: bool, ttl_s: u32) -> Result<(u32,
 /// Owner: the peer of a pending link sent HELLO (so its signing key is known): admit it with
 /// the role its invite asked for, then send everyone the new state.
 fn admit(g: &mut Inner, id: u32) {
-    let Some(i) = g.find(id).filter(|i| g.links[*i].member == PENDING) else { return };
+    let Some(i) = g.find(id) else { return };
+    if g.links[i].member != PENDING {
+        // A member is back on a new path: the state may have been lost with the old one.
+        g.links[i].synced = 0;
+        return sync(g);
+    }
     let (peer, sign_pk, observer) = {
         let s = &g.links[i].sess;
         (s.remote(), s.peer_sign_pk(), s.code_flags() & flags::OBSERVER != 0)
@@ -332,6 +394,8 @@ fn on_state(inner: &Shared, o: usize, body: &[u8]) {
     let r = g.room.as_mut().expect("room");
     r.me = me.idx;
     r.role = me.role;
+    r.notes.retain(|n| st.member(n.idx).is_some());
+    r.deferred.retain(|(f, _)| st.member(*f).is_some());
     r.state = Some(st);
     emit_state(&g);
     drop(g);
@@ -354,13 +418,14 @@ fn connect_members(inner: &Shared) {
         let privacy = g.links[o].sess.privacy();
         let (_, drop_ipv6) = g.privacy();
         let now = now_ms();
-        let Some(Room { state: Some(st), confirmed: true, me, role, seq, retry_at, .. }) = g.room.as_ref() else { return };
+        let Some(Room { state: Some(st), confirmed: true, me, role, seq, .. }) = g.room.as_ref() else { return };
         let (me, role, seq, room_id) = (*me, *role, *seq, st.room_id);
         let mine = g.identity().peer_id();
+        let r = g.room.as_ref().expect("room");
         let targets: Vec<(u8, RoomRole)> = st
             .members
             .iter()
-            .filter(|m| m.idx != OWNER_IDX && m.idx != me && m.peer < mine && now >= retry_at[m.idx as usize])
+            .filter(|m| m.idx != OWNER_IDX && m.idx != me && m.peer < mine && now >= r.note(m.idx).retry_at)
             .map(|m| (m.idx, m.role))
             .collect();
         for (idx, peer_role) in targets {
@@ -410,6 +475,9 @@ fn on_signal(inner: &Shared, body: &[u8]) {
     let Ok(c) = Code::decode(&code) else { return };
     // Modes never mix (§28.2): a Tor room carries only Tor invites, a direct room none.
     if (c.kind == Kind::TorInvite) != cfg!(feature = "tor") {
+        return;
+    }
+    if matches!(c.kind, Kind::Invite | Kind::TorInvite | Kind::ResumeInvite) && !inner.borrow_mut().room.as_mut().is_some_and(|r| r.take_intro(from, now_ms())) {
         return;
     }
     match c.kind {
@@ -536,9 +604,7 @@ pub(crate) fn tick(inner: &Shared) {
         let mut changed = false;
         while let Some(i) = g.links.iter().position(|l| l.sess.state() == State::Closed) {
             let (member, connected) = (g.links[i].member, g.links[i].sess.ever_connected());
-            if let Some(r) = g.links.remove(i).rtc {
-                r.close();
-            }
+            g.remove_link(i);
             changed = true;
             if owner {
                 if member != PENDING {
@@ -548,11 +614,12 @@ pub(crate) fn tick(inner: &Shared) {
                 return closed(g, ErrorCode::RoomDisposed);
             } else if let Some(r) = g.room.as_mut() {
                 // An introduction that never connected: no direct path to that member (§14.4).
-                let bit = 1u16 << member;
-                r.no_path = if connected { r.no_path & !bit } else { r.no_path | bit };
-                r.retry_at[member as usize] = now + RETRY_MS;
+                let n = r.note_mut(member);
+                n.no_path = !connected;
+                n.retry_at = now + RETRY_MS;
             }
         }
+        expire_orphans(&mut g, now);
         if owner {
             sync(&mut g);
         } else {
@@ -582,9 +649,25 @@ pub(crate) fn tick(inner: &Shared) {
     connect_members(inner);
 }
 
+/// Expires the timers of ended links, as `Session::tick` does for the live ones.
+fn expire_orphans(g: &mut Inner, now: u64) {
+    let Inner { room: Some(r), meta, .. } = &mut *g else { return };
+    r.orphans.retain(|t| {
+        let due = t.deadline_ms != 0 && t.deadline_ms <= now;
+        if due {
+            meta[crate::meta::SENDER] = t.msg.sender;
+            emit(ev::EXPIRED, t.msg.seq as f64, &[]);
+        }
+        !due
+    });
+}
+
 /// Sends one room message on every link with the same sequence number (§14.3); in a 1:1 chat on
 /// the one link. Returns the sequence number. A room member alone (or with every link down)
 /// still gets a number: the message is shown locally, and links that come back resend.
+///
+/// A member whose ring is full (too many of our messages unconfirmed) misses the message; the
+/// page is told when that begins and when it ends (MISSED, C-11).
 pub(crate) fn fan_out(inner: &Shared, mut f: impl FnMut(&mut Session, Option<u64>, u64, &[u8], &mut Sink<'_>) -> Result<u64, ErrorCode>) -> Result<u64, ErrorCode> {
     let mut g = inner.borrow_mut();
     let now = now_ms();
@@ -601,6 +684,7 @@ pub(crate) fn fan_out(inner: &Shared, mut f: impl FnMut(&mut Session, Option<u64
     let ttl = ttl(&g);
     let mut res = Ok(seq);
     let mut any = false;
+    let mut full = 0u32; // links whose ring is full, by position (at most MAX_MEMBERS)
     for i in 0..g.links.len() {
         let l = &mut g.links[i];
         if l.member == PENDING || !l.sess.ever_connected() || l.sess.state() == State::Closed {
@@ -608,18 +692,37 @@ pub(crate) fn fan_out(inner: &Shared, mut f: impl FnMut(&mut Session, Option<u64
         }
         l.sess.apply_ttl(ttl);
         match on_link!(g, i, |s, k, text| f(s, Some(seq), now, &text[..], &mut k)) {
-            Ok(_) => any = true,
-            Err(e) => res = Err(e),
+            Ok(_) => {
+                any = true;
+                missed(&mut g, i, false);
+            }
+            Err(e) => {
+                full |= u32::from(e == ErrorCode::Backpressure) << i;
+                res = Err(e);
+            }
         }
     }
     if any || res.is_ok() {
+        (0..g.links.len()).filter(|i| full >> i & 1 != 0).for_each(|i| missed(&mut g, i, true));
         g.room.as_mut().expect("room").seq = seq;
         return Ok(seq);
     }
     res
 }
 
-/// Applies `f` on every link of the chat (an edit, delete or reaction reaches every member).
+/// Counts a room message link `i` did not take (`miss`), or ends the count: MISSED (C-11).
+fn missed(g: &mut Inner, i: usize, miss: bool) {
+    let l = &mut g.links[i];
+    let n = l.missed;
+    l.missed = if miss { n.saturating_add(1) } else { 0 };
+    if miss == (n == 0) {
+        g.meta[crate::meta::MEMBER] = g.links[i].member;
+        emit(ev::MISSED, n as f64, &[]);
+    }
+}
+
+/// Applies `f` on every link of the chat (an edit, delete or reaction reaches every member; if
+/// some member's queue is full, the page is told with an ERROR event, C-11).
 pub(crate) fn each(inner: &Shared, mut f: impl FnMut(&mut Session, u64, &[u8], &mut Sink<'_>) -> Result<(), ErrorCode>) -> Result<(), ErrorCode> {
     let mut g = inner.borrow_mut();
     let now = now_ms();
@@ -640,6 +743,9 @@ pub(crate) fn each(inner: &Shared, mut f: impl FnMut(&mut Session, u64, &[u8], &
             Ok(()) => any = true,
             Err(e) => res = Err(e),
         }
+    }
+    if any && res == Err(ErrorCode::Backpressure) {
+        emit_err(ev::ERROR, ErrorCode::Backpressure);
     }
     if any { Ok(()) } else { res }
 }
@@ -663,7 +769,8 @@ pub(crate) fn ttl(g: &Inner) -> u32 {
 /// One line per member: `idx \t role \t handle \t link \t nick \t sas`; link is `me`,
 /// `connected`, `connecting`, `suspended`, `no-path` or `none`.
 pub(crate) fn members(g: &Inner) -> String {
-    let Some(Room { state: Some(st), me, no_path, .. }) = g.room.as_ref() else { return String::new() };
+    let Some(r) = g.room.as_ref() else { return String::new() };
+    let Room { state: Some(st), me, .. } = r else { return String::new() };
     let mut out = String::new();
     for m in &st.members {
         let link = g.by_member(m.idx).map(|i| &g.links[i]);
@@ -671,7 +778,7 @@ pub(crate) fn members(g: &Inner) -> String {
             _ if m.idx == *me => "me",
             Some(State::Connected) => "connected",
             Some(State::Suspended) => "suspended",
-            Some(State::Closed) | None if no_path & (1 << m.idx) != 0 => "no-path",
+            Some(State::Closed) | None if r.note(m.idx).no_path => "no-path",
             Some(State::Closed) | None => "none",
             Some(_) => "connecting",
         };
@@ -696,4 +803,21 @@ pub(crate) fn info(g: &Inner) -> String {
         .as_ref()
         .map(|r| format!("{}\t{}\t{}\t{}\t{}", r.me, r.role as u8, r.owner as u8, r.version(), r.confirmed as u8))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P-2: an invite every 5 s from one member after a short burst; the others are not held up.
+    /// High indices are fine (C-7).
+    #[test]
+    fn introductions_are_rate_limited() {
+        let mut r = Room::joining(false);
+        assert_eq!((0..100).filter(|_| r.take_intro(254, 1_000)).count(), INTRO_BURST as usize);
+        assert!(!r.take_intro(254, 1_000 + INTRO_EVERY_MS - 1));
+        assert!(r.take_intro(3, 1_001));
+        assert!(r.take_intro(254, 1_000 + INTRO_EVERY_MS) && !r.take_intro(254, 1_000 + INTRO_EVERY_MS));
+        assert_eq!(r.notes.len(), 2);
+    }
 }

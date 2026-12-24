@@ -11,12 +11,12 @@
 //   itself (pkg/ephem_tor*, §28.2, integrity-pinned by the pages) is cached on first use, so direct
 //   users never download it, and precached with every later version once a device has used it.
 //   The build id covers it.
-// VERSION, FILES and TOR_FILES are written by tools/stamp.py (run by ./build.sh).
-const VERSION = 'f1841d9cf1eb';
-const FILES = ["./", "index.html", "tor.html", "channel.html", "redirect.js", "app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "pow-worker.js", "store-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon.png"];
-const TOR_FILES = ["pkg/ephem_tor.js", "pkg/ephem_tor_bg.wasm", "pkg/ephem_pow.wasm"];
+// VERSION, FILES and TOR_FILES (path → SHA-384) are written by tools/stamp.py (run by ./build.sh).
+const VERSION = '737cf41a1434';
+const FILES = {"./": "sha384-xDK62/YIZsxrP93kULGxsiRf3GVdLJjlvo2PpYwLb7bqbbubXUiB7uTG0RrbhdEE", "index.html": "sha384-xDK62/YIZsxrP93kULGxsiRf3GVdLJjlvo2PpYwLb7bqbbubXUiB7uTG0RrbhdEE", "tor.html": "sha384-yV4J+pxSuI9g6GROpkmdUAdVKlKYkDB8KrpliUF2mYTgUJv4Je54W7bJx5hfJCon", "channel.html": "sha384-4eIIt/14k80BpB3Xa9sUTt8Gjn9hr56be+Ud7ZnL389BWPt0oUhxexlpYTQnhWPI", "redirect.js": "sha384-/Ld+DkxYcxSomqrNmnh2vEXeJ8W2kjFDd2V2hZS+hkUYde8QXJmoe5E3qeAynCq7", "app.css": "sha384-clp4d09rMGICWXu/JS+iLc52AkgPzMQPfJVM6K0nHKoPWyDziE/6arUMw8KzqDrM", "app.js": "sha384-sH0MDAzOjtvx9Sigdcuhr/blrRVqu8FW65Bt1hCf6vXPDhB9A+M3HmZpvoOO9AjC", "slots.js": "sha384-IlHgZ/G7YQmb6j7JCXNAbe997AcQ0jgf9kFcPNaROP0AcYmGBAzZ9Okdm4ch/5yC", "bridges.js": "sha384-YJ61GNTEHvDVi3zAilVmMwa2o5DGk0bxmmd2aiNYZykyMCbkb4lUgVmkoqUijVwW", "channels.js": "sha384-aFf1wbJZamgSihrP4W31LJMx8euRJvR8BCFVflqKkxiqs7qNI1My4ax6ctMDLzyw", "boards.js": "sha384-cA3XnmaPxXm4b2YZEu/s65N5vzWY2jGl9Uu/d16cqwu5PO2YSPBDPy0jIFYCKYbq", "pow-worker.js": "sha384-FwSiug8k+WhW3ZFx5bBnedS4+8hEKwZogDUb2pnh5kVsW2/PjBaf141QRvEC8rqK", "store-worker.js": "sha384-sNvKznk0OgWzW47jiP+gjeJ0U8rl4m76Zfm+VPap+DZCChUPJhAgPHStov1f6qjt", "ui.js": "sha384-FMNXkKfE1Cc9lGGW9he8ZSGaYFWrShBvGqeWnHHdplFLfQbiKBnMnZK/xMgRXj0k", "perf.js": "sha384-8vTb0AwhrirT4IDn8Lq3QMF/66pmkfH5AsfpRexdbeKuzDfEX3DqdcQfeS50lxE/", "pkg/ephem.js": "sha384-GbJ2o+8LmF/S4On1D+ZvL+n/QZH922AXY5XwPb+PxnBFNVJKTHoGs7NdcC9W1LTJ", "pkg/ephem_bg.wasm": "sha384-dTjgAwMDSOHPRW68jCTUG3mHvQvNF+Vo9gZMLNWCpk2HknTdyvFVQ0da2tccBRC3", "manifest.webmanifest": "sha384-3/xWQIH58WrbJNscOhUFSc2IU7vcZRar/IGG03/oivtqmMD4eaflkT4Dt0oQ4fGD", "icons/icon.svg": "sha384-gu/jqfvFvGZ6D4wSBYAHloxjKl4SGqQe+5xqtzzLC2vxxNt71D9duBinSyAR/7eC", "icons/icon-192.png": "sha384-Ycds//qCnYBCcZIBLr4XGnOit2m5c/h6iPbS7rWlOsrvkInaXe5dUzmbnQuBhlKe", "icons/icon-512.png": "sha384-W/cr3VVbz7QvDsvwx3gVTv7+Y8x5OMUfevcNCdU+Q4aT+9vN2w+SDfkfZ9lFheMg", "icons/icon-maskable-512.png": "sha384-3h40zPeSivP7KPfKYcm/ptzjD6hKiVs+UNKSdcGkuQ0VE1rSRPwyoflNKbOiv0mV", "icons/apple-touch-icon.png": "sha384-xbNuJT6UasXWm2gZ/z0P1FgOQh576QUgColVJTWAjDHHzNE35MGWUngCBjEia8Lh"};
+const TOR_FILES = {"pkg/ephem_tor.js": "sha384-Jvgja/6h02MCGkOc8tIMgai/IH8R4QgiD44Bbqun3iCtD37yKNUusP19243C7b4B", "pkg/ephem_tor_bg.wasm": "sha384-IIWySkDMIsqdT/LvPwwRTaVnf6rQNP8Fqgh1/ynvExd5VNaCk/ZK2x7dsL9kN+a8", "pkg/ephem_pow.wasm": "sha384-1VRChTBmnTISWKVW+sg0nmDZe/E98y8VcyWLLs0Tg/IKsbtXwIJLL4YKK2I4qJVa"};
 const CACHE = `ephem-${VERSION}`;
-const TOR_PATHS = new Set(TOR_FILES.map((f) => new URL(f, self.location).pathname));
+const TOR_PATHS = new Set(Object.keys(TOR_FILES).map((f) => new URL(f, self.location).pathname));
 // The accepted version: one entry in its own cache (survives worker updates, unlike globals).
 const META = 'ephem-meta';
 const ACCEPTED = new URL('__accepted', self.registration.scope).href;
@@ -26,29 +26,77 @@ async function accepted() {
   return r ? r.text() : null;
 }
 
-async function accept(name) {
-  await (await caches.open(META)).put(ACCEPTED, new Response(name));
-  for (const k of await caches.keys()) if (k !== name && k !== META) await caches.delete(k);
+// This version's cache, complete: every file it lacks, checked against the hash stamped above (a
+// deploy or a CDN edge in between must not mix two versions: the pages' own integrity checks would
+// then refuse the app for good). `reload` bypasses the HTTP cache. A device that already uses the
+// Tor build gets this version's Tor build too. Throws when a file is not to be had.
+async function fill() {
+  const was = await accepted();
+  const tor = was && (await (await caches.open(was)).match(Object.keys(TOR_FILES)[0]));
+  const cache = await caches.open(CACHE);
+  await Promise.all(Object.entries(tor ? { ...FILES, ...TOR_FILES } : FILES).map(async ([f, integrity]) => {
+    if (await cache.match(f)) return; // only checked files are ever put here
+    const res = await fetch(new Request(f, { cache: 'reload', integrity }));
+    if (!res.ok) throw new Error(`${f}: HTTP ${res.status}`);
+    await cache.put(f, res);
+  }));
+}
+
+/** Switches to this version. Only the version it replaces is deleted: another one may be
+ *  installing right now. */
+async function accept() {
+  const was = await accepted();
+  await fill();
+  await (await caches.open(META)).put(ACCEPTED, new Response(CACHE));
+  if (was && was !== CACHE) await caches.delete(was);
+}
+
+/** Can the accepted version still start? Its page pins its modules' hashes; versions before
+ *  2026-12-24 were stored unchecked, and one mixed from two deploys never starts, nor shows the
+ *  Update bar. */
+async function starts(name) {
+  const cache = await caches.open(name);
+  const page = await (await cache.match('index.html'))?.text();
+  const map = /<script type="importmap">(.*?)<\/script>/.exec(page || '')?.[1];
+  if (!map) return false;
+  for (const [f, want] of Object.entries(JSON.parse(map).integrity || {})) {
+    const res = await cache.match(f);
+    if (!res) {
+      if (TOR_PATHS.has(new URL(f, self.location).pathname)) continue; // fetched on first use
+      return false;
+    }
+    const sum = new Uint8Array(await crypto.subtle.digest('SHA-384', await res.arrayBuffer()));
+    if (want !== `sha384-${btoa(String.fromCharCode(...sum))}`) return false;
+  }
+  return true;
 }
 
 self.addEventListener('install', (e) => {
-  // cache: 'reload' bypasses the HTTP cache so the precache matches this version exactly. A device
-  // that already uses the Tor build gets this version's Tor build in the same precache: fetched
-  // later, it could be a newer deploy than the accepted pages expect (their integrity check fails).
   e.waitUntil((async () => {
+    await fill();
+    // Normally the tabs open now keep their worker. A version that cannot start has none to keep.
     const was = await accepted();
-    const tor = was && (await (await caches.open(was)).match(TOR_FILES[0]));
-    await (await caches.open(CACHE)).addAll((tor ? FILES.concat(TOR_FILES) : FILES).map((f) => new Request(f, { cache: 'reload' })));
+    if (was && !(await starts(was).catch(() => true))) await self.skipWaiting();
   })());
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     const was = await accepted();
-    // First install (or a worker from before this scheme): nothing else was ever accepted.
-    if (!was || !(await caches.has(was))) await accept(CACHE);
+    // First install (or a worker from before this scheme): nothing else was ever accepted. And a
+    // version that cannot start has no page left to ask on.
+    if (!was || !(await caches.has(was)) || !(await starts(was).catch(() => true))) await accept();
     else for (const k of await caches.keys()) if (k !== was && k !== CACHE && k !== META) await caches.delete(k);
     await self.clients.claim();
+  })());
+});
+
+// A notification (app.js notify()) was tapped: back to the open tab.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const [tab] = await self.clients.matchAll({ type: 'window' });
+    await (tab ? tab.focus() : self.clients.openWindow('./'));
   })());
 });
 
@@ -72,7 +120,11 @@ self.addEventListener('message', (e) => {
       const a = await accepted();
       e.source.postMessage({ version: VERSION, accepted: a ? a.slice('ephem-'.length) : VERSION });
     } else if (e.data === 'activate') {
-      await accept(CACHE);
+      try {
+        await accept();
+      } catch {
+        return e.source.postMessage({ failed: VERSION }); // nothing changed: the old version stays
+      }
       await self.skipWaiting();
       e.source.postMessage({ accepted: VERSION });
     }

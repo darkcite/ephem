@@ -62,6 +62,22 @@ pub enum ChannelError {
     Invalid,
     /// A signature does not verify with the channel key.
     BadSignature,
+    /// The owner's mirror list: too many, or not v3 onion addresses.
+    Mirrors,
+}
+
+/// What the page tells its user.
+impl std::fmt::Display for ChannelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "The text is too long: at most {MAX_TITLE} bytes for a title, {MAX_ABOUT} for the description and {MAX_BODY} for a post (accented letters and emoji take 2 to 4 bytes each)."),
+            Self::NotFound => f.write_str("That post does not exist (any more)."),
+            Self::Mirrors => write!(f, "A mirror must be a complete v3 onion address (56 characters and “.onion”), at most {MAX_MIRRORS} of them: check for a typing error."),
+            Self::Record(e) => write!(f, "The channel's record does not verify ({e:?})."),
+            Self::Invalid => f.write_str("The channel's data is damaged or incomplete."),
+            Self::BadSignature => f.write_str("The channel's data is not signed by its key."),
+        }
+    }
 }
 
 fn signed(prefix: &[u8], unsigned: &Value) -> Vec<u8> {
@@ -201,7 +217,8 @@ impl Channel {
     /// remembers them. New posts go on new pages linked to `base.head`.
     pub fn resume(sign_seed: &[u8; 32], title: &str, about: &str, created: u64, mirrors: Vec<String>, base: Option<Base>, revision: u64) -> Result<Self, ChannelError> {
         let mut c = Self::new(sign_seed, title, about, created)?;
-        c.set_mirrors(mirrors)?;
+        // An older version signed addresses without checking them: those go.
+        c.set_mirrors(mirrors.into_iter().filter(|m| crate::onion::valid(m)).collect())?;
         c.base = base;
         c.revision = revision;
         Ok(c)
@@ -261,8 +278,8 @@ impl Channel {
 
     /// Sets the signed mirror list (§D.7.1).
     pub fn set_mirrors(&mut self, mirrors: Vec<String>) -> Result<(), ChannelError> {
-        if mirrors.len() > MAX_MIRRORS || mirrors.iter().any(|m| m.len() != 62 || !m.ends_with(".onion")) {
-            return Err(ChannelError::Invalid);
+        if mirrors.len() > MAX_MIRRORS || !mirrors.iter().all(|m| crate::onion::valid(m)) {
+            return Err(ChannelError::Mirrors);
         }
         self.manifest.mirrors = mirrors;
         Ok(())
@@ -447,7 +464,7 @@ mod tests {
         let mut c = sample(150); // three pages
         c.post("a reply", 7, NOW + 200).unwrap();
         c.delete(3).unwrap();
-        c.set_mirrors(vec![format!("{}.onion", "a".repeat(56))]).unwrap();
+        c.set_mirrors(vec![crate::onion::address(&[3; 32])]).unwrap();
         let (root, blocks) = c.build(NOW + 300);
         let rec = c.record(&root, NOW + 300);
         let file = car::write(std::slice::from_ref(&root), &blocks);
@@ -578,5 +595,6 @@ mod tests {
         assert_eq!(c.delete(1), Err(ChannelError::NotFound));
         assert!(Channel::new(&[1; 32], &"t".repeat(MAX_TITLE + 1), "", NOW).is_err());
         assert!(c.set_mirrors(vec!["example.com".into()]).is_err());
+        assert!(c.set_mirrors(vec![format!("{}.onion", "a".repeat(56))]).is_err(), "checksum");
     }
 }

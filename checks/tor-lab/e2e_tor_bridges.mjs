@@ -57,7 +57,7 @@ try {
 
   const lines = labBridges();
   const a = await open('alice', { bridges: null }, true);
-  await a.waitForFunction(() => /waiting for your own bridges/.test(document.querySelector('#tor-state')?.textContent), null, { timeout: 20_000 });
+  await a.waitForFunction(() => /waits for your own bridges/.test(document.querySelector('#tor-state')?.textContent), null, { timeout: 20_000 });
   check('with "my own bridges" chosen, Tor waits for them', await a.evaluate(() => !/Snowflake:/.test(document.querySelector('#tor-state')?.textContent)));
 
   await useBridges(a, OBFS4);
@@ -84,7 +84,7 @@ try {
   await Promise.all([a.waitForEvent('download'), a.click('#b-id-do-save')]);
   const key = await a.inputValue('#t-keytext');
   await a.reload();
-  await a.waitForFunction(() => /waiting for your own bridges/.test(document.querySelector('#tor-state')?.textContent), null, { timeout: 20_000 });
+  await a.waitForFunction(() => /waits for your own bridges/.test(document.querySelector('#tor-state')?.textContent), null, { timeout: 20_000 });
   await toSettings(a);
   await a.click('#b-id-load');
   await a.fill('#t-keyin', key);

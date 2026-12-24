@@ -50,7 +50,9 @@ struct Seen {
     delivered: u64,
     read: u64,
     typing: Option<bool>,
+    hidden: Option<bool>,
     suspended: u32,
+    restarted: u32,
     closed: Option<ErrorCode>,
     nick: Vec<u8>,
     reactions: Vec<(MsgRef, Vec<u8>)>,
@@ -90,7 +92,9 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::PeerTyping(t) => seen.typing = Some(t),
         Event::Suspended => seen.suspended += 1,
         Event::Closed(e) => seen.closed = Some(e),
-        Event::Degraded | Event::Alive | Event::PeerHidden(_) => {}
+        Event::PeerRestarted => seen.restarted += 1,
+        Event::PeerHidden(h) => seen.hidden = Some(h),
+        Event::Degraded | Event::Alive => {}
     }
 }
 
@@ -292,6 +296,43 @@ fn receipts_and_typing_are_reciprocal() {
     assert!(p.b.out.frames.is_empty(), "Bob does not send typing");
 }
 
+/// UID-10: the settings change during a chat, on both sides of the rule.
+#[test]
+fn receipts_and_typing_change_during_a_chat() {
+    let mut p = connect();
+    act!(p.b, set_ttl(NOW_MS, None, 5)).unwrap();
+    p.settle();
+    act!(p.a, typing(NOW_MS, true));
+    act!(p.b, typing(NOW_MS, true));
+    p.settle();
+    assert_eq!((p.a.seen.typing, p.b.seen.typing), (Some(true), Some(true)));
+    let seq = act!(p.a, send_chat(NOW_MS, None, b"1", None)).unwrap();
+    p.settle();
+    act!(p.b, set_receipts(NOW_MS, false, false));
+    assert_eq!(p.b.seen.typing, Some(false), "hidden at once");
+    p.settle();
+    assert_eq!(p.a.seen.typing, Some(false), "and taken back at the peer");
+    // Neither sent nor shown.
+    act!(p.a, typing(NOW_MS + 4_000, true));
+    act!(p.b, typing(NOW_MS + 4_000, true));
+    act!(p.b, mark_read(NOW_MS + 4_000, seq));
+    p.settle();
+    assert_eq!((p.a.seen.typing, p.b.seen.typing, p.a.seen.read), (Some(false), Some(false), 0));
+    // No READ will come, so our countdown started when the peer turned receipts off.
+    act!(p.a, tick(NOW_MS + 5_000, false));
+    assert_eq!(p.a.seen.expired, vec![MsgRef { sender: 0, seq }]);
+    // On again: what was read meanwhile is not reported, new messages are.
+    act!(p.b, set_receipts(NOW_MS + 6_000, true, true));
+    act!(p.b, tick(NOW_MS + 8_000, false));
+    p.settle();
+    assert_eq!(p.a.seen.read, 0);
+    let seq = act!(p.a, send_chat(NOW_MS + 9_000, None, b"2", None)).unwrap();
+    p.settle();
+    act!(p.b, mark_read(NOW_MS + 9_000, seq));
+    p.settle();
+    assert_eq!(p.a.seen.read, seq);
+}
+
 #[test]
 fn self_destruct() {
     let mut p = connect();
@@ -339,7 +380,7 @@ fn resume_resends_pending_and_keeps_seq() {
     act!(p.a, delete(NOW_MS, MsgRef { sender: 0, seq: s3 })).unwrap();
     assert!(p.a.out.frames.is_empty(), "nothing sent while suspended");
     assert_eq!(p.a.s.pending_count(), 3);
-    assert_eq!(act!(p.a, edit(NOW_MS, 1, b"x")), Err(ErrorCode::PeerOffline), "delivered message, peer offline");
+    act!(p.a, edit(NOW_MS, 1, b"one!")).unwrap(); // delivered already: the edit waits for the peer
 
     // Bob sends the resume invite this time: roles of the path swap, chat state does not.
     p.resume(false);
@@ -347,6 +388,8 @@ fn resume_resends_pending_and_keeps_seq() {
     assert!(p.a.seen.resumed && p.b.seen.resumed);
     let got: Vec<(u64, &[u8])> = p.b.seen.chats.iter().map(|c| (c.0, c.1.as_slice())).collect();
     assert_eq!(got, vec![(1, &b"one"[..]), (s2, &b"two"[..]), (s4, &b"four"[..])], "final versions only, deleted never sent");
+    assert_eq!(p.b.seen.edited, vec![(1, b"one!".to_vec())]);
+    assert!(p.b.seen.deleted.is_empty(), "the peer never had it");
     assert_eq!(p.a.s.pending_count(), 0);
 
     // Messages and replies keep working across the new path in both directions.
@@ -775,4 +818,75 @@ fn tor_card_dial() {
     assert_eq!((p.a.s.state(), p.b.s.state()), (State::Connected, State::Connected));
     assert_eq!(p.a.s.remote(), p.b.id.peer_id());
     assert_eq!(p.a.seen.sas, p.b.seen.sas);
+}
+
+/// §10.1: the frame count triggers a rekey also when it passes 2^20 between two ticks.
+#[test]
+fn rekey_counts_frames_since_the_last_one() {
+    assert!(!rekey_due(0, 1, REKEY_FRAMES - 1, 0));
+    assert!(rekey_due(0, 1, REKEY_FRAMES, 0) && rekey_due(0, 1, REKEY_FRAMES + 7, 0));
+    assert!(!rekey_due(0, 1, REKEY_FRAMES + 8, REKEY_FRAMES + 7), "counted from the last one");
+    assert!(rekey_due(1, 1, 0, 0), "10 minutes");
+    let mut p = connect();
+    let sent = p.a.s.tr.as_ref().unwrap().tx_seq();
+    act!(p.a, tick(NOW_MS + REKEY_MS, false));
+    assert_eq!((p.a.s.rekey_base, p.a.s.rekeys), (sent + 1, 1));
+    p.settle();
+    p.cut();
+    p.resume(true);
+    assert_eq!(p.a.s.rekey_base, 0, "a new path has new keys");
+}
+
+/// C-13: the one-time material of the first connection is gone once it was used, and all of it
+/// when the chat closes.
+#[test]
+fn one_time_secrets_are_dropped() {
+    let (ha, hb) = (Identity::from_seed(&[1; 32]), Identity::from_seed(&[2; 32]));
+    let mut host = Session::tor_host(&ha, [0x51; 16], [0x52; 16], NOW_S + 300, Settings::default());
+    let mut dialer = Session::tor_dialer(&hb, host.local_code(), NOW_S, Settings::default(), true).unwrap();
+    let mut unused = Session::tor_host(&ha, [0x53; 16], [0x52; 16], NOW_S + 300, Settings::default());
+    assert!(unused.my_e.is_some());
+    unused.close(NOW_MS, &mut |_| {});
+    assert!(unused.my_e.is_none(), "closed without a dial");
+
+    let (mut w, mut s) = (Wire { frames: vec![] }, Seen::default());
+    dialer.tor_dial(&hb).unwrap();
+    dialer.on_open(NOW_MS, &mut sink(&mut w, &mut s));
+    let m1 = w.frames.remove(0);
+    assert_eq!(host.tor_accept(&ha, NOW_MS, &m1, |_| true, &mut sink(&mut w, &mut s)), Ok(true));
+    assert!(host.my_e.is_none(), "it served its handshake");
+    dialer.on_frame(NOW_MS, &mut w.frames.remove(0), &mut sink(&mut w, &mut s));
+    host.on_frame(NOW_MS, &mut w.frames.remove(0), &mut sink(&mut w, &mut s));
+    for x in [&host, &dialer] {
+        assert_eq!(x.state(), State::Connected);
+        assert!(x.their_commit.is_none() && x.first_hh.is_none() && x.m1_len == 0 && x.nonce.is_none());
+    }
+    let code = host.local_code().to_vec();
+    host.add_flags(flags::GROUP);
+    assert_eq!(host.local_code(), code, "a used invite is not written again without its key");
+}
+
+#[test]
+fn hidden_tab_is_told_at_once_by_either_side() {
+    let mut p = connect();
+    // `b` only ever answers pings; its tab is hidden and shown again.
+    for (dt, hidden) in [(1_000, true), (2_000, false)] {
+        p.now = NOW_MS + dt;
+        let now = p.now;
+        act!(p.b, tick(now, hidden));
+        p.settle();
+        assert_eq!(p.a.seen.hidden, Some(hidden));
+        act!(p.b, tick(now, hidden));
+        assert!(p.b.out.frames.is_empty(), "said once");
+    }
+}
+
+#[test]
+fn another_protocol_version_is_named() {
+    let mut p = connect();
+    act!(p.a, send_chat(NOW_MS, None, b"hi", None)).unwrap();
+    let mut f = p.a.out.frames.remove(0);
+    f[0] = 1;
+    act!(p.b, on_frame(NOW_MS, &mut f));
+    assert_eq!(p.b.seen.closed, Some(ErrorCode::ProtocolMismatch));
 }

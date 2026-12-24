@@ -11,8 +11,9 @@
   and the Tor build (pkg/ephem_tor*). Both pages pin the Tor build: the direct page loads it
   only for its channel tabs (Appendix F.3.3).
 - app/channel.html, generated: old channel links (`channel.html#c=…`) move to the app.
-- app/sw.js: VERSION (= build id), FILES (the precache list: the direct app) and TOR_FILES
-  (cached on first use, so direct users who never open a channel never download the Tor build).
+- app/sw.js: VERSION (= build id), FILES (the precache: the direct app) and TOR_FILES (cached on
+  first use, so direct users who never open a channel never download the Tor build), each path
+  with its SHA-384.
 
 The build id is the first 12 hex digits of SHA-256 over every precached file, so it changes
 whenever any of them changes. Run by ./build.sh; run it again after editing app/*.js or *.css.
@@ -133,8 +134,10 @@ def main():
     with open(path, encoding="utf-8") as f:
         sw = f.read()
     sw = re.sub(r"^const VERSION = .*;$", f"const VERSION = '{build}';", sw, count=1, flags=re.M)
-    sw = re.sub(r"^const FILES = .*;$", "const FILES = " + json.dumps(PRECACHE) + ";", sw, count=1, flags=re.M)
-    sw = re.sub(r"^const TOR_FILES = .*;$", "const TOR_FILES = " + json.dumps(LAZY) + ";", sw, count=1, flags=re.M)
+    # With the hash of every file as deployed: the worker stores nothing it has not checked.
+    for name, files in (("FILES", PRECACHE), ("TOR_FILES", LAZY)):
+        sums = {f: sri(read("index.html" if f == "./" else f)) for f in files}
+        sw = re.sub(rf"^const {name} = .*;$", lambda _: f"const {name} = " + json.dumps(sums) + ";", sw, count=1, flags=re.M)
     with open(path, "w", encoding="utf-8") as f:
         f.write(sw)
     print(f"build {build}")

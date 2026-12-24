@@ -161,12 +161,31 @@ try {
   // ---- the owner goes offline; the mirror's tab reloads and serves its stored copy ----
   await b.waitForTimeout(12_000); // the mirror's next pull (10 s) has the signed mirror list
   await o.close();
+  // The mirror must return on the address the board names, however the sign-in and Tor's start
+  // interleave (UB-5; one reload in four failed). The worst order: Tor comes up after the tap on
+  // Sign in, the identity's lock follows, and the stored copy is read only after both.
+  let signing;
+  const tapped = new Promise((r) => { signing = r; });
+  const brokers = (u) => u.port !== new URL(base).port && u.pathname.endsWith('/client');
+  if (!REAL) {
+    await b.route(brokers, async (r) => { await tapped; await r.continue().catch(() => {}); });
+    await b.addInitScript(() => {
+      const request = navigator.locks.request.bind(navigator.locks);
+      navigator.locks.request = (...a) => new Promise((r) => setTimeout(r, 4_000)).then(() => request(...a));
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (m, ...a) {
+        if (m?.op === 'load' && m.kind === 'bmirrors') setTimeout(() => post.call(this, m, ...a), 7_000);
+        else post.call(this, m, ...a);
+      };
+    });
+  }
   await b.reload();
   await b.waitForSelector('#v-start:not([hidden])');
   await toSettings(b);
   await b.locator('#slots li', { hasText: 'Mirror B' }).locator('button', { hasText: 'Sign in' }).click();
   await b.locator('#slots li input[type=password]').fill(PASS);
   await b.locator('#slots li', { hasText: 'Mirror B' }).locator('button', { hasText: 'Sign in' }).click();
+  signing();
   await b.waitForFunction(() => /Mirror B/.test(document.querySelector('#id-desc')?.textContent));
   const tb = Date.now();
   const boardName = link.match(/#B=([^&]+)/)[1];

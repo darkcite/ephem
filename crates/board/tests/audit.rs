@@ -4,6 +4,7 @@
 //! the front-end audit): each test failed before its fix.
 
 use ed25519_dalek::SigningKey;
+use ephem_channel::onion;
 use ephem_board::board::{Board, Entry, cap, del};
 use ephem_board::gateway::{self, Answer, Route, SHORT};
 use ephem_board::host::Host;
@@ -11,7 +12,7 @@ use ephem_board::pipeline::{Efforts, Intake, Next, PowInfo, Refusal, caps, submi
 use ephem_board::post::Signed;
 use ephem_board::pow::{self, Challenge};
 use ephem_board::submit::{HEADER_LEN, Header, kind};
-use ephem_board::{BoardError, limits, onion, verify};
+use ephem_board::{BoardError, limits, verify};
 use ephem_channel::car::Block;
 use ephem_channel::cbor::Value;
 use ephem_channel::cid::{Cid, DAG_CBOR};

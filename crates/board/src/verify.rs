@@ -145,7 +145,7 @@ fn manifest(v: &Value, key: &VerifyingKey) -> Result<Manifest, BoardError> {
     if man.pk != key.to_bytes() || man.title.len() > limits::TITLE || man.about.len() > limits::ABOUT || man.rules.len() > limits::RULES || !crate::board::text_ok(&man.title, &man.about, &man.rules) {
         return Err(BoardError::Invalid);
     }
-    if !crate::onion::valid(&man.host) || !man.mirrors.iter().all(|m| crate::onion::valid(m)) || !man.see_also.iter().all(|l| crate::onion::see_also_valid(l)) {
+    if !ephem_channel::onion::valid(&man.host) || !man.mirrors.iter().all(|m| ephem_channel::onion::valid(m)) || !man.see_also.iter().all(|l| ephem_channel::onion::see_also_valid(l)) {
         return Err(BoardError::Invalid);
     }
     Ok(man)

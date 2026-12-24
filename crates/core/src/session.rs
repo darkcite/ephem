@@ -10,11 +10,11 @@
 //! All buffers are fixed and allocated when the chat starts (setup path). The connected path
 //! does not allocate; the only setup-time heap use is snow's handshake state and the pending ring.
 
-use crate::messages::{MsgRef, Pending, TTL_CHOICES, Timers};
-use crate::room::{MAX_MEMBERS, RoomRole};
-use ephem_crypto::noise::{Commitment, Ephemeral, HS_MSG_LEN, Handshake, IK_PAYLOAD_LEN, MAX_HS_MSG_LEN, Transport};
+use crate::messages::{MsgRef, Ops, Pending, TTL_CHOICES, Timer, Timers};
+use crate::room::{NO_INDEX, RoomRole};
+use ephem_crypto::noise::{Commitment, Ephemeral, HS_MSG_LEN, Handshake, IK_CONTACT_PAYLOAD_LEN, IK_PAYLOAD_LEN, MAX_HS_MSG_LEN, Transport};
 use ephem_proto::code::COMMIT_LEN;
-use ephem_crypto::sas::Sas;
+use ephem_crypto::sas::{SAS_COMMIT_LEN, Sas, SasNonce};
 use ephem_crypto::{Identity, PeerId};
 use ephem_proto::ErrorCode;
 use ephem_proto::buf::{Buf, Rd};
@@ -32,15 +32,21 @@ pub const SUSPEND_GRACE_MS: u64 = 600_000;
 /// Rekey period (§10.1): 10 minutes or 2^20 frames, whichever comes first.
 pub const REKEY_MS: u64 = 600_000;
 pub const REKEY_FRAMES: u64 = 1 << 20;
+/// A handshake that has not finished this long after its channel opened counts as a lost path
+/// (C-9): the dialer dials again instead of showing "connecting" for ever. Dialling time (Tor)
+/// is not included.
+pub const HANDSHAKE_MS: u64 = 30_000;
+/// How often a Tor dialer repeats its first handshake over a new stream before it gives up (C-8).
+pub const FIRST_RETRIES: u8 = 3;
 /// Answerer-side expiry tolerance for clock skew (§8.6).
 pub const SKEW_S: u32 = 120;
 /// READ is coalesced to at most one per second; TYPING refreshed every 3 s, cleared after 6 s.
 pub const READ_EVERY_MS: u64 = 1_000;
 pub const TYPING_EVERY_MS: u64 = 3_000;
 pub const TYPING_CLEAR_MS: u64 = 6_000;
-/// Largest plaintext that fits one frame.
 /// Noise prologue of a contact's Tor dial (§28.4), instead of the invite bytes.
 pub const CONTACT_PROLOGUE: &[u8] = b"p2pchat/contact";
+/// Largest plaintext that fits one frame.
 pub const MAX_PLAIN: usize = MAX_FRAME - HEADER_LEN - TAG_LEN;
 /// Identity transfer (§7.6): chunk size and the largest key file accepted.
 pub const IDENTITY_CHUNK: usize = 12 * 1024;
@@ -49,6 +55,8 @@ pub const MAX_IDENTITY: usize = 72 * 1024;
 pub const MAX_REACTION: usize = 32;
 /// Nickname sent in HELLO (§7.3 body, §11.2).
 pub const MAX_NICK: usize = 32;
+/// Largest handshake frame.
+const HS_FRAME_MAX: usize = HEADER_LEN + MAX_HS_MSG_LEN;
 
 /// HELLO capability bits (§11.4).
 pub mod caps {
@@ -200,8 +208,14 @@ pub enum Event<'a> {
     /// Transmit this frame on the DataChannel.
     Send(&'a [u8]),
     /// Noise handshake done. `resumed` = a later path of the same chat (no new SAS check needed:
-    /// the static keys are the ones already pinned).
+    /// the static keys are the ones already pinned). `sas` is the code of the chat's **first**
+    /// handshake, also on a later path: whoever can make the path drop must not get a new code
+    /// to try (C-1, C-6). A Tor host emits this only with the dialer's verified HELLO.
     Connected { sas: Sas, peer: PeerId, resumed: bool },
+    /// After `Connected { resumed: true }`: the peer is the same key but a new session (its tab
+    /// was reloaded, C-4). It has none of the earlier messages and numbers its own from 1 again;
+    /// its earlier messages are now known by `seq + RESTART_SHIFT`.
+    PeerRestarted,
     /// Peer HELLO. `sas_optional` = both codes were scanned in person (§10.4); never for an
     /// identity transfer. `sign_pk` is the peer's Ed25519 key (stored with a contact).
     Hello { nick: &'a [u8], sas_optional: bool, sign_pk: [u8; 32] },
@@ -268,6 +282,29 @@ pub struct Session {
     their_commit: Option<[u8; COMMIT_LEN]>,
     tr: Option<Transport>,
     tx: [u8; MAX_FRAME],
+    /// HELLO arrived on this path. It is the first record of every path, exactly once.
+    hello_rx: bool,
+    /// The handshake of this path must be done by then (0 = none is running) (C-9).
+    hs_deadline_ms: u64,
+    /// Own transport frames sent when the key was last changed (§10.1).
+    rekey_base: u64,
+    // ---- the chat's first connection ----
+    /// The chat's safety code: fixed by its first handshake, never recomputed.
+    sas: Option<Sas>,
+    /// Contact dialer: the nonce of the current dial, until the host confirmed it (C-1).
+    nonce: Option<SasNonce>,
+    /// Contact host: the dialer's commitment to its nonce, from message 1 of the current path.
+    dial_commit: [u8; SAS_COMMIT_LEN],
+    /// Tor host: the hash of the first handshake, until the dialer's first frame proves that it
+    /// has message 2.
+    first_hh: Option<[u8; 32]>,
+    /// Tor, before the first connection (C-8): the frames of messages 1 and 2 as sent. A dialer
+    /// that lost the stream repeats message 1 unchanged, and the host answers it with the same
+    /// message 2, so the ephemeral key its invite committed to still serves one handshake.
+    m1: [u8; HS_FRAME_MAX],
+    m1_len: u16,
+    m2: [u8; HEADER_LEN + HS_MSG_LEN],
+    first_tries: u8,
     // ---- chat ----
     local: PeerId,
     sign_pk: [u8; 32],
@@ -283,6 +320,11 @@ pub struct Session {
     scanned: bool,
     peer_caps: u32,
     pending: Pending,
+    /// EDIT and DELETE records the peer has not confirmed (C-3).
+    ops: Ops,
+    /// Names this session (one tab's life of the chat) in HELLO, so the peer notices a restart.
+    session_id: [u8; 8],
+    peer_session: Option<[u8; 8]>,
     chat_ttl_s: u32,
     chat_rx: u64,
     own_timers: Timers,
@@ -299,6 +341,8 @@ pub struct Session {
     suspended_at_ms: u64,
     degraded: bool,
     hidden: bool,
+    /// Our own tab hidden, as the peer was last told on this connection.
+    told_hidden: bool,
     /// The peer's Ed25519 key from HELLO (stored with a contact, §7.5).
     peer_sign_pk: [u8; 32],
     // ---- identity transfer (§7.6) ----
@@ -340,6 +384,27 @@ struct OutHeader {
     reply: MsgRef,
 }
 
+/// Writes records into the TX buffer, pads them (§11.1) and seals in place; returns the frame's
+/// length. No allocation.
+fn seal_records(tr: &mut Transport, tx: &mut [u8; MAX_FRAME], pad: bool, fill: impl FnOnce(&mut Buf<'_>) -> Result<(), ()>) -> Result<usize, ErrorCode> {
+    let plain = &mut tx[HEADER_LEN..HEADER_LEN + MAX_PLAIN];
+    let mut b = Buf::new(plain);
+    fill(&mut b).map_err(too_large)?;
+    let mut n = b.len();
+    if pad {
+        n = frame::pad(plain, n);
+    }
+    tr.seal(tx, n)
+}
+
+/// Whether it is time for a new transport key (§10.1): 10 minutes, or 2^20 frames since the last
+/// change. (Comparing the frame counter itself with a multiple of 2^20 missed it whenever the
+/// counter was not exactly there at a tick.)
+#[inline]
+fn rekey_due(now_ms: u64, at_ms: u64, tx_seq: u64, base: u64) -> bool {
+    now_ms >= at_ms || tx_seq - base >= REKEY_FRAMES
+}
+
 /// A record that does not fit the frame: only reachable through a caller bug.
 #[inline]
 fn too_large(_: ()) -> ErrorCode {
@@ -348,6 +413,8 @@ fn too_large(_: ()) -> ErrorCode {
 
 impl Session {
     fn blank(role: Role, id: &Identity, privacy: Privacy, drop_ipv6: bool, settings: Settings) -> Self {
+        let mut session_id = [0u8; 8];
+        ephem_crypto::random(&mut session_id);
         Self {
             role,
             state: State::Gathering,
@@ -367,6 +434,17 @@ impl Session {
             their_commit: None,
             tr: None,
             tx: [0; MAX_FRAME],
+            hello_rx: false,
+            hs_deadline_ms: 0,
+            rekey_base: 0,
+            sas: None,
+            nonce: None,
+            dial_commit: [0; SAS_COMMIT_LEN],
+            first_hh: None,
+            m1: [0; HS_FRAME_MAX],
+            m1_len: 0,
+            m2: [0; HEADER_LEN + HS_MSG_LEN],
+            first_tries: 0,
             local: id.peer_id(),
             sign_pk: id.sign_pk(),
             remote: PeerId([0; 32]),
@@ -379,6 +457,9 @@ impl Session {
             scanned: false,
             peer_caps: 0,
             pending: Pending::new(),
+            ops: Ops::new(),
+            session_id,
+            peer_session: None,
             chat_ttl_s: 0,
             chat_rx: 0,
             own_timers: Timers::new(),
@@ -395,6 +476,7 @@ impl Session {
             suspended_at_ms: 0,
             degraded: false,
             hidden: false,
+            told_hidden: false,
             peer_sign_pk: [0; 32],
             transfer: false,
             sas_confirmed: false,
@@ -509,7 +591,7 @@ impl Session {
     /// Makes this link part of a room (§14): fixed member indices and roles; room records are
     /// accepted and roles enforced from now on. Call before the first message.
     pub fn set_room(&mut self, link: RoomLink) {
-        debug_assert!((link.me as usize) < MAX_MEMBERS && (link.peer as usize) < MAX_MEMBERS && link.me != link.peer);
+        debug_assert!(link.me < NO_INDEX && link.peer < NO_INDEX && link.me != link.peer);
         self.me_idx = link.me;
         self.peer_idx = link.peer;
         self.room = Some(link);
@@ -653,9 +735,10 @@ impl Session {
         s
     }
 
-    /// Re-encodes the host's Tor invite after a flag change.
+    /// Re-encodes the host's Tor invite after a flag change. Not once it was used (its key is
+    /// gone then): the invite's bytes are the Noise prologue of every later redial.
     fn encode_tor_invite(&mut self) {
-        if !self.tor || self.role != Role::Offerer || self.contact() {
+        if !self.tor || self.role != Role::Offerer || self.contact() || self.my_e.is_none() {
             return;
         }
         let code = Code {
@@ -729,6 +812,12 @@ impl Session {
         if !self.tor || self.role != Role::Answerer || self.state == State::Closed || self.state == State::Connected {
             return Err(ErrorCode::NotPermitted);
         }
+        // The first handshake is still open (message 2 never came): the same message 1 goes out
+        // again (C-8).
+        if !self.ever_connected && self.m1_len != 0 && self.hs.is_some() {
+            self.state = State::Connecting;
+            return Ok(());
+        }
         self.drop_path();
         // The invite's commitment binds the host's first connection only; a later redial (the
         // peer is pinned by then) uses a fresh host key, see `tor_accept`.
@@ -736,54 +825,140 @@ impl Session {
             Some(h) if !self.ever_connected => Commitment::Theirs(h),
             _ => Commitment::None,
         };
+        // A new nonce for every dial, but the one of a dial the host has not confirmed is kept:
+        // our code is already computed from it, and the host waits for it (see `tor_accept`).
+        if self.contact() && self.nonce.is_none() {
+            self.nonce = Some(SasNonce::random());
+        }
+        self.m1_len = 0;
         self.hs = Some(Handshake::ik_initiator(id, &self.remote, &self.invite[..self.invite_len as usize], &c)?);
         self.state = State::Connecting;
         Ok(())
     }
 
     /// Tor mode, the host: the first frame of an incoming stream. `Ok(true)`: this chat took
-    /// the stream (reply sent; the chat is connected); `Ok(false)`: not this chat's (another
-    /// invite, or a key other than the pinned peer's), try the next one. Every stream is
-    /// authenticated here, before any application data (§28.4). `allow` decides on the
+    /// the stream (reply sent; the chat connects with the dialer's HELLO); `Ok(false)`: not this
+    /// chat's (another invite, or a key other than the pinned peer's), try the next one. Every
+    /// stream is authenticated here, before any application data (§28.4). `allow` decides on the
     /// dialer's key of a first connection (contacts only, for a contact host).
+    ///
+    /// # Why nobody gets more than one try at the safety code (C-1)
+    ///
+    /// Mallory sits between Bob and Alice if both hold her key instead of the other's. She wins
+    /// if her two handshakes show the same code: chance 10⁻⁶ per try, so the design must not let
+    /// her try cheaply. In every handshake the code is a hash of the handshake hash `hh` and, on
+    /// a contact dial, the dialer's nonce `r`.
+    ///
+    /// *Mallory is the responder* (Bob dials her). Message 1 carries a commitment to Bob's `r`.
+    /// Bob reveals `r` only after her message 2, which fixes `hh`. So she can try keys for
+    /// message 2, but not see the code any of them gives: one guess per dial of Bob. If she cuts
+    /// the stream and answers his redial, Bob either repeats the same message 1 (she had sent no
+    /// message 2, so nothing was guessed yet) or already has his code, which no later handshake
+    /// changes. In an invite she commits to her message-2 key instead, with the same result.
+    ///
+    /// *Mallory is the dialer* (she dials Alice). `r` is fixed by message 1, before Alice draws
+    /// her key for message 2; two nonces for one commitment cost 2⁶⁴ work. But after message 2
+    /// Mallory knows the code first, and she can leave instead of revealing `r`: a try that
+    /// Alice's user does not see. Three rules make such tries scarce:
+    /// 1. The code is fixed by the first handshake of a session. While this session waits for
+    ///    `r`, a redial with another message 1 is taken only from the same key **with the same
+    ///    commitment**, and the code stays that of the first handshake. Afterwards the key is
+    ///    pinned and the code never changes.
+    /// 2. A wrong or missing `r` closes the session; nothing is shown before `r` was checked.
+    /// 3. A session that was dialled and never confirmed stays counted for a minute whatever the
+    ///    dialer does, and the adapter allows two of them at a time per card and per contact
+    ///    (`contact_host` in the adapter): 2 tries a minute, so about a year of Alice being
+    ///    reachable, and of Bob waiting with his code on screen, for one match. A revealed `r` puts a request in front
+    ///    of Alice's user, where at most two wait for an answer.
+    ///
+    /// *Mallory dials both, or is dialled by both*: the two cases above on both sides, and
+    /// neither lets her choose after seeing the other code. An invite serves one handshake, so
+    /// there each try costs a new pair of codes.
     pub fn tor_accept(&mut self, id: &Identity, now_ms: u64, frame: &[u8], allow: impl Fn(&PeerId) -> bool, sink: &mut impl FnMut(Event<'_>)) -> Result<bool, ErrorCode> {
         if !self.tor || self.role != Role::Offerer || self.state == State::Closed {
             return Ok(false);
         }
-        if !self.ever_connected && (self.state != State::AwaitingAnswer || (now_ms / 1000) as u32 > self.expires_at) {
+        // Before the first connection: nobody dialled yet, or a dialer is known (`first_hh`) that
+        // has not proved it got message 2.
+        let first = !self.ever_connected && self.first_hh.is_none();
+        if first && (self.state != State::AwaitingAnswer || (now_ms / 1000) as u32 > self.expires_at) {
             return Ok(false);
         }
         let h = Header::read(frame)?;
         if h.ftype != FrameType::Handshake {
             return Ok(false);
         }
-        // First connection: the key the invite committed to. It serves one handshake: once
-        // connected the peer is pinned, and a redial gets a fresh key (reusing the committed one
-        // would let a dialer that saw it try its own keys offline, F-01).
+        // The dialer lost message 2 and repeats message 1 (C-8): the same answer. The transport
+        // keys have sealed and opened nothing yet, so they still fit.
+        if !self.ever_connected && self.m1_len != 0 && *frame == self.m1[..self.m1_len as usize] {
+            self.state = State::Connecting;
+            self.hs_deadline_ms = now_ms + HANDSHAKE_MS;
+            self.last_rx_ms = now_ms;
+            self.last_tx_ms = now_ms;
+            sink(Event::Send(&self.m2));
+            return Ok(true);
+        }
+        // The key the invite committed to serves the first message 1 only. Any other handshake
+        // gets a fresh key (reusing the committed one would let a dialer that saw it try its own
+        // keys offline, F-01).
         let c = match &self.my_e {
-            Some(e) if !self.ever_connected => Commitment::Mine(e.clone()),
+            Some(e) if first => Commitment::Mine(e.clone()),
             _ => Commitment::None,
         };
         let mut hs = Handshake::ik_responder(id, &self.invite[..self.invite_len as usize], &c)?;
-        let mut payload = [0u8; IK_PAYLOAD_LEN];
+        let mut payload = [0u8; IK_CONTACT_PAYLOAD_LEN];
+        let contact = self.contact();
         match hs.read_payload(&frame[HEADER_LEN..], &mut payload) {
-            Ok(IK_PAYLOAD_LEN) => {}
+            // A contact dial without a commitment (an older version) is refused.
+            Ok(n) if n == if contact { IK_CONTACT_PAYLOAD_LEN } else { IK_PAYLOAD_LEN } => {}
             _ => return Ok(false),
         }
         let Some(remote) = hs.remote_static() else { return Ok(false) };
-        if payload[..16] != self.invite_id || (self.ever_connected && remote != self.remote) || remote == self.local || !allow(&remote) {
+        let (invite_id, rest) = payload.split_at(16);
+        let (onion, commit) = rest.split_at(32);
+        // Connected through our card, the peer's next session dials as a plain contact.
+        let named = *invite_id == self.invite_id || (contact && self.ever_connected && *invite_id == [0; 16]);
+        let same_dial = self.ever_connected || !contact || *commit == self.dial_commit[..];
+        if !named || (!first && (remote != self.remote || !same_dial)) || remote == self.local || !allow(&remote) {
             return Ok(false);
+        }
+        if self.state == State::Connected {
+            self.suspended_at_ms = now_ms;
         }
         self.drop_path();
         self.remote = remote;
-        self.peer_onion.copy_from_slice(&payload[16..]);
-        self.hs = Some(hs);
+        self.peer_onion.copy_from_slice(onion);
+        if contact {
+            self.dial_commit.copy_from_slice(commit);
+        }
+        self.my_e = None;
         self.state = State::Connecting;
+        self.hs_deadline_ms = now_ms + HANDSHAKE_MS;
         self.last_rx_ms = now_ms;
-        if let Err(e) = self.complete_handshake(now_ms, sink) {
-            self.fail(e, sink);
+        if let Err(e) = self.answer_dial(hs, frame, now_ms, sink) {
+            self.handshake_failed(now_ms, e, sink);
         }
         Ok(true)
+    }
+
+    /// Tor host: sends message 2. The chat is connected by the dialer's HELLO, which proves that
+    /// message 2 arrived and reveals the nonce of a contact dial; until then nothing else is
+    /// sent, so a lost message 2 can be repeated without using a transport nonce twice.
+    fn answer_dial(&mut self, mut hs: Handshake, m1: &[u8], now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        Header { ftype: FrameType::Handshake, flags: 0, seq: 1 }.write(&mut self.m2).map_err(|_| ErrorCode::CryptoFailed)?;
+        if hs.write(&mut self.m2[HEADER_LEN..])? != HS_MSG_LEN {
+            return Err(ErrorCode::CryptoFailed);
+        }
+        let (tr, hh) = hs.finish()?;
+        self.tr = Some(tr);
+        if !self.ever_connected {
+            self.first_hh.get_or_insert(hh);
+            self.m1.get_mut(..m1.len()).ok_or(ErrorCode::CryptoFailed)?.copy_from_slice(m1);
+            self.m1_len = m1.len() as u16;
+        }
+        self.last_tx_ms = now_ms;
+        sink(Event::Send(&self.m2));
+        Ok(())
     }
 
     // ---- rendezvous ----
@@ -968,27 +1143,53 @@ impl Session {
     fn drop_path(&mut self) {
         self.hs = None;
         self.tr = None;
+        self.hello_rx = false;
+        self.hs_deadline_ms = 0;
+        self.rekey_base = 0;
+        // The next path sends every unconfirmed edit and delete again.
+        self.ops.unsend();
         self.degraded = false;
         self.sdp_version = 2;
     }
 
     /// The adapter lost the path (DataChannel closed or ICE failed). Before the first connection
     /// this ends the chat with `reason`; afterwards the chat is SUSPENDED and can be resumed.
+    ///
+    /// Tor, before the first connection (C-8): the host goes on waiting for its dialer; the
+    /// dialer is SUSPENDED too (it dials again), up to [`FIRST_RETRIES`] times.
     pub fn path_lost(&mut self, now_ms: u64, reason: ErrorCode, sink: &mut impl FnMut(Event<'_>)) {
         if self.state == State::Closed || self.state == State::Suspended {
             return;
         }
         if !self.ever_connected {
-            self.fail(reason, sink);
-            return;
+            if self.tor && self.role == Role::Offerer {
+                // `tr` stays: it has not carried a frame and belongs to the kept message 2.
+                self.state = State::AwaitingAnswer;
+                self.hs_deadline_ms = 0;
+                return;
+            }
+            if !(self.tor && self.state == State::Connecting && self.first_tries < FIRST_RETRIES) {
+                self.fail(reason, sink);
+                return;
+            }
+            // `hs` stays: it waits for message 2 to the message 1 we repeat.
+            self.first_tries += 1;
+            self.hs_deadline_ms = 0;
+        } else {
+            self.drop_path();
         }
-        if self.state == State::Connected {
+        if self.suspended_at_ms == 0 {
             self.suspended_at_ms = now_ms;
         }
-        self.drop_path();
         self.state = State::Suspended;
         self.peer_typing(false, sink);
         sink(Event::Suspended);
+    }
+
+    /// The handshake of the current path failed with `e`. A suspended chat goes back to waiting
+    /// for its peer (P-1): a bad resume must not end a chat that both people still hold.
+    fn handshake_failed(&mut self, now_ms: u64, e: ErrorCode, sink: &mut impl FnMut(Event<'_>)) {
+        if self.ever_connected { self.path_lost(now_ms, e, sink) } else { self.fail(e, sink) }
     }
 
     // ---- transport ----
@@ -997,32 +1198,39 @@ impl Session {
     /// Tor mode: the dialer's stream to the host is up; sends IK message 1 (`invite_id` ‖ our
     /// onion key).
     pub fn on_open(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) {
-        if self.tor {
-            if self.state != State::Connecting || self.role != Role::Answerer {
-                return;
-            }
-            if let Err(e) = self.send_tor_hello(now_ms, sink) {
-                self.fail(e, sink);
-            }
+        if self.state != State::Connecting {
             return;
         }
-        if self.state != State::Connecting || self.role != Role::Offerer {
-            return;
-        }
-        if let Err(e) = self.send_handshake(0, now_ms, sink) {
-            self.fail(e, sink);
+        let res = match (self.tor, self.role) {
+            (true, Role::Offerer) => return,
+            (true, Role::Answerer) => self.send_tor_hello(now_ms, sink),
+            (false, Role::Offerer) => self.send_handshake(0, now_ms, sink),
+            (false, Role::Answerer) => Ok(()),
+        };
+        self.hs_deadline_ms = now_ms + HANDSHAKE_MS;
+        if let Err(e) = res {
+            self.handshake_failed(now_ms, e, sink);
         }
     }
 
+    /// IK message 1; a repeated one (C-8) byte for byte as before.
     fn send_tor_hello(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        let hs = self.hs.as_mut().ok_or(ErrorCode::CryptoFailed)?;
-        let mut payload = [0u8; IK_PAYLOAD_LEN];
-        payload[..16].copy_from_slice(&self.invite_id);
-        payload[16..].copy_from_slice(&self.onion_pk);
-        Header { ftype: FrameType::Handshake, flags: 0, seq: 0 }.write(&mut self.tx).map_err(|_| ErrorCode::CryptoFailed)?;
-        let n = hs.write_payload(&payload, &mut self.tx[HEADER_LEN..HEADER_LEN + MAX_HS_MSG_LEN])?;
+        if self.m1_len == 0 {
+            let hs = self.hs.as_mut().ok_or(ErrorCode::CryptoFailed)?;
+            let mut payload = [0u8; IK_CONTACT_PAYLOAD_LEN];
+            payload[..16].copy_from_slice(&self.invite_id);
+            payload[16..IK_PAYLOAD_LEN].copy_from_slice(&self.onion_pk);
+            let mut len = IK_PAYLOAD_LEN;
+            if let Some(r) = &self.nonce {
+                payload[IK_PAYLOAD_LEN..].copy_from_slice(&r.commit());
+                len = IK_CONTACT_PAYLOAD_LEN;
+            }
+            Header { ftype: FrameType::Handshake, flags: 0, seq: 0 }.write(&mut self.m1).map_err(|_| ErrorCode::CryptoFailed)?;
+            let n = hs.write_payload(&payload[..len], &mut self.m1[HEADER_LEN..])?;
+            self.m1_len = (HEADER_LEN + n) as u16;
+        }
         self.last_tx_ms = now_ms;
-        sink(Event::Send(&self.tx[..HEADER_LEN + n]));
+        sink(Event::Send(&self.m1[..self.m1_len as usize]));
         Ok(())
     }
 
@@ -1041,7 +1249,11 @@ impl Session {
             return;
         }
         if let Err(e) = self.on_frame_inner(now_ms, frame, sink) {
-            self.fail(e, sink);
+            if self.state == State::Connecting {
+                self.handshake_failed(now_ms, e, sink);
+            } else {
+                self.fail(e, sink);
+            }
         }
     }
 
@@ -1073,64 +1285,121 @@ impl Session {
         self.complete_handshake(now_ms, sink)
     }
 
-    /// After a handshake message was read: the responder replies with message 2, then both
-    /// sides derive the transport keys and the chat is connected.
+    /// After a handshake message was read (direct mode, or the Tor dialer): the responder replies
+    /// with message 2, then both sides derive the transport keys and the chat is connected. (A
+    /// Tor host: [`Self::answer_dial`].)
     fn complete_handshake(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         if !self.hs.as_ref().is_some_and(Handshake::is_finished) {
-            // Responder: reply with message 2, which finishes KK and IK.
+            // Responder: reply with message 2, which finishes KK.
             self.send_handshake(1, now_ms, sink)?;
         }
-        let (tr, sas) = self.hs.take().ok_or(ErrorCode::CryptoFailed)?.finish()?;
+        let (tr, hh) = self.hs.take().ok_or(ErrorCode::CryptoFailed)?.finish()?;
         self.tr = Some(tr);
+        let sas = match &self.nonce {
+            Some(r) => Sas::from_committed(&hh, r),
+            None => Sas::from_handshake_hash(&hh),
+        };
+        self.set_connected(sas, now_ms, sink);
+        self.greet(now_ms, sink)
+    }
+
+    /// The handshake is complete and, on a Tor host, confirmed. `sas` counts for the chat's first
+    /// connection only.
+    fn set_connected(&mut self, sas: Sas, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) {
         self.state = State::Connected;
+        self.hs_deadline_ms = 0;
+        self.suspended_at_ms = 0;
         self.rekey_at_ms = now_ms + REKEY_MS;
+        // Both sides start a connection as visible; a change is told at the next tick.
+        (self.hidden, self.told_hidden) = (false, false);
         let resumed = self.ever_connected;
         if !resumed {
             self.ever_connected = true;
+            // One-time material of the first connection (C-13).
+            self.my_e = None;
+            self.their_commit = None;
+            self.first_hh = None;
+            self.m1_len = 0;
             if self.room.is_none() {
                 self.me_idx = if self.role == Role::Offerer { 0 } else { 1 };
                 self.peer_idx = 1 - self.me_idx;
             }
         }
+        let sas = *self.sas.get_or_insert(sas);
         sink(Event::Connected { sas, peer: self.remote, resumed });
+    }
+
+    /// The first frames of a connected path: HELLO, then everything still waiting.
+    fn greet(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         self.send_hello(now_ms, sink)?;
         self.flush(now_ms, sink)
     }
 
-    /// Resends every unacknowledged CHAT (the receiver drops duplicates) and a pending READ.
+    /// Resends every unacknowledged CHAT (the receiver drops duplicates), then every unconfirmed
+    /// EDIT and DELETE (after the messages they name), and a pending READ.
     fn flush(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         for seq in self.pending.acked() + 1..=self.pending.last() {
             self.transmit_slot(seq, now_ms, sink)?;
         }
+        for i in 0..self.ops.edits() {
+            self.transmit_edit(i, now_ms, sink)?;
+        }
+        for i in 0..self.ops.deletes() {
+            self.transmit_delete(i, now_ms, sink)?;
+        }
         self.maybe_send_read(now_ms, sink)
     }
 
+    /// Sends waiting edit `i`, noting the frame that carries it.
+    fn transmit_edit(&mut self, i: usize, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        let tr = self.tr.as_mut().ok_or(ErrorCode::PeerOffline)?;
+        let (seq, text) = self.ops.send_edit(i, tr.tx_seq());
+        let len = seal_records(tr, &mut self.tx, true, |b| {
+            b.u8(rtype::EDIT)?;
+            b.u8(0)?;
+            b.u16((8 + text.len()) as u16)?;
+            b.u64(seq)?;
+            b.put(text)
+        })?;
+        self.last_tx_ms = now_ms;
+        sink(Event::Send(&self.tx[..len]));
+        Ok(())
+    }
+
+    fn transmit_delete(&mut self, i: usize, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        let tr = self.tr.as_mut().ok_or(ErrorCode::PeerOffline)?;
+        let msg = self.ops.send_delete(i, tr.tx_seq());
+        let mut body = [0u8; 9];
+        body[0] = msg.sender;
+        body[1..].copy_from_slice(&msg.seq.to_le_bytes());
+        self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::DELETE, 0, &body))
+    }
+
     fn transmit_slot(&mut self, seq: u64, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        let Some(slot) = self.pending.get(seq) else { return Ok(()) };
+        let Some(slot) = self.pending.get_mut(seq) else { return Ok(()) };
         if slot.deleted {
             return Ok(());
         }
         let tr = self.tr.as_mut().ok_or(ErrorCode::PeerOffline)?;
-        let n = {
-            let mut b = Buf::new(&mut self.tx[HEADER_LEN..HEADER_LEN + MAX_PLAIN]);
+        slot.sent = true;
+        let slot = &*slot;
+        let len = seal_records(tr, &mut self.tx, true, |b| {
             let (rf, text) = (slot.rflags, slot.text());
             let ttl_len = if rf & rflags::TTL != 0 { 4 } else { 0 };
             let reply_len = if rf & rflags::REPLY != 0 { 9 } else { 0 };
-            b.u8(rtype::CHAT).map_err(too_large)?;
-            b.u8(rf).map_err(too_large)?;
-            b.u16((8 + ttl_len + reply_len + text.len()) as u16).map_err(too_large)?;
-            b.u64(seq).map_err(too_large)?;
+            b.u8(rtype::CHAT)?;
+            b.u8(rf)?;
+            b.u16((8 + ttl_len + reply_len + text.len()) as u16)?;
+            b.u64(seq)?;
             if ttl_len != 0 {
-                b.u32(slot.ttl_s).map_err(too_large)?;
+                b.u32(slot.ttl_s)?;
             }
             if reply_len != 0 {
-                b.u8(slot.reply.sender).map_err(too_large)?;
-                b.u64(slot.reply.seq).map_err(too_large)?;
+                b.u8(slot.reply.sender)?;
+                b.u64(slot.reply.seq)?;
             }
-            b.put(text).map_err(too_large)?;
-            b.len()
-        };
-        let len = tr.seal(&mut self.tx, n)?;
+            b.put(text)
+        })?;
         self.last_tx_ms = now_ms;
         sink(Event::Send(&self.tx[..len]));
         Ok(())
@@ -1143,25 +1412,75 @@ impl Session {
         let (me, peer) = (self.me_idx, self.peer_idx);
         let (in_room, observer) = (self.room.is_some(), self.peer_observer());
         let peer_owner = self.room.is_some_and(|r| r.peer_role == RoomRole::Owner);
-        let mut ack_upto = None;
+        // A room link before its admission (owner) or its first state (member): the roles are not
+        // known yet, so nothing that shows up in the room is taken from it, and nothing of it is
+        // acknowledged (C-10).
+        let outside = self.code_flags & flags::GROUP != 0 && !in_room;
+        let mut ack = false;
         let mut pong = None;
         let mut rekey = false;
         let mut send_identity = false;
+        let mut greet = false;
+        let mut restarted = false;
         for rec in Records::new(plain) {
             let rec = rec?;
             let mut r = Rd::new(rec.body);
+            // HELLO opens every path, once. (A side that closes at once sends only GOODBYE.)
+            match (self.hello_rx, rec.rtype) {
+                (false, rtype::HELLO | rtype::GOODBYE) => {}
+                (false, _) | (true, rtype::HELLO) => return Err(Bad),
+                (true, _) => {}
+            }
+            if outside && matches!(rec.rtype, rtype::CHAT | rtype::READ | rtype::TYPING | rtype::EDIT | rtype::DELETE | rtype::REACT) {
+                continue;
+            }
             match rec.rtype {
                 rtype::HELLO => {
                     let (vmin, vmax) = (r.u8().ok_or(Bad)?, r.u8().ok_or(Bad)?);
-                    if !(vmin..=vmax).contains(&ephem_proto::VERSION) {
+                    if !(vmin..=vmax).contains(&ephem_proto::FRAME_VERSION) {
                         return Err(Bad);
                     }
-                    self.peer_caps = r.u32().ok_or(Bad)?;
+                    let peer_caps = r.u32().ok_or(Bad)?;
                     let _max_msg = r.u16().ok_or(Bad)?;
                     let sign_pk = r.arr::<32>().ok_or(Bad)?;
-                    self.peer_sign_pk = sign_pk;
                     let nl = r.u8().ok_or(Bad)? as usize;
                     let nick = r.take(nl).filter(|n| n.len() <= MAX_NICK && ephem_proto::card::valid_nick(n)).ok_or(Bad)?;
+                    let session = r.arr::<8>().ok_or(Bad)?;
+                    // The dialer of a contact dial reveals its nonce here and must have committed
+                    // to exactly this one (C-1); everybody else ends the record.
+                    let nonce = if self.tor && self.role == Role::Offerer && self.contact() {
+                        let n = if r.remaining() == 32 { r.arr::<32>() } else { None };
+                        let n = SasNonce::from_bytes(n.ok_or(ErrorCode::AuthFailed)?);
+                        if n.commit() != self.dial_commit {
+                            return Err(ErrorCode::AuthFailed);
+                        }
+                        Some(n)
+                    } else if r.remaining() == 0 {
+                        None
+                    } else {
+                        return Err(Bad);
+                    };
+                    self.hello_rx = true;
+                    self.peer_caps = peer_caps;
+                    self.peer_sign_pk = sign_pk;
+                    if self.state == State::Connecting {
+                        // Tor host: the dialer has message 2, the chat is connected.
+                        let sas = match (self.sas, self.first_hh.take(), &nonce) {
+                            (Some(s), _, _) => s,
+                            (None, Some(hh), Some(n)) => Sas::from_committed(&hh, n),
+                            (None, Some(hh), None) => Sas::from_handshake_hash(&hh),
+                            (None, None, _) => return Err(ErrorCode::CryptoFailed),
+                        };
+                        self.set_connected(sas, now_ms, sink);
+                        greet = true;
+                    }
+                    // The host has checked our nonce: it is spent.
+                    self.nonce = None;
+                    if self.peer_session.is_some_and(|s| s != session) {
+                        restarted = true;
+                        self.peer_restarted(sink);
+                    }
+                    self.peer_session = Some(session);
                     // The SAS is always mandatory for an identity transfer (§10.4).
                     let sas_optional = !self.transfer && self.scanned && self.peer_caps & caps::SCANNED != 0;
                     sink(Event::Hello { nick, sas_optional, sign_pk });
@@ -1175,7 +1494,7 @@ impl Session {
                     let reply = if rec.rflags & rflags::REPLY != 0 {
                         let who = r.u8().ok_or(Bad)?;
                         let s = r.u64().ok_or(Bad)?;
-                        if who as usize >= MAX_MEMBERS {
+                        if who == NO_INDEX {
                             return Err(Bad);
                         }
                         Some(MsgRef { sender: who, seq: s })
@@ -1210,17 +1529,34 @@ impl Session {
                             sink(Event::Chat { msg, text, ttl_s, reply });
                         }
                     }
-                    ack_upto = Some(self.chat_rx);
+                    ack = true;
                 }
                 rtype::ACK => {
                     let seq = r.u64().ok_or(Bad)?;
-                    if !self.pending.ack(seq) {
+                    let frames = r.u64().ok_or(Bad)?;
+                    let news = seq > self.pending.acked();
+                    if r.remaining() != 0 || frames > self.tr.as_ref().map_or(0, Transport::tx_seq) || !self.pending.ack(seq) {
                         return Err(Bad);
                     }
+                    self.ops.confirm(frames);
                     if self.peer_caps & caps::READ == 0 {
                         self.own_timers.start_upto(seq, now_ms);
                     }
-                    sink(Event::Delivered { seq });
+                    if news {
+                        sink(Event::Delivered { seq });
+                    }
+                }
+                rtype::CAPS => {
+                    // Only what a user can change during a chat.
+                    let new = r.u32().filter(|_| r.remaining() == 0).ok_or(Bad)? & (caps::READ | caps::TYPING);
+                    self.peer_caps = self.peer_caps & !(caps::READ | caps::TYPING) | new;
+                    if new & caps::READ == 0 {
+                        // No READ will come for what it already has: its countdowns start now.
+                        self.own_timers.start_upto(self.pending.acked(), now_ms);
+                    }
+                    if new & caps::TYPING == 0 {
+                        self.peer_typing(false, sink);
+                    }
                 }
                 rtype::READ => {
                     let seq = r.u64().ok_or(Bad)?;
@@ -1244,6 +1580,7 @@ impl Session {
                     if text.is_empty() || text.len() > MAX_TEXT || core::str::from_utf8(text).is_err() {
                         return Err(Bad);
                     }
+                    ack = true;
                     if seq <= self.chat_rx && !observer {
                         sink(Event::Edited { msg: MsgRef { sender: peer, seq }, text });
                     }
@@ -1254,7 +1591,8 @@ impl Session {
                     // Only the author deletes for everyone, or the room owner (moderation, §11.7);
                     // anything else, and anything from an observer, is dropped.
                     let own = who == peer && seq <= self.chat_rx;
-                    let moderation = peer_owner && (who as usize) < MAX_MEMBERS;
+                    let moderation = peer_owner && who != NO_INDEX;
+                    ack = true;
                     if !observer && (own || moderation) {
                         if own {
                             self.peer_timers.remove(seq);
@@ -1274,7 +1612,7 @@ impl Session {
                     } else if who == peer {
                         seq <= self.chat_rx
                     } else {
-                        in_room && (who as usize) < MAX_MEMBERS
+                        in_room && who != NO_INDEX
                     };
                     if known && seq != 0 && !observer {
                         sink(Event::Reaction { msg, emoji, by: peer });
@@ -1337,12 +1675,14 @@ impl Session {
                     self.app_rtt_ms = now_ms.saturating_sub(t).min(u32::MAX as u64) as u32;
                 }
                 rtype::GOODBYE => {
-                    r.u16().ok_or(Bad)?;
+                    // The one reason a peer's user should hear of: the safety codes differ.
+                    let rejected = r.u16().ok_or(Bad)? == ErrorCode::SasRejected.code();
                     self.close_local();
-                    sink(Event::Closed(ErrorCode::PeerOffline));
+                    sink(Event::Closed(if rejected { ErrorCode::SasRejected } else { ErrorCode::PeerOffline }));
                     return Ok(());
                 }
                 rtype::REKEY => rekey = true,
+                rtype::PAD => {}
                 _ if rec.rflags & rflags::IGNORABLE != 0 => {}
                 _ => return Err(Bad),
             }
@@ -1351,13 +1691,25 @@ impl Session {
             self.tr.as_mut().ok_or(ErrorCode::CryptoFailed)?.rekey_rx();
             self.rekeys += 1;
         }
+        if greet {
+            self.greet(now_ms, sink)?;
+        }
+        if restarted && self.chat_ttl_s != 0 && self.room.is_none() && !self.pending.is_full() {
+            // The peer's new session does not know the chat's timer.
+            let ttl_s = self.chat_ttl_s;
+            self.queue(now_ms, OutHeader { at: None, rf: rflags::SETTING | rflags::TTL, ttl_s, reply: MsgRef::NONE }, &[], sink)?;
+        }
         if send_identity {
             self.send_identity_chunks(now_ms, sink)?;
         }
-        if ack_upto.is_some() || pong.is_some() {
+        if ack || pong.is_some() {
+            // `chat_seq` ‖ frames opened on this path: the latter confirms EDIT and DELETE.
+            let mut body = [0u8; 16];
+            body[..8].copy_from_slice(&self.chat_rx.to_le_bytes());
+            body[8..].copy_from_slice(&self.tr.as_ref().map_or(0, Transport::rx_seq).to_le_bytes());
             self.send_records(now_ms, sink, |b| {
-                if let Some(s) = ack_upto {
-                    frame::write_record(b, rtype::ACK, 0, &s.to_le_bytes())?;
+                if ack {
+                    frame::write_record(b, rtype::ACK, 0, &body)?;
                 }
                 if let Some(t) = pong {
                     frame::write_record(b, rtype::PONG, 0, &t.to_le_bytes())?;
@@ -1366,6 +1718,19 @@ impl Session {
             })?;
         }
         Ok(())
+    }
+
+    /// The peer's HELLO named another session than before (C-4): its receive and send state are
+    /// new, so ours for it starts over too. Without this its new messages (numbered from 1) were
+    /// taken for old ones, dropped, and still acknowledged.
+    fn peer_restarted(&mut self, sink: &mut impl FnMut(Event<'_>)) {
+        self.chat_rx = 0;
+        self.read_upto = 0;
+        self.read_sent = 0;
+        self.peer_timers.shift();
+        self.ops.forget_upto(self.me_idx, self.pending.acked());
+        self.peer_typing(false, sink);
+        sink(Event::PeerRestarted);
     }
 
     /// Peer typing indicator; `peer_typing_until` is the clear deadline (0 = not typing).
@@ -1381,38 +1746,50 @@ impl Session {
         }
     }
 
+    fn caps(&self) -> u32 {
+        caps::RESUME
+            | if self.settings.read_receipts { caps::READ } else { 0 }
+            | if self.settings.typing { caps::TYPING } else { 0 }
+            | if self.scanned { caps::SCANNED } else { 0 }
+    }
+
     fn send_hello(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         let sign_pk = self.sign_pk;
         let nick = self.settings.nick;
         let nick_len = self.settings.nick_len as usize;
-        let c = caps::RESUME
-            | if self.settings.read_receipts { caps::READ } else { 0 }
-            | if self.settings.typing { caps::TYPING } else { 0 }
-            | if self.scanned { caps::SCANNED } else { 0 };
+        let c = self.caps();
+        let session = self.session_id;
+        // Contact dialer: reveals the nonce message 1 committed to (C-1).
+        let nonce = self.nonce.clone();
         self.send_records(now_ms, sink, |b| {
-            let mut body = [0u8; 2 + 4 + 2 + 32 + 1 + MAX_NICK];
-            let mut w = Buf::new(&mut body);
-            w.u8(ephem_proto::VERSION)?;
-            w.u8(ephem_proto::VERSION)?;
-            w.u32(c)?;
-            w.u16(MAX_TEXT as u16)?;
-            w.put(&sign_pk)?;
-            w.u8(nick_len as u8)?;
-            w.put(&nick[..nick_len])?;
-            let n = w.len();
-            frame::write_record(b, rtype::HELLO, 0, &body[..n])
+            // Straight into the TX buffer, which is encrypted in place: no other copy of the nonce.
+            let len = 2 + 4 + 2 + 32 + 1 + nick_len + session.len() + nonce.as_ref().map_or(0, |r| r.bytes().len());
+            b.u8(rtype::HELLO)?;
+            b.u8(0)?;
+            b.u16(len as u16)?;
+            b.u8(ephem_proto::FRAME_VERSION)?;
+            b.u8(ephem_proto::FRAME_VERSION)?;
+            b.u32(c)?;
+            b.u16(MAX_TEXT as u16)?;
+            b.put(&sign_pk)?;
+            b.u8(nick_len as u8)?;
+            b.put(&nick[..nick_len])?;
+            b.put(&session)?;
+            if let Some(r) = &nonce {
+                b.put(r.bytes())?;
+            }
+            Ok(())
         })
     }
 
-    /// Builds records into the TX buffer, seals in place and emits `Send`. No allocation.
+    /// Builds records into the TX buffer, pads, seals in place and emits `Send`. No allocation.
     fn send_records(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>), fill: impl FnOnce(&mut Buf<'_>) -> Result<(), ()>) -> Result<(), ErrorCode> {
+        self.send_frame(now_ms, true, sink, fill)
+    }
+
+    fn send_frame(&mut self, now_ms: u64, pad: bool, sink: &mut impl FnMut(Event<'_>), fill: impl FnOnce(&mut Buf<'_>) -> Result<(), ()>) -> Result<(), ErrorCode> {
         let tr = self.tr.as_mut().ok_or(ErrorCode::PeerOffline)?;
-        let n = {
-            let mut b = Buf::new(&mut self.tx[HEADER_LEN..HEADER_LEN + MAX_PLAIN]);
-            fill(&mut b).map_err(too_large)?;
-            b.len()
-        };
-        let len = tr.seal(&mut self.tx, n)?;
+        let len = seal_records(tr, &mut self.tx, pad, fill)?;
         self.last_tx_ms = now_ms;
         sink(Event::Send(&self.tx[..len]));
         Ok(())
@@ -1485,85 +1862,74 @@ impl Session {
         self.chat_ttl_s = ttl_s;
     }
 
-    /// Edits one of our messages. A message still pending is rewritten in place, so the peer
-    /// only ever receives the final version (§11.3).
+    /// Edits one of our messages. A message still pending is rewritten in place, so a peer that
+    /// did not get it yet only receives the final version. If the peer may have it, the edit is
+    /// kept until the peer confirmed it, over reconnects too (§11.3).
     pub fn edit(&mut self, now_ms: u64, seq: u64, text: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         if text.is_empty() || text.len() > MAX_TEXT || core::str::from_utf8(text).is_err() {
             return Err(ErrorCode::MessageTooLarge);
         }
-        if self.me_observer() {
+        if self.me_observer() || seq == 0 || seq > self.pending.last() || self.ops.deleting(MsgRef { sender: self.me_idx, seq }) {
             return Err(ErrorCode::NotPermitted);
         }
-        if seq == 0 || seq > self.pending.last() {
-            return Err(ErrorCode::NotPermitted);
+        if self.state == State::Closed {
+            return Err(ErrorCode::PeerOffline);
         }
-        let connected = self.connected();
-        if let Some(slot) = self.pending.get_mut(seq) {
+        let mut reached = true;
+        if let Some(slot) = self.pending.get(seq) {
             if slot.deleted || slot.rflags & rflags::SETTING != 0 {
                 return Err(ErrorCode::NotPermitted);
             }
+            reached = slot.sent;
+        }
+        let op = if reached { Some(self.ops.edit(seq, text).ok_or(ErrorCode::Backpressure)?) } else { None };
+        if let Some(slot) = self.pending.get_mut(seq) {
             let old = slot.len as usize;
             slot.text[..text.len()].copy_from_slice(text);
             if old > text.len() {
                 slot.text[text.len()..old].fill(0);
             }
             slot.len = text.len() as u16;
-            if !connected {
-                return Ok(());
-            }
-        } else if !connected {
-            return Err(ErrorCode::PeerOffline);
         }
-        self.send_records(now_ms, sink, |b| {
-            b.u8(rtype::EDIT)?;
-            b.u8(0)?;
-            b.u16((8 + text.len()) as u16)?;
-            b.u64(seq)?;
-            b.put(text)
-        })
+        match op {
+            Some(i) if self.connected() => self.transmit_edit(i, now_ms, sink),
+            _ => Ok(()),
+        }
     }
 
-    /// Deletes a message. Ours: for everyone (a pending one is simply never sent). Someone
-    /// else's: for me only (nothing is sent), or for everyone by the room owner (moderation).
+    /// Deletes a message. Ours: for everyone (one that was never sent is simply dropped). Someone
+    /// else's: for me only (nothing is sent), or for everyone by the room owner (moderation). A
+    /// delete for everyone is kept until the peer confirmed it, over reconnects too (§11.3).
     pub fn delete(&mut self, now_ms: u64, msg: MsgRef, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        if msg.sender != self.me_idx {
-            if self.room.is_some_and(|r| r.my_role == RoomRole::Owner) {
-                if !self.connected() {
-                    return Err(ErrorCode::PeerOffline);
-                }
-                let mut body = [0u8; 9];
-                body[0] = msg.sender;
-                body[1..].copy_from_slice(&msg.seq.to_le_bytes());
-                return self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::DELETE, 0, &body));
-            }
+        let own = msg.sender == self.me_idx;
+        if !own && !self.room.is_some_and(|r| r.my_role == RoomRole::Owner) {
             if msg.sender == self.peer_idx {
                 self.peer_timers.remove(msg.seq);
             }
             return Ok(());
         }
-        if msg.seq == 0 || msg.seq > self.pending.last() {
+        if own && (msg.seq == 0 || msg.seq > self.pending.last()) {
             return Err(ErrorCode::NotPermitted);
         }
-        let connected = self.connected();
-        self.own_timers.remove(msg.seq);
-        if let Some(slot) = self.pending.get_mut(msg.seq) {
-            slot.deleted = true;
-            let len = slot.len as usize;
-            slot.text[..len].fill(0);
-            slot.len = 0;
-            if !connected {
-                return Ok(());
-            }
-        } else if !connected {
+        if !self.ever_connected || self.state == State::Closed {
             return Err(ErrorCode::PeerOffline);
         }
-        let me = self.me_idx;
-        self.send_records(now_ms, sink, |b| {
-            let mut body = [0u8; 9];
-            body[0] = me;
-            body[1..].copy_from_slice(&msg.seq.to_le_bytes());
-            frame::write_record(b, rtype::DELETE, 0, &body)
-        })
+        let reached = !own || self.pending.get(msg.seq).is_none_or(|s| s.sent);
+        let op = if reached { Some(self.ops.delete(msg, own).ok_or(ErrorCode::Backpressure)?) } else { None };
+        if own {
+            self.own_timers.remove(msg.seq);
+            if let Some(slot) = self.pending.get_mut(msg.seq) {
+                slot.deleted = true;
+                let len = slot.len as usize;
+                slot.text[..len].fill(0);
+                slot.len = 0;
+            }
+            self.pending.trim();
+        }
+        match op {
+            Some(i) if self.connected() => self.transmit_delete(i, now_ms, sink),
+            _ => Ok(()),
+        }
     }
 
     /// Reacts to a message (ours or the peer's); an empty `emoji` removes our reaction.
@@ -1576,7 +1942,7 @@ impl Session {
         } else if msg.sender == self.peer_idx {
             msg.seq <= self.chat_rx
         } else {
-            self.room.is_some() && (msg.sender as usize) < MAX_MEMBERS
+            self.room.is_some() && msg.sender != NO_INDEX
         };
         if self.transfer || self.me_observer() || msg.seq == 0 || !known {
             return Err(ErrorCode::NotPermitted);
@@ -1631,7 +1997,8 @@ impl Session {
         let mut blob = core::mem::take(&mut self.xfer);
         let total = blob.len().div_ceil(IDENTITY_CHUNK) as u16;
         for (i, chunk) in blob.chunks(IDENTITY_CHUNK).enumerate() {
-            self.send_records(now_ms, sink, |b| {
+            // Not padded: its size is no secret (always full chunks of one key file).
+            self.send_frame(now_ms, false, sink, |b| {
                 b.u8(rtype::IDENTITY_CHUNK)?;
                 b.u8(0)?;
                 b.u16((4 + chunk.len()) as u16)?;
@@ -1670,6 +2037,18 @@ impl Session {
         }
     }
 
+    /// Rooms (§11.7): the peer's message `seq` was on screen. Starts its self-destruct countdown;
+    /// nothing is sent (rooms have no read receipts).
+    pub fn mark_shown(&mut self, now_ms: u64, seq: u64) {
+        self.peer_timers.start(seq, now_ms);
+    }
+
+    /// The running self-destruct timers, ours then the peer's. A room keeps them when a link ends:
+    /// its messages stay on screen (§14.3).
+    pub fn timers(&self) -> (&[Timer], &[Timer]) {
+        (self.own_timers.as_slice(), self.peer_timers.as_slice())
+    }
+
     fn maybe_send_read(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         if !self.settings.read_receipts || !self.connected() || self.read_upto <= self.read_sent || now_ms.saturating_sub(self.read_sent_ms) < READ_EVERY_MS {
             return Ok(());
@@ -1679,6 +2058,33 @@ impl Session {
         self.read_sent = upto;
         self.read_sent_ms = now_ms;
         Ok(())
+    }
+
+    /// The user changed the receipt or typing setting during the chat (1:1 only; reciprocal: off =
+    /// neither sent nor shown, §11.7). A connected peer is told, because without READ our
+    /// self-destruct countdown at its side starts at delivery; a later HELLO tells the others.
+    pub fn set_receipts(&mut self, now_ms: u64, read_receipts: bool, typing: bool, sink: &mut impl FnMut(Event<'_>)) {
+        if (read_receipts, typing) == (self.settings.read_receipts, self.settings.typing) || self.state == State::Closed {
+            return;
+        }
+        if !typing {
+            // Takes a "typing" we sent back, and hides the peer's.
+            self.typing(now_ms, false, sink);
+            self.peer_typing(false, sink);
+        }
+        if read_receipts && !self.settings.read_receipts {
+            // What was read while receipts were off is not reported afterwards.
+            self.read_sent = self.read_sent.max(self.read_upto);
+        }
+        self.settings.read_receipts = read_receipts;
+        self.settings.typing = typing;
+        if !self.connected() {
+            return;
+        }
+        let c = self.caps();
+        if let Err(e) = self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::CAPS, 0, &c.to_le_bytes())) {
+            self.fail(e, sink);
+        }
     }
 
     /// Composer activity. Sends TYPING at most every 3 s while typing, and 0 when it stops.
@@ -1707,11 +2113,18 @@ impl Session {
             State::AwaitingAnswer if now_ms / 1000 > self.expires_at as u64 => {
                 if self.ever_connected {
                     // An unanswered resume invite: back to waiting for another one.
+                    if self.suspended_at_ms == 0 {
+                        self.suspended_at_ms = now_ms;
+                    }
                     self.state = State::Suspended;
                     sink(Event::Suspended);
                 } else {
                     self.fail(ErrorCode::ExpiredInvite, sink);
                 }
+                return;
+            }
+            State::Connecting if self.hs_deadline_ms != 0 && now_ms >= self.hs_deadline_ms => {
+                self.path_lost(now_ms, ErrorCode::ConnectionTimeout, sink);
                 return;
             }
             State::Suspended if now_ms.saturating_sub(self.suspended_at_ms) >= SUSPEND_GRACE_MS => {
@@ -1734,8 +2147,9 @@ impl Session {
             return;
         }
         let tx_seq = self.tr.as_ref().map_or(0, Transport::tx_seq);
-        let rekey = now_ms >= self.rekey_at_ms || (tx_seq > 0 && tx_seq & (REKEY_FRAMES - 1) == 0);
-        let ping = now_ms.saturating_sub(self.last_tx_ms) >= PING_IDLE_MS;
+        let rekey = rekey_due(now_ms, self.rekey_at_ms, tx_seq, self.rekey_base);
+        // At once when our tab was hidden or shown: a side that only answers pings has no other.
+        let ping = now_ms.saturating_sub(self.last_tx_ms) >= PING_IDLE_MS || page_hidden != self.told_hidden;
         if !rekey && !ping {
             return;
         }
@@ -1751,10 +2165,14 @@ impl Session {
             }
             Ok(())
         });
+        if ping && res.is_ok() {
+            self.told_hidden = page_hidden;
+        }
         match res {
             Ok(()) if rekey => {
                 if let Some(tr) = self.tr.as_mut() {
                     tr.rekey_tx();
+                    self.rekey_base = tr.tx_seq();
                 }
                 self.rekeys += 1;
                 self.rekey_at_ms = now_ms + REKEY_MS;
@@ -1766,7 +2184,7 @@ impl Session {
 
     /// Leaves the chat: sends GOODBYE if connected, then wipes keys and pending messages.
     pub fn close(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) {
-        if self.connected() {
+        if self.can_say_goodbye() {
             let code = ErrorCode::PeerOffline.code().to_le_bytes();
             let _ = self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::GOODBYE, 0, &code));
         }
@@ -1778,14 +2196,26 @@ impl Session {
         self.fail(e, sink);
     }
 
+    /// A Tor host may close between message 2 and the dialer's HELLO: the dialer is told too.
+    #[inline]
+    fn can_say_goodbye(&self) -> bool {
+        self.tr.is_some() && matches!(self.state, State::Connecting | State::Connected)
+    }
+
+    /// Wipes everything but the self-destruct timers: they hold no content, and a room still
+    /// needs them ([`Self::timers`]).
     fn close_local(&mut self) {
         self.state = State::Closed;
         self.drop_path();
+        self.my_e = None;
+        self.their_commit = None;
+        self.nonce = None;
+        self.first_hh = None;
+        self.m1_len = 0;
         self.xfer.fill(0);
         self.xfer.clear();
         self.pending.clear();
-        self.own_timers = Timers::new();
-        self.peer_timers = Timers::new();
+        self.ops.clear();
         self.tx.fill(0);
     }
 
@@ -1793,7 +2223,7 @@ impl Session {
         if self.state == State::Closed {
             return;
         }
-        if self.connected() {
+        if self.can_say_goodbye() {
             let code = e.code().to_le_bytes();
             let _ = self.send_records(0, sink, |b| frame::write_record(b, rtype::GOODBYE, 0, &code));
         }

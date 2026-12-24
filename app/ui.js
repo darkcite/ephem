@@ -12,3 +12,15 @@ export function avatar(li, name) {
   a.textContent = [...name.replace(/^anon_/, '')][0]?.toUpperCase() || '?';
   a.style.setProperty('--hue', String(h % 360));
 }
+
+/** Makes a list row a button for everyone: tap, Enter or Space (controls inside keep theirs). */
+export function rowButton(li, open) {
+  li.tabIndex = 0;
+  li.setAttribute('role', 'button');
+  li.onclick = open;
+  li.onkeydown = (e) => {
+    if (e.target !== li || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    open();
+  };
+}

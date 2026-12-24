@@ -150,6 +150,7 @@ pub enum ContactError {
     Full,
     BadNick,
     NotFound,
+    Exists,
 }
 
 /// Our own contact card's secret (TLV 0x04): whoever holds a card with it may dial us once.
@@ -180,14 +181,17 @@ impl Contacts {
     }
 
     /// Adds a contact from their card (§7.5): unverified, with their onion key and the card's
-    /// secret. An existing contact keeps its verification and nickname; it only gains the
-    /// onion key if it had none.
+    /// secret. An existing contact keeps its verification and nickname; it gains the onion key if
+    /// it had none, and its next dial uses this card's secret (they may have declined the first
+    /// request, or never answered it).
     pub fn add_from_card(&mut self, peer: PeerId, onion_pk: [u8; 32], secret: [u8; 16], nick: &[u8], now_s: u32) -> Result<(), ContactError> {
         if let Some(c) = self.list.iter_mut().find(|c| c.peer_id == peer) {
             if c.flags & cflags::HAS_ONION == 0 {
                 c.onion_pk = onion_pk;
                 c.flags |= cflags::HAS_ONION;
             }
+            c.flags |= cflags::FROM_CARD;
+            c.card_secret = secret;
             return Ok(());
         }
         if self.list.len() >= MAX_CONTACTS {
@@ -290,9 +294,21 @@ impl Contacts {
         Ok(())
     }
 
-    pub fn remove(&mut self, peer: &PeerId) -> Result<(), ContactError> {
+    /// Removes a contact and returns it (for [`Contacts::insert`], an undo).
+    pub fn remove(&mut self, peer: &PeerId) -> Result<Contact, ContactError> {
         let i = self.list.iter().position(|c| c.peer_id == *peer).ok_or(ContactError::NotFound)?;
-        self.list.remove(i);
+        Ok(self.list.remove(i))
+    }
+
+    /// Puts a removed contact back unchanged.
+    pub fn insert(&mut self, c: Contact) -> Result<(), ContactError> {
+        if self.get(&c.peer_id).is_some() {
+            return Err(ContactError::Exists);
+        }
+        if self.list.len() >= MAX_CONTACTS {
+            return Err(ContactError::Full);
+        }
+        self.list.push(c);
         Ok(())
     }
 
@@ -380,7 +396,8 @@ mod tests {
         c.save(dave, None, true, b"Dave", 51).unwrap();
         c.add_from_card(dave, [4; 32], [3; 16], b"ignored", 52).unwrap();
         let d = *c.get(&dave).unwrap();
-        assert!(d.verified() && d.nick() == b"Dave" && d.flags & cflags::FROM_CARD == 0, "an existing contact keeps its state");
+        assert!(d.verified() && d.nick() == b"Dave", "an existing contact keeps its state");
+        assert!(d.flags & cflags::FROM_CARD != 0 && d.card_secret == [3; 16], "its next dial uses the card just added");
         assert_eq!(d.onion_pk, [4; 32], "but gains the onion key");
         let (back, kept) = Contacts::from_tlv(&c.to_tlv(&[])).unwrap();
         assert!(kept.is_empty());
@@ -439,6 +456,28 @@ mod tests {
         assert!(!set_section(&mut t, TLV_FOLLOWS, &vec![0; 70_000]));
         let (_, kept) = Contacts::from_tlv(&Contacts::new().to_tlv(&t)).unwrap();
         assert_eq!(kept, t, "settings travel as other sections");
+    }
+
+    #[test]
+    fn remove_and_undo() {
+        let mut c = Contacts::new();
+        let (a, b) = (PeerId([1; 32]), PeerId([2; 32]));
+        c.save(a, Some([9; 32]), true, b"Alice", 7).unwrap();
+        c.set_onion(&a, [5; 32]).unwrap();
+        c.save(b, None, false, b"Bob", 8).unwrap();
+        let before = *c.get(&a).unwrap();
+        let gone = c.remove(&a).unwrap();
+        assert!(gone == before && c.get(&a).is_none());
+        c.insert(gone).unwrap();
+        assert_eq!(c.get(&a), Some(&before), "verification, keys and dates included");
+        assert_eq!(c.insert(gone), Err(ContactError::Exists));
+        c.remove(&a).unwrap();
+        for i in c.list().len()..MAX_CONTACTS {
+            let mut id = [0xEE; 32];
+            id[..2].copy_from_slice(&(i as u16).to_le_bytes());
+            c.save(PeerId(id), None, false, b"x", 0).unwrap();
+        }
+        assert_eq!(c.insert(gone), Err(ContactError::Full));
     }
 
     #[test]

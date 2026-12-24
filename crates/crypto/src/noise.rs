@@ -14,7 +14,7 @@
 //! `REKEY(k) = ENCRYPT(k, 2^64-1, ε, zeros[32])[..32]`.
 
 use crate::identity::{Identity, PeerId};
-use crate::sas::Sas;
+use crate::sas::SAS_COMMIT_LEN;
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 use blake2::{Blake2s256, Digest};
@@ -30,10 +30,13 @@ pub const PROLOGUE_TAG: &[u8] = b"p2pchat/1";
 pub const HS_MSG_LEN: usize = 48;
 /// Payload of IK message 1 (Tor mode): `invite_id` ‖ the dialer's onion key.
 pub const IK_PAYLOAD_LEN: usize = 16 + 32;
+/// Payload of IK message 1 of a contact or card dial: the same ‖ the dialer's SAS commitment
+/// (security review C-1).
+pub const IK_CONTACT_PAYLOAD_LEN: usize = IK_PAYLOAD_LEN + SAS_COMMIT_LEN;
 /// IK message 1: ephemeral 32 + encrypted static 32+16 + encrypted payload.
 pub const IK_MSG1_LEN: usize = 32 + 48 + IK_PAYLOAD_LEN + 16;
-/// Largest handshake message.
-pub const MAX_HS_MSG_LEN: usize = IK_MSG1_LEN;
+/// Largest handshake message (message 1 of a contact dial).
+pub const MAX_HS_MSG_LEN: usize = IK_MSG1_LEN + SAS_COMMIT_LEN;
 
 /// The responder's Noise ephemeral key, drawn **before** its code is written, so the code can
 /// commit to it (security audit F-01, §10.4). Without the commitment the responder, who sends
@@ -70,8 +73,9 @@ pub fn commit(e_pub: &[u8; 32]) -> [u8; COMMIT_LEN] {
 }
 
 /// What one side of a handshake brings to the commitment: the responder its committed key, the
-/// initiator the commitment it read from the responder's code. Contact dials (pinned keys, no
-/// codes, §28.7) and later reconnections of a Tor chat use none.
+/// initiator the commitment it read from the responder's code. Contact dials (no codes, §28.7)
+/// use none: there the **dialer** commits, to a nonce ([`crate::sas::SasNonce`]). Reconnections of
+/// a Tor chat use none either: they never change its safety code.
 #[derive(Clone)]
 pub enum Commitment {
     None,
@@ -201,15 +205,17 @@ impl Handshake {
         }
     }
 
-    /// Consumes the finished handshake: transport keys and the SAS.
-    pub fn finish(mut self) -> Result<(Transport, Sas), ErrorCode> {
+    /// Consumes the finished handshake: transport keys and the handshake hash, from which the
+    /// session derives the safety code ([`crate::sas::Sas`]).
+    pub fn finish(mut self) -> Result<(Transport, [u8; 32]), ErrorCode> {
         if !self.is_finished() {
             return Err(ErrorCode::CryptoFailed);
         }
-        let sas = Sas::from_handshake_hash(self.hs.get_handshake_hash());
+        let mut hh = [0u8; 32];
+        hh.copy_from_slice(self.hs.get_handshake_hash().get(..32).ok_or(ErrorCode::CryptoFailed)?);
         let (i2r, r2i) = self.hs.dangerously_get_raw_split();
         let (tx, rx) = if self.hs.is_initiator() { (i2r, r2i) } else { (r2i, i2r) };
-        Ok((Transport { tx_key: tx, rx_key: rx, tx_n: 0, rx_n: 0 }, sas))
+        Ok((Transport { tx_key: tx, rx_key: rx, tx_n: 0, rx_n: 0 }, hh))
     }
 }
 
@@ -243,6 +249,12 @@ impl Transport {
     #[inline(always)]
     pub fn tx_seq(&self) -> u64 {
         self.tx_n
+    }
+
+    /// Frames opened on this path (acknowledges EDIT and DELETE records, §11.3).
+    #[inline(always)]
+    pub fn rx_seq(&self) -> u64 {
+        self.rx_n
     }
 
     /// Seals a frame in place. Layout of `frame`: `[header 12][plaintext plain_len][room for tag 16]`.
@@ -306,7 +318,7 @@ mod tests {
     use super::*;
     use ephem_proto::frame::MAX_FRAME;
 
-    fn pair() -> (Transport, Sas, Transport, Sas) {
+    fn pair() -> (Transport, [u8; 32], Transport, [u8; 32]) {
         let a = Identity::from_seed(&[1; 32]);
         let b = Identity::from_seed(&[2; 32]);
         let mut i = Handshake::new(&a, &b.peer_id(), true, b"INV", b"ANS", &Commitment::None).unwrap();

@@ -11,10 +11,11 @@ mod carrier;
 mod rt;
 
 use crate::config;
+use crate::hedge::hedged;
 use crate::net::{BridgeNet, Dialer};
 use crate::tls::TorTls;
 use arti_client::config::onion_service::OnionServiceConfigBuilder;
-use arti_client::{StreamPrefs, TorClient};
+use arti_client::{HasKind, StreamPrefs, TorClient};
 use futures::StreamExt;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -72,6 +73,29 @@ pub fn tor_log(level: &str) {
     let _ = tracing_subscriber::fmt().with_max_level(level).without_time().with_ansi(false).with_writer(|| Console).try_init();
 }
 
+/// Which circuits a stream may use: streams of one value share circuits, others never do (arti's
+/// isolation token). One per attempt when retrying, and one per identity otherwise: a service
+/// asked by two identities of one tab must not see them arrive on one circuit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Circuits(arti_client::IsolationToken);
+
+impl Circuits {
+    pub fn fresh() -> Self {
+        Self(arti_client::IsolationToken::new())
+    }
+}
+
+impl Default for Circuits {
+    fn default() -> Self {
+        Self::fresh()
+    }
+}
+
+/// An onion service that has not answered after this long is dialled a second time, beside the
+/// first (B-P11, docs/BOARDS.md G.16.2: one attempt in three was lost at the hosting tab; good
+/// ones answer in ≤ 10 s, rarely in a minute). arti itself gives up only after minutes.
+const HEDGE_MS: u32 = 20_000;
+
 /// arti in the page (single-threaded; share it with `Rc`).
 pub struct Tor {
     client: Arc<TorClient<Runtime>>,
@@ -79,7 +103,12 @@ pub struct Tor {
     pools: Vec<WarmPool>,
     /// The chat's onion service (replaced when the identity changes).
     chat: RefCell<Option<Rc<Service>>>,
+    /// Circuits that led nowhere, per onion, and what replaced them (newest last).
+    renewed: RefCell<VecDeque<(Circuits, String, Circuits)>>,
 }
+
+/// Replaced circuits remembered at once ([`Tor::dial`]).
+const RENEWED: usize = 32;
 
 impl Tor {
     /// `network_toml`: empty for the real Tor network; the lab passes its private network.
@@ -106,7 +135,7 @@ impl Tor {
         let rt: Runtime = CompoundRuntime::new(WebTask::default(), WebTask::default(), RealCoarseTimeProvider::new(), net.clone(), net.clone(), TorTls::default(), net);
         let cfg = config::build(&fps, network_toml, "/ephem")?;
         let client = TorClient::with_runtime(rt).config(cfg).create_unbootstrapped().map_err(|e| e.to_string())?;
-        Ok(Tor { client, pools, chat: RefCell::default() })
+        Ok(Tor { client, pools, chat: RefCell::default(), renewed: RefCell::new(VecDeque::with_capacity(RENEWED)) })
     }
 
     /// Directory ready (the bridge descriptor may still follow; connects retry until it is
@@ -154,17 +183,52 @@ impl Tor {
         self.client.bootstrap_status().ready_for_traffic()
     }
 
-    /// A stream to `host:port` (an onion address in Ephem). `fresh`: in a new isolation group,
-    /// so nothing cached for earlier attempts is reused. arti keeps an onion service's
-    /// descriptor until it expires (hours) and refetches it only after an introduction NACK;
-    /// a descriptor whose intro points silently stopped working (the service was re-hosted,
-    /// e.g. after a sign-in) would otherwise fail every retry.
-    pub async fn connect(&self, host: &str, port: u16, fresh: bool) -> Result<DataStream, String> {
+    /// A stream to `host:port` (an onion address in Ephem). Only streams of the same `circuits`
+    /// share a circuit; with [`Circuits::fresh`] nothing cached for earlier attempts is reused.
+    /// arti keeps an onion service's descriptor until it expires (hours) and refetches it only
+    /// after an introduction NACK; a descriptor whose intro points silently stopped working (the
+    /// service was re-hosted, e.g. after a sign-in) would otherwise fail every retry.
+    pub async fn connect(&self, host: &str, port: u16, circuits: Circuits) -> Result<DataStream, String> {
+        self.stream(host, port, circuits).await.map_err(|e| e.to_string())
+    }
+
+    async fn stream(&self, host: &str, port: u16, circuits: Circuits) -> Result<DataStream, arti_client::Error> {
         let mut prefs = StreamPrefs::new();
-        if fresh {
-            prefs.new_isolation_group();
+        prefs.set_isolation(circuits.0);
+        self.client.connect_with_prefs((host, port), &prefs).await
+    }
+
+    /// Like [`Self::connect`], to an onion service, hedged ([`hedged`]): no stream after
+    /// [`HEDGE_MS`] starts a second attempt on fresh circuits beside the first. Returns the
+    /// circuits that worked too: the next requests of the same read go there, so a read costs one
+    /// rendezvous however many requests it makes (each one may be lost, B-P11).
+    ///
+    /// An open circuit to a host that is gone (its tab was reloaded) looks alive, but every stream
+    /// on it times out: such an attempt goes on at once on fresh circuits. Whatever replaced
+    /// `circuits` for this onion is used by the next dial with `circuits` too, so a reader or a
+    /// mirror that keeps its circuits does not run into the dead one again.
+    pub async fn dial(&self, onion: &str, port: u16, circuits: Circuits) -> Result<(DataStream, Circuits), String> {
+        let known = self.renewed.borrow().iter().rev().find(|(from, o, _)| *from == circuits && o == onion).map_or(circuits, |r| r.2);
+        let (s, used) = hedged(false, rt::sleep_ms(HEDGE_MS), |again| async move {
+            let c = if again { Circuits::fresh() } else { known };
+            match self.stream(onion, port, c).await {
+                Err(e) if !again && e.kind() == arti_client::ErrorKind::RemoteNetworkTimeout => {
+                    let c = Circuits::fresh();
+                    self.connect(onion, port, c).await.map(|s| (s, c))
+                }
+                r => r.map(|s| (s, c)).map_err(|e| e.to_string()),
+            }
+        })
+        .await?;
+        if used != known {
+            let mut renewed = self.renewed.borrow_mut();
+            renewed.retain(|(from, o, _)| *from != circuits || o != onion);
+            if renewed.len() == RENEWED {
+                renewed.pop_front();
+            }
+            renewed.push_back((circuits, onion.to_owned(), used));
         }
-        self.client.connect_with_prefs((host, port), &prefs).await.map_err(|e| e.to_string())
+        Ok((s, used))
     }
 
     /// Launches an onion service whose identity is the Ed25519 key `secret` (Ephem derives it
@@ -172,15 +236,22 @@ impl Tor {
     /// returned [`Service`]; the service stays up while that value lives. Several services can
     /// run side by side (C-P2); nicknames must differ.
     ///
+    /// `requests`: every stream is one short request (channels, boards), so a circuit without a
+    /// recent stream is idle and is closed; a chat's one stream lives as long as the chat.
+    ///
     /// Every stage is bounded (security audit H-2; the onion addresses of channels are public and
     /// the chat onion is known to every contact): at most [`REND_IN_FLIGHT`] rendezvous circuits
-    /// being built and [`LIVE_CIRCUITS`] open at once (the rest are dropped unanswered), at most
-    /// [`CIRCUIT_STREAMS`] new streams per circuit in [`CIRCUIT_WINDOW_MS`] (more closes the
+    /// being built (each for at most [`BUILD_MS`]) and [`LIVE_CIRCUITS`] open at once. Clients
+    /// keep a circuit for 10 minutes after its last use, so idle ones are closed here
+    /// ([`NO_STREAM_MS`], [`IDLE_MS`]), and when all are taken the longest idle one makes room:
+    /// otherwise a few dozen readers, or a client that only opens circuits, would make the
+    /// service silently unreachable. At most
+    /// [`CIRCUIT_STREAMS`] ([`REQUEST_STREAMS`]) new streams per circuit in [`CIRCUIT_WINDOW_MS`] (more closes the
     /// circuit), at most [`MAX_CIRCUIT_STREAMS`] open per circuit (arti closes it), and a queue of
     /// [`QUEUE`] accepted streams (more are refused with END DONE). The introduction points are
     /// asked to pass at most [`INTRO_RATE`]/s (burst [`INTRO_BURST`]); that protects the tab, not
     /// availability, under a flood.
-    pub fn launch(&self, nickname: &str, secret: &[u8; 32]) -> Result<Service, String> {
+    pub fn launch(&self, nickname: &str, secret: &[u8; 32], requests: bool) -> Result<Service, String> {
         let kp = ed25519::Keypair::from_bytes(secret);
         let hsid: HsId = tor_hscrypto::pk::HsIdKey::from(*ed25519::ExpandedKeypair::from(&kp).public()).id();
         let cfg = OnionServiceConfigBuilder::default()
@@ -195,7 +266,7 @@ impl Tor {
             .map_err(|e| e.to_string())?
             .ok_or("onion services are disabled")?;
         let incoming: Rc<RefCell<VecDeque<(u32, DataStream)>>> = Rc::new(RefCell::new(VecDeque::with_capacity(QUEUE)));
-        wasm_bindgen_futures::spawn_local(accept_loop(rend, incoming.clone()));
+        wasm_bindgen_futures::spawn_local(accept_loop(rend, incoming.clone(), requests));
         Ok(Service { onion: safelog::DisplayRedacted::display_unredacted(&hsid).to_string(), incoming, _running: svc })
     }
 
@@ -203,7 +274,7 @@ impl Tor {
     /// hosted before (the tab's identity changed). Returns `"<56 chars>.onion"`; take its
     /// streams with [`Self::accept`].
     pub fn host(&self, nickname: &str, secret: &[u8; 32]) -> Result<String, String> {
-        let s = self.launch(nickname, secret)?;
+        let s = self.launch(nickname, secret, false)?;
         let onion = s.onion.clone();
         // Dropping the previous service shuts it down (and ends its stream of requests).
         *self.chat.borrow_mut() = Some(Rc::new(s));
@@ -230,14 +301,25 @@ impl Tor {
     }
 }
 
-/// A running onion service and its accepted, not yet taken, streams.
 /// Rendezvous circuits being built at once, per service; more requests are dropped (the client
 /// sees a timeout and may retry).
-pub const REND_IN_FLIGHT: u32 = 8;
+pub const REND_IN_FLIGHT: u32 = 16;
+/// The longest one rendezvous circuit may take to build. arti tries several paths to the client's
+/// rendezvous point; without a bound, points that never answer would hold every slot.
+pub const BUILD_MS: u32 = 75_000;
 /// Open rendezvous circuits per service (a reader holds one per refresh, a chat one).
-pub const LIVE_CIRCUITS: u32 = 32;
-/// New streams one circuit may open per window before it is closed (a channel refresh needs 2–3).
+pub const LIVE_CIRCUITS: usize = 48;
+/// A circuit on which no stream was ever opened is closed after this long.
+pub const NO_STREAM_MS: u32 = 30_000;
+/// A request service's circuit is closed this long after its last stream was opened (longer than
+/// any request may take: the apps bound one at 60 s).
+pub const IDLE_MS: u32 = 75_000;
+/// With all circuits taken, one idle for at least this long is closed for a newcomer.
+pub const EVICT_AFTER_MS: f64 = 20_000.0;
+/// New streams one circuit may open per window before it is closed: a chat needs one.
 pub const CIRCUIT_STREAMS: u32 = 8;
+/// The same for a request service, where one read asks for every thread of a board in turn.
+pub const REQUEST_STREAMS: u32 = 40;
 pub const CIRCUIT_WINDOW_MS: f64 = 10_000.0;
 /// Streams open at once on one circuit (arti's `max_concurrent_streams_per_circuit`).
 pub const MAX_CIRCUIT_STREAMS: u32 = 8;
@@ -247,18 +329,45 @@ pub const QUEUE: usize = 32;
 pub const INTRO_RATE: u32 = 10;
 pub const INTRO_BURST: u32 = 50;
 
+/// One open rendezvous circuit of a service.
+struct Live {
+    /// The number its streams carry (a board limits slots per circuit, BW-1).
+    circuit: u32,
+    /// When its last stream was opened (at first: when the circuit was).
+    used: f64,
+    streams: u32,
+    /// Fires to close it.
+    close: Option<futures::channel::oneshot::Sender<()>>,
+}
+
+/// An error with its causes (arti's own text names only the outermost).
+fn causes(e: &dyn std::error::Error) -> String {
+    let mut s = e.to_string();
+    let mut e = e.source();
+    while let Some(x) = e {
+        s.push_str(": ");
+        s.push_str(&x.to_string());
+        e = x.source();
+    }
+    s
+}
+
 /// The bounded replacement for `tor_hsservice::handle_rend_requests` (which builds every
 /// rendezvous circuit at once and accepts every stream): see [`Tor::launch`].
-async fn accept_loop(mut rend: impl futures::Stream<Item = tor_hsservice::RendRequest> + Unpin, queue: Rc<RefCell<VecDeque<(u32, DataStream)>>>) {
+async fn accept_loop(mut rend: impl futures::Stream<Item = tor_hsservice::RendRequest> + Unpin, queue: Rc<RefCell<VecDeque<(u32, DataStream)>>>, requests: bool) {
+    use futures::future::{Either, select};
     let building = Rc::new(std::cell::Cell::new(0u32));
-    let live = Rc::new(std::cell::Cell::new(0u32));
-    // Each rendezvous circuit gets a number its streams carry (a board limits slots per
-    // circuit, BW-1).
+    let live: Rc<RefCell<Vec<Live>>> = Rc::new(RefCell::new(Vec::with_capacity(LIVE_CIRCUITS)));
     let mut circuits = 0u32;
     while let Some(req) = rend.next().await {
-        if building.get() >= REND_IN_FLIGHT || live.get() >= LIVE_CIRCUITS {
+        if building.get() >= REND_IN_FLIGHT {
             let _ = req.reject().await;
-            tracing::info!("onion: a rendezvous was dropped (busy)");
+            tracing::info!("onion: a rendezvous was dropped: {REND_IN_FLIGHT} are being built");
+            continue;
+        }
+        if live.borrow().len() >= LIVE_CIRCUITS && !evict(&mut live.borrow_mut(), requests) {
+            let _ = req.reject().await;
+            tracing::info!("onion: a rendezvous was dropped: {LIVE_CIRCUITS} circuits are in use");
             continue;
         }
         building.set(building.get() + 1);
@@ -266,21 +375,53 @@ async fn accept_loop(mut rend: impl futures::Stream<Item = tor_hsservice::RendRe
         let circuit = circuits;
         let (building, live, queue) = (building.clone(), live.clone(), queue.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let streams = req.accept().await;
-            building.set(building.get() - 1);
-            let mut streams = match streams {
-                Ok(s) => s,
-                Err(e) => return tracing::info!("onion: rendezvous failed: {e}"),
+            let t0 = js_sys::Date::now();
+            let built = {
+                let (accept, deadline) = (req.accept(), rt::sleep_ms(BUILD_MS));
+                futures::pin_mut!(accept, deadline);
+                match select(accept, deadline).await {
+                    Either::Left((Ok(s), _)) => Ok(s),
+                    Either::Left((Err(e), _)) => Err(causes(&e)),
+                    Either::Right(_) => Err("timed out".to_owned()),
+                }
             };
-            live.set(live.get() + 1);
-            let (mut window_at, mut opened) = (js_sys::Date::now(), 0u32);
-            while let Some(sr) = streams.next().await {
+            building.set(building.get() - 1);
+            let ms = js_sys::Date::now() - t0;
+            let mut streams = match built {
+                Ok(s) => s,
+                Err(e) => return tracing::info!("onion: rendezvous failed after {ms:.0} ms: {e}"),
+            };
+            let (close, mut closed) = futures::channel::oneshot::channel::<()>();
+            live.borrow_mut().push(Live { circuit, used: js_sys::Date::now(), streams: 0, close: Some(close) });
+            tracing::debug!("onion: rendezvous built in {ms:.0} ms; {} open, {} being built", live.borrow().len(), building.get());
+            let (mut window_at, mut opened, mut total) = (js_sys::Date::now(), 0u32, 0u32);
+            loop {
+                // Until its next stream, or until it is idle for good. Leaving the loop drops the
+                // stream of requests, and with it the circuit.
+                let limit = if total == 0 { Some(NO_STREAM_MS) } else { requests.then_some(IDLE_MS) };
+                let sr = {
+                    let idle = async {
+                        match limit {
+                            Some(ms) => rt::sleep_ms(ms).await,
+                            None => futures::future::pending().await,
+                        }
+                    };
+                    futures::pin_mut!(idle);
+                    match select(select(streams.next(), &mut closed), idle).await {
+                        Either::Left((Either::Left((Some(sr), _)), _)) => sr,
+                        _ => break,
+                    }
+                };
+                total += 1;
                 let now = js_sys::Date::now();
+                if let Some(l) = live.borrow_mut().iter_mut().find(|l| l.circuit == circuit) {
+                    (l.used, l.streams) = (now, total);
+                }
                 if now - window_at >= CIRCUIT_WINDOW_MS {
                     (window_at, opened) = (now, 0);
                 }
                 opened += 1;
-                if opened > CIRCUIT_STREAMS {
+                if opened > if requests { REQUEST_STREAMS } else { CIRCUIT_STREAMS } {
                     tracing::info!("onion: a circuit opened too many streams; closed");
                     let _ = sr.shutdown_circuit();
                     break;
@@ -294,11 +435,23 @@ async fn accept_loop(mut rend: impl futures::Stream<Item = tor_hsservice::RendRe
                     Err(e) => tracing::info!("onion: stream not accepted: {e}"),
                 }
             }
-            live.set(live.get() - 1);
+            live.borrow_mut().retain(|l| l.circuit != circuit);
         });
     }
 }
 
+/// Closes the longest idle circuit, if one is idle enough; whether there is room now.
+fn evict(live: &mut Vec<Live>, requests: bool) -> bool {
+    let now = js_sys::Date::now();
+    let idle = |l: &Live| (requests || l.streams == 0) && now - l.used >= EVICT_AFTER_MS;
+    let Some(i) = (0..live.len()).filter(|&i| idle(&live[i])).min_by(|&a, &b| live[a].used.total_cmp(&live[b].used)) else { return false };
+    if let Some(close) = live.swap_remove(i).close {
+        let _ = close.send(());
+    }
+    true
+}
+
+/// A running onion service and its accepted, not yet taken, streams.
 pub struct Service {
     onion: String,
     incoming: Rc<RefCell<VecDeque<(u32, DataStream)>>>,
@@ -397,7 +550,7 @@ mod js {
 
         pub fn connect(&self, host: String, port: u16) -> js_sys::Promise {
             let t = self.tor.clone();
-            wasm_bindgen_futures::future_to_promise(async move { Ok(TorStream::new(t.connect(&host, port, false).await.map_err(err)?).into()) })
+            wasm_bindgen_futures::future_to_promise(async move { Ok(TorStream::new(t.connect(&host, port, Circuits::default()).await.map_err(err)?).into()) })
         }
 
         pub fn host(&self, nickname: &str, secret: &[u8]) -> Result<String, JsValue> {

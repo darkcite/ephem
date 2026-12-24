@@ -15,7 +15,12 @@ use ephem_crypto::{Identity, PeerId};
 use ephem_proto::ErrorCode;
 use ephem_proto::buf::Rd;
 
+/// Members at once.
 pub const MAX_MEMBERS: usize = 16;
+/// Not a member index (the adapter's mark of a link not admitted yet). Indices are
+/// 0..[`NO_INDEX`]: they are never reused in a room (C-7), so they outgrow [`MAX_MEMBERS`], and
+/// nothing may be sized or masked by the number of members and then indexed by one of them.
+pub const NO_INDEX: u8 = 0xFF;
 /// The owner is always member 0.
 pub const OWNER_IDX: u8 = 0;
 const DOMAIN: &[u8] = b"ephem-room-state/1";
@@ -56,12 +61,15 @@ pub struct RoomState {
     pub version: u32,
     /// Sorted by `idx`; `members[0]` is the owner.
     pub members: Vec<Member>,
+    /// Owner: the index of the next admission ([`NO_INDEX`]: none left). Not part of the signed
+    /// state (a member's copy says one past the greatest index it sees).
+    next_idx: u8,
 }
 
 impl RoomState {
     /// A new room owned by `owner`.
     pub fn new(room_id: [u8; 16], owner: &Identity) -> Self {
-        Self { room_id, version: 1, members: vec![Member { idx: OWNER_IDX, role: RoomRole::Owner, peer: owner.peer_id(), sign_pk: owner.sign_pk() }] }
+        Self { room_id, version: 1, members: vec![Member { idx: OWNER_IDX, role: RoomRole::Owner, peer: owner.peer_id(), sign_pk: owner.sign_pk() }], next_idx: OWNER_IDX + 1 }
     }
 
     pub fn member(&self, idx: u8) -> Option<&Member> {
@@ -77,6 +85,10 @@ impl RoomState {
     }
 
     /// Owner: admits `peer` with `role`; returns its index. Idempotent for a member already in.
+    ///
+    /// An index is used once in a room's life (C-7), also for someone who comes back: messages are
+    /// named by (index, number), so a second owner of an index could edit and delete the messages
+    /// of the first. After 254 admissions the room takes nobody new.
     pub fn admit(&mut self, peer: PeerId, sign_pk: [u8; 32], role: RoomRole) -> Result<u8, ErrorCode> {
         if let Some(m) = self.by_peer(&peer) {
             return Ok(m.idx);
@@ -84,11 +96,19 @@ impl RoomState {
         if role == RoomRole::Owner {
             return Err(ErrorCode::NotPermitted);
         }
-        let idx = (1..MAX_MEMBERS as u8).find(|i| self.member(*i).is_none()).ok_or(ErrorCode::RoomFull)?;
-        self.members.push(Member { idx, role, peer, sign_pk });
-        self.members.sort_by_key(|m| m.idx);
+        if self.full() {
+            return Err(ErrorCode::RoomFull);
+        }
+        let idx = self.next_idx;
+        self.next_idx += 1;
+        self.members.push(Member { idx, role, peer, sign_pk }); // still sorted: the greatest index
         self.version += 1;
         Ok(idx)
+    }
+
+    /// Whether nobody new can be admitted.
+    pub fn full(&self) -> bool {
+        self.members.len() >= MAX_MEMBERS || self.next_idx == NO_INDEX
     }
 
     /// Owner: removes a member (never the owner).
@@ -133,7 +153,7 @@ impl RoomState {
     }
 
     /// Member: decodes and checks a ROOM_STATE received on the link to `owner` (whose signing key
-    /// came in that link's HELLO). Strict: unique indices < 16, exactly one owner at index 0
+    /// came in that link's HELLO). Strict: unique indices below [`NO_INDEX`], exactly one owner at index 0
     /// matching the link, known roles, no trailing bytes, valid signature.
     pub fn verify(blob: &[u8], owner: &PeerId, owner_sign_pk: &[u8; 32]) -> Result<Self, ErrorCode> {
         use ErrorCode::InvalidRoom as Bad;
@@ -160,7 +180,7 @@ impl RoomState {
             let peer = PeerId(r.arr::<32>().ok_or(Bad)?);
             let sign_pk = r.arr::<32>().ok_or(Bad)?;
             let owner_slot = idx == OWNER_IDX;
-            if idx as usize >= MAX_MEMBERS || owner_slot != (role == RoomRole::Owner) || members.last().is_some_and(|m| m.idx >= idx) || members.iter().any(|m| m.peer == peer) {
+            if idx == NO_INDEX || owner_slot != (role == RoomRole::Owner) || members.last().is_some_and(|m| m.idx >= idx) || members.iter().any(|m| m.peer == peer) {
                 return Err(Bad);
             }
             members.push(Member { idx, role, peer, sign_pk });
@@ -168,7 +188,8 @@ impl RoomState {
         if r.remaining() != 0 || members[0].idx != OWNER_IDX || members[0].peer != *owner || members[0].sign_pk != *owner_sign_pk {
             return Err(Bad);
         }
-        Ok(Self { room_id, version, members })
+        let next_idx = members[n - 1].idx + 1;
+        Ok(Self { room_id, version, members, next_idx })
     }
 }
 
@@ -183,7 +204,7 @@ pub fn signal_encode(from: u8, to: u8, sealed: &[u8]) -> Vec<u8> {
 }
 
 pub fn signal_decode(body: &[u8]) -> Option<(u8, u8, &[u8])> {
-    if body.len() < 2 || body[0] as usize >= MAX_MEMBERS || body[1] as usize >= MAX_MEMBERS {
+    if body.len() < 2 || body[0] == NO_INDEX || body[1] == NO_INDEX {
         return None;
     }
     Some((body[0], body[1], &body[2..]))
@@ -226,7 +247,7 @@ mod tests {
 
         st.remove(1).unwrap();
         assert_eq!(st.remove(0), Err(ErrorCode::NotPermitted));
-        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), RoomRole::Member), Ok(1), "free slot reused");
+        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), RoomRole::Member), Ok(3), "a used index never comes back, not even to the same person");
         for i in 0..13u8 {
             st.admit(PeerId([100 + i; 32]), [0; 32], RoomRole::Member).unwrap();
         }
@@ -234,11 +255,32 @@ mod tests {
         assert_eq!(st.admit(PeerId([200; 32]), [0; 32], RoomRole::Member), Err(ErrorCode::RoomFull));
     }
 
+    /// C-7: indices are unique over the room's life, the signed state carries the high ones, and
+    /// the room is full when they run out.
+    #[test]
+    fn indices_are_never_reused() {
+        let owner = Identity::from_seed(&[1; 32]);
+        let mut st = RoomState::new([9; 16], &owner);
+        let guest = |i: u32| {
+            let mut k = [7u8; 32];
+            k[..4].copy_from_slice(&i.to_le_bytes());
+            PeerId(k)
+        };
+        for i in 1..NO_INDEX {
+            assert_eq!(st.admit(guest(i as u32), [0; 32], RoomRole::Member), Ok(i));
+            let blob = st.sign(&owner);
+            assert_eq!(RoomState::verify(&blob, &owner.peer_id(), &owner.sign_pk()).unwrap(), st);
+            st.remove(i).unwrap();
+        }
+        assert!(st.full() && st.members.len() == 1);
+        assert_eq!(st.admit(guest(1000), [0; 32], RoomRole::Member), Err(ErrorCode::RoomFull));
+    }
+
     #[test]
     fn signal_codec() {
         let b = signal_encode(3, 5, b"box");
         assert_eq!(signal_decode(&b), Some((3, 5, &b"box"[..])));
-        assert!(signal_decode(&[16, 1]).is_none());
+        assert!(signal_decode(&[NO_INDEX, 1]).is_none() && signal_decode(&[16, 1]).is_some());
         assert_ne!(seal_context(&[1; 16], 1, 2), seal_context(&[1; 16], 2, 1));
     }
 }

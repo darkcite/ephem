@@ -328,9 +328,9 @@ impl Board {
     pub fn new(sign_seed: &[u8; 32], host: &str, title: &str, about: &str, rules: &str, created: u64) -> Result<Self, BoardError> {
         let key = SigningKey::from_bytes(sign_seed);
         if title.len() > limits::TITLE || about.len() > limits::ABOUT || rules.len() > limits::RULES {
-            return Err(BoardError::TooLong);
+            return Err(BoardError::Heading);
         }
-        if !crate::onion::valid(host) || !text_ok(title, about, rules) {
+        if !ephem_channel::onion::valid(host) || !text_ok(title, about, rules) {
             return Err(BoardError::Invalid);
         }
         let pk = key.verifying_key().to_bytes();
@@ -597,8 +597,8 @@ impl Board {
     }
 
     pub fn set_mirrors(&mut self, mirrors: Vec<String>) -> Result<(), BoardError> {
-        if mirrors.len() > limits::MIRRORS || !mirrors.iter().all(|m| crate::onion::valid(m)) {
-            return Err(BoardError::Invalid);
+        if mirrors.len() > limits::MIRRORS || !mirrors.iter().all(|m| ephem_channel::onion::valid(m)) {
+            return Err(BoardError::Links);
         }
         self.manifest.mirrors = mirrors;
         Ok(())
@@ -606,8 +606,8 @@ impl Board {
 
     /// "See also" (G.12): other boards the owner points to, each `<name>@<onion>` (≤ 16).
     pub fn set_see_also(&mut self, links: Vec<String>) -> Result<(), BoardError> {
-        if links.len() > limits::SEE_ALSO || !links.iter().all(|l| crate::onion::see_also_valid(l)) {
-            return Err(BoardError::Invalid);
+        if links.len() > limits::SEE_ALSO || !links.iter().all(|l| ephem_channel::onion::see_also_valid(l)) {
+            return Err(BoardError::Links);
         }
         self.manifest.see_also = links;
         Ok(())

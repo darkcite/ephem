@@ -41,8 +41,7 @@ use ephem_board::verify::{self, View};
 use ephem_channel::car::Block;
 use ephem_channel::cid::Cid;
 use ephem_channel::ipns;
-use ephem_tor::hedge::hedged;
-use ephem_tor::web::{DataStream, Service, Tor, is_onion, list, sleep_ms};
+use ephem_tor::web::{Circuits, DataStream, Service, Tor, is_onion, list, sleep_ms};
 use futures::{AsyncReadExt, AsyncWriteExt};
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -71,10 +70,9 @@ const ANSWER_MS: u32 = 20_000;
 /// The whole of one request, write included.
 const SERVE_MS: u32 = 60_000;
 const FETCH_MS: u32 = 90_000;
-/// A read with no answer after this long starts a second attempt on fresh circuits beside the
-/// first ([`hedged`]; B-P11, G.16.2: one first attempt in three never got its rendezvous from the
-/// hosting tab and cost the whole `FETCH_MS`).
-const HEDGE_MS: u32 = 25_000;
+/// A mirror's question for a newer version: one asked while the host's tab was reloading hangs on
+/// the old introduction points for minutes; the next round finds the new ones.
+const PULL_INDEX_MS: u32 = 60_000;
 /// `/pow` on the reads' circuit, before a retry on a fresh one.
 const POW_MS: u32 = 30_000;
 const READ_ROUNDS: u32 = 4;
@@ -165,7 +163,7 @@ fn launch_mirror(st: &Rc<RefCell<State>>, tor: Rc<Tor>, name: Cid, m: Mirror, se
         s.launched += 1;
         format!("bmirror{}", s.launched)
     };
-    let svc = Rc::new(tor.launch(&nick, seed).map_err(err)?);
+    let svc = Rc::new(tor.launch(&nick, seed, true).map_err(err)?);
     let onion = svc.onion().to_owned();
     wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), Target::Mirror(Rc::downgrade(&m))));
     wasm_bindgen_futures::spawn_local(pull_loop(Rc::downgrade(&m), Rc::downgrade(st), tor, name.clone(), sources));
@@ -225,7 +223,7 @@ impl BoardApp {
         let board = Board::new(&s[0], &onion_of(&s[1]), title, about, rules, now_s());
         let r = board.map(|b| self.start(index, b, &s[2], s[3]));
         s.iter_mut().for_each(|x| x.fill(0));
-        r.map_err(|e| err(format!("{e:?}")))
+        r.map_err(err)
     }
 
     /// Reopens board `index` from its store: the last record and its blocks (`[[cid, bytes]…]`).
@@ -246,9 +244,9 @@ impl BoardApp {
             let name = Cid::ipns_name(&key.verifying_key().to_bytes());
             let rec = ipns::verify(&name, record, 0).map_err(|e| format!("record: {e:?}"))?;
             let root = rec.value.strip_prefix("/ipfs/").and_then(Cid::parse).ok_or("record value")?;
-            let mut view = verify::read(&key.verifying_key(), &name, &root, &held, &[]).map_err(|e| format!("{e:?}"))?;
+            let mut view = verify::read(&key.verifying_key(), &name, &root, &held, &[]).map_err(|e| e.to_string())?;
             view.sequence = rec.sequence;
-            let board = Board::load(&s[0], view, held).map_err(|e| format!("{e:?}"))?;
+            let board = Board::load(&s[0], view, held).map_err(|e| e.to_string())?;
             self.start(index, board, &s[2], s[3]);
             Ok::<(), String>(())
         })();
@@ -279,7 +277,7 @@ impl BoardApp {
             st.launched += 1;
             format!("board{}", st.launched)
         };
-        let svc = tor.launch(&nick, &s[1]);
+        let svc = tor.launch(&nick, &s[1], true);
         s.iter_mut().for_each(|x| x.fill(0));
         let svc = Rc::new(svc.map_err(err)?);
         let onion = svc.onion().to_owned();
@@ -296,12 +294,25 @@ impl BoardApp {
         self.st.borrow().boards.hosted.iter().find(|b| b.index == index).and_then(|b| b.svc.as_ref().map(|s| s.reach().to_owned())).unwrap_or_default()
     }
 
+    /// The keys banned on board `index`, as `[{k: hex, trip}]`: what `unban` takes and how the
+    /// owner knows them.
+    pub fn bans(&self, index: u32) -> Result<String, JsValue> {
+        let h = self.host(index)?;
+        let h = h.borrow();
+        let mut o = String::from("[");
+        for (i, k) in h.own.bans.iter().enumerate() {
+            let _ = write!(o, "{}{{\"k\":\"{}\",\"trip\":\"{}\"}}", if i > 0 { "," } else { "" }, hex(k), ephem_board::post::trip_text(k));
+        }
+        o.push(']');
+        Ok(o)
+    }
+
     /// The owner posts (capcode, no proof of work): a new thread (`thread` 0) or a reply.
     pub fn post(&self, index: u32, thread: f64, sub: &str, body: &str, sage: bool) -> Result<f64, JsValue> {
         text_check(&[sub], &[body])?;
         let host = self.host(index)?;
         let no = host.borrow_mut().post_owner(thread as u64, sub, body, sage, now_s());
-        no.map(|n| n as f64).map_err(|e| err(format!("{e:?}")))
+        no.map(|n| n as f64).map_err(err)
     }
 
     // ---- moderation (G.9.1, BD-5) ----
@@ -309,7 +320,7 @@ impl BoardApp {
     /// The owner deletes post `no` (an OP takes its thread), published after the 5 s undo
     /// window (`undo`).
     pub fn delete(&self, index: u32, no: f64) -> Result<(), JsValue> {
-        self.host(index)?.borrow_mut().delete(no as u64, now_ms()).map_err(|e| err(format!("{e:?}")))
+        self.host(index)?.borrow_mut().delete(no as u64, now_ms()).map_err(err)
     }
 
     /// Mass delete: every post since `since_s` (Unix seconds). Returns how many.
@@ -335,20 +346,20 @@ impl BoardApp {
     }
 
     pub fn set_locked(&self, index: u32, no: f64, on: bool) -> Result<(), JsValue> {
-        self.host(index)?.borrow_mut().set_locked(no as u64, on, now_s()).map_err(|e| err(format!("{e:?}")))
+        self.host(index)?.borrow_mut().set_locked(no as u64, on, now_s()).map_err(err)
     }
 
     pub fn set_sticky(&self, index: u32, no: f64, on: bool) -> Result<(), JsValue> {
-        self.host(index)?.borrow_mut().set_sticky(no as u64, on, now_s()).map_err(|e| err(format!("{e:?}")))
+        self.host(index)?.borrow_mut().set_sticky(no as u64, on, now_s()).map_err(err)
     }
 
     pub fn prune(&self, index: u32, no: f64) -> Result<(), JsValue> {
-        self.host(index)?.borrow_mut().prune(no as u64, now_s()).map_err(|e| err(format!("{e:?}")))
+        self.host(index)?.borrow_mut().prune(no as u64, now_s()).map_err(err)
     }
 
     /// Bans the key of post `no`; returns the key (64 hex digits) for `unban`.
     pub fn ban(&self, index: u32, no: f64, why: &str) -> Result<String, JsValue> {
-        let k = self.host(index)?.borrow_mut().ban(no as u64, why, now_s()).map_err(|e| err(format!("{e:?}")))?;
+        let k = self.host(index)?.borrow_mut().ban(no as u64, why, now_s()).map_err(err)?;
         Ok(hex(&k))
     }
 
@@ -405,11 +416,11 @@ impl BoardApp {
 
     /// Approves held post `i`: it is numbered and published. Returns its number.
     pub fn approve(&self, index: u32, i: u32) -> Result<f64, JsValue> {
-        self.host(index)?.borrow_mut().approve(i as usize, now_s()).map(|n| n as f64).map_err(|e| err(format!("{e:?}")))
+        self.host(index)?.borrow_mut().approve(i as usize, now_s()).map(|n| n as f64).map_err(err)
     }
 
     pub fn reject(&self, index: u32, i: u32) -> Result<(), JsValue> {
-        self.host(index)?.borrow_mut().reject(i as usize).map_err(|e| err(format!("{e:?}")))
+        self.host(index)?.borrow_mut().reject(i as usize).map_err(err)
     }
 
     /// The owner's base efforts (G.8; the adaptive multiplier applies on top). At least 1.
@@ -469,7 +480,7 @@ impl BoardApp {
         let h = h.borrow();
         let body_of = |r: Route| -> Option<Vec<u8>> { ephem_channel::gateway::parse_response(&h.served.respond(&r)).ok().map(<[u8]>::to_vec) };
         let (record, _, mut blocks) = body_of(Route::Index).as_deref().and_then(gateway::parse_index).ok_or_else(|| err("index"))?;
-        let index_view = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[]).map_err(|e| err(format!("{e:?}")))?;
+        let index_view = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[]).map_err(err)?;
         for no in threads {
             if let Some(c) = index_view.catalog.iter().find(|c| c.no == no as u64)
                 && let Some((_, b)) = body_of(Route::Car(c.thread.clone())).as_deref().and_then(ephem_channel::car::read)
@@ -477,7 +488,7 @@ impl BoardApp {
                 blocks.extend(b);
             }
         }
-        let v = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[]).map_err(|e| err(format!("{e:?}")))?;
+        let v = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[]).map_err(err)?;
         Ok(view_json(&v))
     }
 
@@ -490,7 +501,7 @@ impl BoardApp {
     /// manifest (G.10): readers try them when the owner's onion does not answer.
     pub fn set_mirrors(&self, index: u32, csv: &str) -> Result<(), JsValue> {
         let h = self.host(index)?;
-        h.borrow_mut().board.set_mirrors(list(csv)).map_err(|e| err(format!("{e:?}")))?;
+        h.borrow_mut().board.set_mirrors(list(csv)).map_err(err)?;
         h.borrow_mut().touch();
         Ok(())
     }
@@ -498,7 +509,7 @@ impl BoardApp {
     /// Signs "see also" links into board `index`'s manifest (comma-separated `<name>@<onion>`).
     pub fn set_see_also(&self, index: u32, csv: &str) -> Result<(), JsValue> {
         let h = self.host(index)?;
-        h.borrow_mut().board.set_see_also(list(csv)).map_err(|e| err(format!("{e:?}")))?;
+        h.borrow_mut().board.set_see_also(list(csv)).map_err(err)?;
         h.borrow_mut().touch();
         Ok(())
     }
@@ -554,14 +565,14 @@ impl BoardApp {
             let r = async {
                 let mut last = String::from("no source");
                 for round in 0..READ_ROUNDS {
-                    match newest(&tor, &name, &sources, floor_seq as u64, prefer.as_ref(), round > 0).await {
+                    match newest(&tor, &name, &sources, floor_seq as u64, prefer.as_ref()).await {
                         Ok(p) => {
                             if st.borrow().generation != generation {
                                 return Err("the identity changed meanwhile".to_owned());
                             }
-                            let mut view = verify::read(&key.verifying_key(), &name, &p.root, &p.blocks, &[]).map_err(|e| format!("{e:?}"))?;
+                            let mut view = verify::read(&key.verifying_key(), &name, &p.root, &p.blocks, &[]).map_err(|e| e.to_string())?;
                             view.sequence = p.seq;
-                            let mut board = Board::load(&seeds[0], view, p.blocks).map_err(|e| format!("{e:?}"))?;
+                            let mut board = Board::load(&seeds[0], view, p.blocks).map_err(|e| e.to_string())?;
                             board.next_no = board.next_no.max(next_no_floor as u64);
                             start_host(&st, index, board, &seeds[2], seeds[3]);
                             return Ok(());
@@ -590,7 +601,7 @@ impl BoardApp {
             start_host(&self.st, index, b, &s[2], s[3]);
         });
         s.iter_mut().for_each(|x| x.fill(0));
-        r.map_err(|e| err(format!("{e:?}")))
+        r.map_err(err)
     }
 
     /// Board `index`'s own onion address (the same on every device of the identity).
@@ -631,7 +642,7 @@ impl BoardApp {
             let mut first = None;
             let mut last = String::new();
             for round in 0..READ_ROUNDS {
-                match newest(&tor, &name, &sources, 0, None, round > 0).await {
+                match newest(&tor, &name, &sources, 0, None).await {
                     Ok(p) => {
                         first = p.into_mirror(&name, None);
                         break;
@@ -729,14 +740,15 @@ impl BoardApp {
         let key = ed25519_dalek::SigningKey::from_bytes(&seed);
         seed.fill(0);
         let is_trip = !trip.is_empty();
+        let circuits = self.st.borrow().circuits;
         let onion = onion.to_owned();
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             // The reads' circuit first; if it fails (it may lead to a host instance that is gone,
             // after the owner reloaded), once more on a fresh one.
             let req = ephem_channel::gateway::get(&onion, "/pow");
-            let resp = match with_timeout(POW_MS, fetch(&tor, &onion, &req, false, 1024)).await {
+            let (resp, _) = match with_timeout(POW_MS, fetch(&tor, &onion, &req, circuits, 1024)).await {
                 Ok(r) => r,
-                Err(_) => with_timeout(FETCH_MS, fetch(&tor, &onion, &req, true, 1024)).await.map_err(|e| err(format!("E_BOARD_OFFLINE: the board's host does not answer ({e})")))?,
+                Err(_) => with_timeout(FETCH_MS, fetch(&tor, &onion, &req, Circuits::fresh(), 1024)).await.map_err(|e| err(format!("E_BOARD_OFFLINE: the board's host does not answer ({e})")))?,
             };
             if let Some(Answer::Refused { code, .. }) = gateway::parse_answer(&resp).filter(|a| matches!(a, Answer::Refused { .. })) {
                 return Err(err(format!("refused: {}", refusal_name(code))));
@@ -747,6 +759,15 @@ impl BoardApp {
         }))
     }
 
+    /// Whether a post's text can be published at all: asked before its proof of work is spent.
+    pub fn check_post(&self, sub: &str, body: &str) -> Result<(), JsValue> {
+        text_check(&[sub], &[body])?;
+        if sub.len() > ephem_board::limits::SUBJECT || body.len() > ephem_board::limits::BODY {
+            return Err(err(ephem_board::BoardError::TooLong));
+        }
+        Ok(())
+    }
+
     /// Signs and submits the post solved for `draft` (`n`, `solution` from a Worker), on a new
     /// Tor isolation group. Resolves to `{no, seq}` as JSON; a refusal rejects with its reason.
     pub fn post_draft(&self, draft: &Draft, sub: &str, body: &str, sage: bool, n: &[u8], solution: &[u8]) -> Result<js_sys::Promise, JsValue> {
@@ -755,7 +776,7 @@ impl BoardApp {
         let n: [u8; 16] = n.try_into().map_err(|_| err("nonce: 16 bytes"))?;
         let solution = solution.try_into().map_err(|_| err("solution: 16 bytes"))?;
         let s = Signed { b: draft.name.to_text(), t: draft.thread, k: draft.key.verifying_key().to_bytes(), n, sub: sub.into(), body: body.into(), sage, e: draft.info.epoch, trip: draft.trip };
-        let bytes = submission(&s, &draft.key, draft.effort(), solution).map_err(|e| err(format!("{e:?}")))?;
+        let bytes = submission(&s, &draft.key, draft.effort(), solution).map_err(err)?;
         let req = gateway::submit_request(&draft.onion, &bytes);
         *draft.sent.borrow_mut() = req.clone();
         Ok(submit(tor, draft.onion.clone(), req))
@@ -792,11 +813,15 @@ impl BoardApp {
             return Err(err("no onion address to read from"));
         }
         let threads: Vec<u64> = threads.into_iter().map(|t| t as u64).collect();
-        let dels = self.st.borrow().boards.known_dels.clone();
+        let (dels, circuits) = {
+            let st = self.st.borrow();
+            (st.boards.known_dels.clone(), st.circuits)
+        };
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let mut last = String::new();
             let known: Vec<[u8; 32]> = dels.borrow().iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone()).unwrap_or_default();
             for round in 0..READ_ROUNDS {
+                let c = if fresh || round > 0 { Circuits::fresh() } else { circuits };
                 // Every address at once (the owner may be offline and a mirror up); the newest
                 // valid version wins, the others get NEWEST_GRACE_MS after the first (as channels,
                 // security audit M-3).
@@ -804,7 +829,7 @@ impl BoardApp {
                     .iter()
                     .map(|onion| {
                         let (tor, name, threads, known) = (tor.clone(), name.clone(), threads.clone(), known.clone());
-                        Box::pin(async move { with_timeout(FETCH_MS, hedged(fresh || round > 0, sleep_ms(HEDGE_MS), |f| read_from(&tor, &name, onion, min_seq as u64, &threads, f, &known))).await.map_err(|e| format!("{onion}: {e}")) })
+                        Box::pin(async move { with_timeout(FETCH_MS, read_from(&tor, &name, onion, min_seq as u64, &threads, c, &known)).await.map_err(|e| format!("{onion}: {e}")) })
                     })
                     .collect();
                 let mut best: Option<View> = None;
@@ -947,7 +972,7 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
 fn submit(tor: Rc<Tor>, onion: String, req: Vec<u8>) -> js_sys::Promise {
     wasm_bindgen_futures::future_to_promise(async move {
         // A new isolation group per submit (A-M9): posts do not share a circuit.
-        let resp = with_timeout(FETCH_MS, fetch(&tor, &onion, &req, true, 1024)).await.map_err(err)?;
+        let (resp, _) = with_timeout(FETCH_MS, fetch(&tor, &onion, &req, Circuits::fresh(), 1024)).await.map_err(|e| err(format!("E_BOARD_SILENT: no answer from the board's host ({e})")))?;
         match gateway::parse_answer(&resp) {
             Some(Answer::Posted { no, seq }) => Ok(JsValue::from_str(&format!("{{\"no\":{no},\"seq\":{seq}}}"))),
             Some(Answer::Refused { status, code }) => Err(err(format!("refused: {status} {}", refusal_name(code)))),
@@ -967,9 +992,10 @@ fn refusal_name(code: u16) -> &'static str {
     })
 }
 
-/// One request on a new stream to `onion`; the whole response (≤ `cap` body bytes).
-async fn fetch(tor: &Tor, onion: &str, req: &[u8], fresh: bool, cap: usize) -> Result<Vec<u8>, String> {
-    let s = tor.connect(onion, PORT, fresh).await?;
+/// One request on a new stream to `onion`; the whole response (≤ `cap` body bytes) and the
+/// circuits that worked (see `Tor::dial`), for the next request.
+async fn fetch(tor: &Tor, onion: &str, req: &[u8], circuits: Circuits, cap: usize) -> Result<(Vec<u8>, Circuits), String> {
+    let (s, circuits) = tor.dial(onion, PORT, circuits).await?;
     let (mut r, mut w) = s.split();
     w.write_all(req).await.map_err(|e| e.to_string())?;
     w.flush().await.map_err(|e| e.to_string())?;
@@ -987,28 +1013,28 @@ async fn fetch(tor: &Tor, onion: &str, req: &[u8], fresh: bool, cap: usize) -> R
         }
         resp.extend_from_slice(&buf[..n]);
     }
-    Ok(resp)
+    Ok((resp, circuits))
 }
 
-async fn read_from(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, threads: &[u64], fresh: bool, known: &[[u8; 32]]) -> Result<View, String> {
+async fn read_from(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, threads: &[u64], circuits: Circuits, known: &[[u8; 32]]) -> Result<View, String> {
     let path = format!("/ipns/{}?format=ephem-board", name.to_text());
-    let resp = fetch(tor, onion, &ephem_channel::gateway::get(onion, &path), fresh, 2 + gateway::MAX_RECORD + gateway::MAX_CAR).await?;
+    let (resp, mut circuits) = fetch(tor, onion, &ephem_channel::gateway::get(onion, &path), circuits, 2 + gateway::MAX_RECORD + gateway::MAX_CAR).await?;
     let body = ephem_channel::gateway::parse_response(&resp).map_err(|e| format!("index: {e:?}"))?;
     let (record, _, mut blocks) = gateway::parse_index(body).ok_or("index: malformed")?;
-    let index = verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known).map_err(|e| format!("{e:?}"))?;
+    let index = verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known).map_err(|e| e.to_string())?;
     if threads.is_empty() {
         return Ok(index);
     }
     for no in threads {
         let Some(c) = index.catalog.iter().find(|c| c.no == *no) else { continue }; // pruned or deleted
-        // On a retry round every request takes a fresh circuit: the cached one may lead to a
-        // service instance that is gone (the host reloaded its tab).
-        let resp = fetch(tor, onion, &ephem_channel::gateway::get(onion, &format!("/ipfs/{}?format=car", c.thread.to_text())), fresh, gateway::MAX_CAR).await?;
+        // On the index's circuit: one rendezvous for the whole read.
+        let resp;
+        (resp, circuits) = fetch(tor, onion, &ephem_channel::gateway::get(onion, &format!("/ipfs/{}?format=car", c.thread.to_text())), circuits, gateway::MAX_CAR).await?;
         let body = ephem_channel::gateway::parse_response(&resp).map_err(|e| format!("thread {no}: {e:?}"))?;
         let (_, b) = ephem_channel::car::read(body).ok_or("thread: not a valid CAR")?;
         blocks.extend(b);
     }
-    verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known).map_err(|e| format!("{e:?}"))
+    verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known).map_err(|e| e.to_string())
 }
 
 /// Adds a verified view's deletion list to what this tab knows of board `name` (at most
@@ -1173,11 +1199,11 @@ async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: 
             .iter()
             .map(|o| {
                 let (tor, path) = (tor.clone(), path.clone());
-                Box::pin(async move { with_timeout(FENCE_FETCH_MS, fetch(&tor, o, &ephem_channel::gateway::get(o, &path), true, gateway::MAX_RECORD)).await })
+                Box::pin(async move { with_timeout(FENCE_FETCH_MS, fetch(&tor, o, &ephem_channel::gateway::get(o, &path), Circuits::fresh(), gateway::MAX_RECORD)).await })
             })
             .collect();
         while let Some(r) = futures::StreamExt::next(&mut tries).await {
-            let Ok(resp) = r else { continue };
+            let Ok((resp, _)) = r else { continue };
             let Ok(body) = ephem_channel::gateway::parse_response(&resp) else { continue };
             let Ok(rec) = ipns::verify(&name, body, now_s()) else { continue };
             // This tab's own sequence now, not before the fetch: a publish here meanwhile is
@@ -1204,9 +1230,10 @@ pub const PULL_MS: u32 = 10_000;
 /// One pull for a mirror: the index, then the threads (live and archived) whose block it does
 /// not hold yet, each verified. `prev`: the sequence and CIDs held (`None` the first time).
 /// Returns the record, the root and the new blocks; `Ok(None)`: nothing newer.
-async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::collections::HashSet<Cid>)>, fresh: bool) -> Result<Option<Pulled>, String> {
+async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::collections::HashSet<Cid>)>, circuits: Circuits) -> Result<Option<Pulled>, String> {
     let path = format!("/ipns/{}?format=ephem-board", name.to_text());
-    let resp = fetch(tor, onion, &ephem_channel::gateway::get(onion, &path), fresh, 2 + gateway::MAX_RECORD + gateway::MAX_CAR).await?;
+    let req = ephem_channel::gateway::get(onion, &path);
+    let (resp, mut circuits) = with_timeout(PULL_INDEX_MS, fetch(tor, onion, &req, circuits, 2 + gateway::MAX_RECORD + gateway::MAX_CAR)).await?;
     let body = ephem_channel::gateway::parse_response(&resp).map_err(|e| format!("index: {e:?}"))?;
     let (record, root, mut blocks) = gateway::parse_index(body).ok_or("index: malformed")?;
     let min = prev.map_or(0, |(seq, _)| seq + 1);
@@ -1219,7 +1246,8 @@ async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::colle
     let threads: Vec<Cid> = index.catalog.iter().map(|c| c.thread.clone()).chain(index.archive.iter().map(|a| a.thread.clone())).collect();
     let mut bytes = body.len();
     for c in threads.iter().filter(|c| !held(c)) {
-        let resp = fetch(tor, onion, &ephem_channel::gateway::get(onion, &format!("/ipfs/{}?format=car", c.to_text())), fresh, gateway::MAX_CAR).await?;
+        let resp;
+        (resp, circuits) = fetch(tor, onion, &ephem_channel::gateway::get(onion, &format!("/ipfs/{}?format=car", c.to_text())), circuits, gateway::MAX_CAR).await?;
         let body = ephem_channel::gateway::parse_response(&resp).map_err(|e| format!("thread: {e:?}"))?;
         bytes += body.len();
         if bytes > PULL_BYTES {
@@ -1236,14 +1264,14 @@ async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::colle
     // take the board over with its bans and switches (G.13.8). A copy without it is incomplete.
     let own = blocks.iter().find(|(c, _)| *c == root).and_then(|(_, b)| ephem_channel::cbor::Value::decode(b)).and_then(|r| r.get("own").and_then(ephem_channel::cbor::Value::link).cloned());
     if let Some(own) = own.clone().filter(|c| !held(c))
-        && let Ok(resp) = fetch(tor, onion, &ephem_channel::gateway::get(onion, &format!("/ipfs/{}?format=raw", own.to_text())), fresh, ephem_board::limits::OWN + 1024).await
+        && let Ok((resp, _)) = fetch(tor, onion, &ephem_channel::gateway::get(onion, &format!("/ipfs/{}?format=raw", own.to_text())), circuits, ephem_board::limits::OWN + 1024).await
         && let Ok(b) = ephem_channel::gateway::parse_response(&resp)
         && own.verifies(b)
     {
         blocks.push((own, b.to_vec()));
     }
     // The new threads' posts are checked here; unchanged threads (same CID) were before.
-    let v = verify::verify(name, &record, &blocks, now_ms(), min, &[]).map_err(|e| format!("{e:?}"))?;
+    let v = verify::verify(name, &record, &blocks, now_ms(), min, &[]).map_err(|e| e.to_string())?;
     let need = threads.into_iter().chain(own).collect();
     Ok(Some(Pulled { record, root, blocks, seq: v.sequence, need }))
 }
@@ -1300,12 +1328,13 @@ impl Pulled {
 
 /// Every source at once (BW-2, BW-4): the newest complete version at or above `floor`, `prefer`
 /// winning a tie.
-async fn newest(tor: &Rc<Tor>, name: &Cid, sources: &[String], floor: u64, prefer: Option<&Cid>, fresh: bool) -> Result<Pulled, String> {
+async fn newest(tor: &Rc<Tor>, name: &Cid, sources: &[String], floor: u64, prefer: Option<&Cid>) -> Result<Pulled, String> {
+    let circuits = Circuits::fresh();
     let mut tries: futures::stream::FuturesUnordered<_> = sources
         .iter()
         .map(|o| {
             let (tor, name) = (tor.clone(), name.clone());
-            Box::pin(async move { (o, with_timeout(FETCH_MS * 2, pull(&tor, &name, o, None, fresh)).await) })
+            Box::pin(async move { (o, with_timeout(FETCH_MS * 2, pull(&tor, &name, o, None, circuits)).await) })
         })
         .collect();
     let mut best: Option<Pulled> = None;
@@ -1330,6 +1359,7 @@ async fn newest(tor: &Rc<Tor>, name: &Cid, sources: &[String], floor: u64, prefe
 /// Keeps a mirror current while it lives: the first source with a newer complete version wins
 /// (one stale or hostile source does not end the round, BW-4).
 async fn pull_loop(m: Weak<RefCell<Mirror>>, st: Weak<RefCell<State>>, tor: Rc<Tor>, name: Cid, sources: Vec<String>) {
+    let circuits = Circuits::fresh();
     loop {
         sleep_ms(PULL_MS).await;
         let Some(mirror) = m.upgrade() else { return };
@@ -1338,7 +1368,7 @@ async fn pull_loop(m: Weak<RefCell<Mirror>>, st: Weak<RefCell<State>>, tor: Rc<T
             (cur.seq, cur.served.blocks().map(|(c, _)| c.clone()).collect())
         };
         for o in &sources {
-            match with_timeout(FETCH_MS * 2, pull(&tor, &name, o, Some((seq, &held)), false)).await {
+            match with_timeout(FETCH_MS * 2, pull(&tor, &name, o, Some((seq, &held)), circuits)).await {
                 Ok(Some(p)) => {
                     let next = p.into_mirror(&name, Some(&mirror.borrow()));
                     if let Some(mut n) = next {
@@ -1395,11 +1425,11 @@ enum Target {
 
 /// Per rendezvous circuit: slots held and the last submit (ms). At most `SLOTS` circuits
 /// hold a slot; entries go when they hold none and their submit window has passed.
-type Circuits = Rc<RefCell<Vec<(u32, u8, f64)>>>;
+type PerCircuit = Rc<RefCell<Vec<(u32, u8, f64)>>>;
 
 async fn serve_loop(svc: Weak<Service>, target: Target) {
     let pool: Rc<RefCell<Vec<Box<[u8; SLOT]>>>> = Rc::new(RefCell::new((0..SLOTS).map(|_| Box::new([0u8; SLOT])).collect()));
-    let circuits: Circuits = Rc::new(RefCell::new(Vec::with_capacity(2 * SLOTS)));
+    let circuits: PerCircuit = Rc::new(RefCell::new(Vec::with_capacity(2 * SLOTS)));
     while let Some(s) = svc.upgrade() {
         let Some((circuit, stream)) = s.try_accept_from() else {
             drop(s);
@@ -1423,7 +1453,7 @@ async fn serve_loop(svc: Weak<Service>, target: Target) {
             }
             c[i].1 += 1;
         }
-        let release = move |circuits: &Circuits| {
+        let release = move |circuits: &PerCircuit| {
             if let Some(x) = circuits.borrow_mut().iter_mut().find(|x| x.0 == circuit) {
                 x.1 -= 1;
             }
@@ -1450,7 +1480,7 @@ fn left(deadline: f64) -> u32 {
     (deadline - js_sys::Date::now()).clamp(1.0, f64::from(READ_MS)) as u32
 }
 
-async fn serve_one(s: DataStream, target: &Target, slot: &mut [u8; SLOT], circuits: &Circuits, circuit: u32) -> Result<(), String> {
+async fn serve_one(s: DataStream, target: &Target, slot: &mut [u8; SLOT], circuits: &PerCircuit, circuit: u32) -> Result<(), String> {
     let (mut r, mut w) = s.split();
     let mut short = [0u8; SHORT];
     // One deadline for everything the client sends (BW-1).

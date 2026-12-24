@@ -34,7 +34,7 @@ use ephem_channel::gateway::{self, Hosted};
 use ephem_channel::page::Served;
 use ephem_channel::{Cid, ipns};
 use ephem_crypto::{Identity, keyfile};
-use ephem_tor::web::{DataStream, Service, Snowflake, Tor, TorSlot, list, onion_address, sleep_ms, tor_log};
+use ephem_tor::web::{Circuits, DataStream, Service, Snowflake, Tor, TorSlot, list, onion_address, sleep_ms, tor_log};
 use futures::{AsyncReadExt, AsyncWriteExt};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -88,6 +88,8 @@ struct State {
     /// (`bind`) no longer replaces it.
     separate: bool,
     tor: TorSlot,
+    /// The circuits of this identity's reads; new ones with every identity.
+    circuits: Circuits,
     /// The owner's open channels.
     own: Vec<Own>,
     /// Owned channels online, by name (a reopened channel keeps its service and cell).
@@ -135,6 +137,7 @@ impl State {
         // Board mirrors and the deletions read here go too (BW-9, as channel mirrors, M-1).
         self.boards.forget();
         self.generation += 1;
+        self.circuits = Circuits::fresh();
     }
 
     /// The cell serving channel `name` (updated in place if it is online), holding `h`.
@@ -244,14 +247,21 @@ impl ChannelApp {
 
     /// As the chat's Tor mode (`tor.html`): Snowflake bridge lines (Appendix F.2), NAT hint, lab
     /// network (empty = real Tor), directory snapshot for a warm start.
-    pub fn tor_start(&self, bridges: &str, nat: &str, network_toml: &str, cache: &[u8]) -> Result<js_sys::Promise, JsValue> {
+    pub fn tor_start(&self, bridges: &str, nat: &str, network_toml: &str, cache: &[u8]) -> Result<(), JsValue> {
         let b = ephem_tor::bridge::parse(bridges);
         if !b.usable() {
             return Err(err("no usable snowflake bridge line"));
         }
         let sf = Snowflake { brokers: b.brokers, fingerprints: b.fingerprints, routes: b.routes, ice: b.ice, nat: if nat.is_empty() { "unknown".into() } else { nat.into() } };
         let tor = Rc::new(Tor::new(sf, network_toml, cache).map_err(err)?);
-        *self.st.borrow().tor.borrow_mut() = Some(tor.clone());
+        *self.st.borrow().tor.borrow_mut() = Some(tor);
+        Ok(())
+    }
+
+    /// Connects the client of [`Self::tor_start`]: resolves once Tor is up. After a rejection
+    /// (no Snowflake proxy was free, say) the page calls it again.
+    pub fn tor_connect(&self) -> Result<js_sys::Promise, JsValue> {
+        let tor = self.tor()?;
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             tor.bootstrap().await.map_err(err)?;
             Ok(JsValue::UNDEFINED)
@@ -283,7 +293,7 @@ impl ChannelApp {
             onion.fill(0);
             let ch = Channel::new(&sign, title, about, now);
             sign.fill(0);
-            ch.map_err(|e| err(format!("{e:?}")))?
+            ch.map_err(err)?
         };
         self.set_own(index, ch, now);
         Ok(())
@@ -304,7 +314,7 @@ impl ChannelApp {
             let root = rec.value.strip_prefix("/ipfs/").and_then(Cid::parse).filter(|r| roots.contains(r)).ok_or_else(|| err("the record does not match the CAR"))?;
             let ch = Channel::load(&sign, &root, &blocks, rec.sequence);
             sign.fill(0);
-            let ch = ch.map_err(|e| err(format!("{e:?}")))?;
+            let ch = ch.map_err(err)?;
             if rec.validity >= now + RECORD_VALIDITY_S - RESIGN_AFTER_S {
                 // Fresh enough: keep serving the stored record and blocks as they are.
                 drop(st);
@@ -346,7 +356,7 @@ impl ChannelApp {
             let own = st.own.iter().find(|o| o.index == index).ok_or_else(|| err("that channel is not open"))?;
             // Work on a copy: a refused change leaves the channel as it was.
             let mut copy = own.ch.clone();
-            f(&mut copy).map_err(|e| err(format!("{e:?}")))?;
+            f(&mut copy).map_err(err)?;
             copy
         };
         self.set_own(index, ch, now_s());
@@ -426,7 +436,7 @@ impl ChannelApp {
             st.launched += 1;
             format!("channel{}", st.launched)
         };
-        let svc = tor.launch(&nick, &onion_seed);
+        let svc = tor.launch(&nick, &onion_seed, true);
         onion_seed.fill(0);
         let svc = Rc::new(svc.map_err(err)?);
         let onion = svc.onion().to_owned();
@@ -586,7 +596,7 @@ impl ChannelApp {
             let base = e.head.clone().map(|head| Base { head, count: e.count });
             let ch = Channel::resume(&sign, &e.title, &e.about, e.created, e.mirrors.clone(), base, e.record_seq);
             sign.fill(0);
-            ch.map_err(|e| err(format!("{e:?}")))?
+            ch.map_err(err)?
         };
         self.set_own(index, ch, now_s());
         Ok(())
@@ -626,10 +636,11 @@ impl ChannelApp {
             return Err(err("not an onion address"));
         }
         let tor = self.tor()?;
+        let circuits = self.st.borrow().circuits;
         let onion = onion.to_owned();
         Ok(wasm_bindgen_futures::future_to_promise(async move {
-            for fresh in [false, true] {
-                if with_timeout(PROBE_MS, tor.connect(&onion, PORT, fresh)).await.is_ok() {
+            for c in [circuits, Circuits::fresh()] {
+                if with_timeout(PROBE_MS, tor.dial(&onion, PORT, c)).await.is_ok() {
                     return Ok(JsValue::TRUE);
                 }
             }
@@ -651,6 +662,7 @@ impl ChannelApp {
             }
         }
         let onions = onions_ok;
+        let circuits = self.st.borrow().circuits;
         if onions.is_empty() {
             return Err(err("no onion address to read from"));
         }
@@ -661,11 +673,12 @@ impl ChannelApp {
             // All addresses at once (the owner may be offline and a mirror up): the first to
             // deliver a valid state wins.
             for round in 0..READ_ROUNDS {
+                let c = if round == 0 { circuits } else { Circuits::fresh() };
                 let mut tries: futures::stream::FuturesUnordered<_> = onions
                     .iter()
                     .map(|onion| {
                         let (tor, name) = (tor.clone(), name.clone());
-                        Box::pin(async move { fetch_channel(&tor, &name, onion, min_seq as u64, round > 0).await.map_err(|e| format!("{onion}: {e}")) })
+                        Box::pin(async move { fetch_channel(&tor, &name, onion, min_seq as u64, c).await.map_err(|e| format!("{onion}: {e}")) })
                     })
                     .collect();
                 // The newest valid state wins, not the first (security audit M-3: a stale or
@@ -749,12 +762,17 @@ impl ChannelApp {
             st.launched += 1;
             format!("mirror{}", st.launched)
         };
-        let svc = Rc::new(tor.launch(&nick, &seed).map_err(err)?);
+        let svc = Rc::new(tor.launch(&nick, &seed, true).map_err(err)?);
         let onion = svc.onion().to_owned();
         let hosted = Rc::new(RefCell::new(hosted));
         wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), hosted.clone()));
         self.st.borrow_mut().mirrors.push(Mirror { name, onion: onion.clone(), hosted, seq: std::cell::Cell::new(reading.seq), _svc: svc });
         Ok(onion)
+    }
+
+    /// Stops mirroring channel `name` (its mirror onion goes down).
+    pub fn unmirror(&self, name: &str) {
+        self.st.borrow_mut().mirrors.retain(|m| m.name.to_text() != name);
     }
 }
 
@@ -947,8 +965,9 @@ async fn with_timeout<T>(ms: u32, f: impl std::future::Future<Output = Result<T,
 }
 
 /// One GET over a new Tor stream to `onion`; the body of a 200 response.
-async fn http_get(tor: &Tor, onion: &str, path: &str, fresh: bool) -> Result<Vec<u8>, String> {
-    let s = tor.connect(onion, PORT, fresh).await?;
+/// Also returns the circuits that worked (see `Tor::dial`), for the next request.
+async fn http_get(tor: &Tor, onion: &str, path: &str, circuits: Circuits) -> Result<(Vec<u8>, Circuits), String> {
+    let (s, circuits) = tor.dial(onion, PORT, circuits).await?;
     let (mut r, mut w) = s.split();
     w.write_all(&gateway::get(onion, path)).await.map_err(|e| e.to_string())?;
     w.flush().await.map_err(|e| e.to_string())?;
@@ -970,20 +989,19 @@ async fn http_get(tor: &Tor, onion: &str, path: &str, fresh: bool) -> Result<Vec
         }
         resp.extend_from_slice(&buf[..n]);
     }
-    gateway::parse_response(&resp).map(<[u8]>::to_vec).map_err(|e| format!("{e:?}"))
+    gateway::parse_response(&resp).map(|b| (b.to_vec(), circuits)).map_err(|e| format!("{e:?}"))
 }
 
-async fn fetch_channel(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, fresh: bool) -> Result<Reading, String> {
+async fn fetch_channel(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, circuits: Circuits) -> Result<Reading, String> {
     with_timeout(FETCH_TIMEOUT_MS, async {
-        let record = http_get(tor, onion, &format!("/ipns/{}?format=ipns-record", name.to_text()), fresh).await?;
+        let (record, circuits) = http_get(tor, onion, &format!("/ipns/{}?format=ipns-record", name.to_text()), circuits).await?;
         let rec = ipns::verify(name, &record, now_s()).map_err(|e| format!("record: {e:?}"))?;
         if rec.sequence < min_seq {
             return Err(format!("older than what we saw (sequence {} < {min_seq})", rec.sequence));
         }
         let root = rec.value.strip_prefix("/ipfs/").ok_or("record value")?;
-        // The record's circuit (a retry round's is fresh: the cached one may lead to a host
-        // instance that is gone).
-        let car_bytes = http_get(tor, onion, &format!("/ipfs/{root}?format=car"), fresh).await?;
+        // On the record's circuit: one rendezvous for the whole read.
+        let (car_bytes, _) = http_get(tor, onion, &format!("/ipfs/{root}?format=car"), circuits).await?;
         verified(name, &record, &car_bytes, min_seq)
     })
     .await

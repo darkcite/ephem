@@ -20,5 +20,9 @@ pub mod text;
 
 pub use error::ErrorCode;
 
-/// Protocol major version carried by every code and frame.
+/// Version of a contact card.
 pub const VERSION: u8 = 1;
+/// Version of the chat protocol, in every frame and in HELLO. 2 (2026-12-24): commitment in the
+/// contact handshake, session ids in HELLO, confirmed edits and deletes, padding. The versions
+/// cannot talk to each other; both sides say so (`E_PROTOCOL_MISMATCH`).
+pub const FRAME_VERSION: u8 = 2;

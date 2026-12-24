@@ -10,7 +10,7 @@
 // needs the passphrase once (the direct build cannot hand its identity across).
 import * as slots from './slots.js';
 import * as bridges from './bridges.js';
-import { avatar } from './ui.js';
+import { avatar, rowButton } from './ui.js';
 
 // Readers without Tor: channels mirrored to public IPFS (§D.6.3).
 const GATEWAY = 'https://trustless-gateway.link';
@@ -71,6 +71,11 @@ export function channelApp() {
 /** The follow list, boards included (`k: 'board'`; their rows are boards.js's). */
 /** Resolves once the channels' Tor client is up (boards read and post over it). */
 export const torIsUp = () => torUp;
+/** The label of the identity that owns channels and boards here ('' when none is signed in): the
+ *  chats' identity, or the separate one signed in under “New channel”. */
+export const ownerLabel = () => ch?.label() || '';
+/** What a channel or board page says while its first read runs. */
+export const READING = 'Reading through Tor…';
 export const followList = () => follows;
 export const saveFollowList = () => saveFollows();
 export function setBoardsHook(f, open, link) {
@@ -119,6 +124,8 @@ export function torReady() {
 
 /** The chat identity changed (sign-in, sign-out, a new saved identity). */
 let boundTo = null;                  // the chat identity last handed to the channels
+/** Whether the channels hold the chats' saved identity. Not yet while a sign-in waits for its lock. */
+export const identityBound = () => !!boundTo && boundTo === ctx.app.lock_name();
 export function onIdentity() {
   if (!ctx) return;
   // Called on every return to the Chats tab: act only when the identity really changed.
@@ -206,16 +213,32 @@ async function loadEngine() {
   // The user's bridges when signed in (Appendix F.2), else the Tor Project's Snowflake.
   const saved = ctx.app.identity_label() ? ctx.app.section(0x05) : '';
   const lines = lab?.bridges || (saved ? bridges.effective(saved) : bridges.DEFAULT_BRIDGES);
-  ch.tor_start(lines, lab?.nat || '', lab?.network || '', new Uint8Array()).then(() => {
-    $('ch-state').textContent = 'Tor ready.';
-    torReady();
-  }, (e) => {
-    $('ch-state').textContent = `Tor failed: ${e?.message || e}`;
-    ctx.setStatus('Tor failed', 'bad');
-  });
+  ch.tor_start(lines, lab?.nat || '', lab?.network || '', new Uint8Array());
+  connectTor();
   $('ch-state').textContent = 'Starting Tor…';
   await scanOwned();
   return ch;
+}
+
+/** Direct mode: connects the Tor part, again every 5 s until it works. */
+async function connectTor() {
+  try {
+    await ch.tor_connect();
+    $('ch-state').textContent = 'Tor ready.';
+    torReady();
+  } catch (e) {
+    $('ch-state').textContent = `Tor failed: ${e?.message || e}. Ephem keeps trying while this tab is open.`;
+    ctx.setStatus('Tor failed', 'bad');
+    torFailed();
+    setTimeout(connectTor, 5_000);
+  }
+}
+
+/** Tor could not connect: a page that waits for it says so (it loads by itself once Tor is up). */
+export function torFailed() {
+  for (const id of ['r-source', 'bd-source']) {
+    if ($(id).textContent === READING) $(id).textContent = 'Tor cannot connect right now. Ephem keeps trying, and this page loads by itself once it is through.';
+  }
 }
 
 // Once Tor is up: owned channels online, stored mirrors served, followed channels refreshed.
@@ -294,14 +317,19 @@ function loadFollows() {
   if (ctx.app.identity_label()) {
     try { follows = JSON.parse(ctx.app.section(TLV_FOLLOWS) || '[]'); } catch { follows = []; }
   } else follows = ramFollows;
+  savedSet = JSON.stringify(follows.map(({ n, m }) => [n, !!m]));
 }
 
+let savedSet = '';                    // who is followed or mirrored, as last saved
 async function saveFollows() {
+  const set = JSON.stringify(follows.map(({ n, m }) => [n, !!m]));
+  const matters = set !== savedSet;   // else only versions and addresses a refresh learnt
+  savedSet = set;
   // Only what identifies a channel and what was seen; posts are re-read.
   const list = follows.map(({ n, o, s, t, seen, m, k }) => ({ n, o, s, t, seen, m, k }));
   if (ctx.app.identity_label()) {
     // A refused section (over 64 KiB) is said, not dropped (BF-3: nothing would be saved).
-    if (ctx.app.set_section(TLV_FOLLOWS, JSON.stringify(list)) === 0) await ctx.persist();
+    if (ctx.app.set_section(TLV_FOLLOWS, JSON.stringify(list)) === 0) await ctx.persist(matters);
     else ctx.error('The list of channels and boards you follow is too large to save in your key file: unfollow some.');
   } else ramFollows = follows;
   renderFollows();
@@ -328,7 +356,7 @@ function renderFollows() {
       b.textContent = String(f.fresh);
       li.append(b);
     }
-    li.onclick = () => { ctx.setTab('follow'); showReader(f.n, f.o); };
+    rowButton(li, () => { ctx.setTab('follow'); showReader(f.n, f.o); });
     ul.append(li);
   }
   $('follows-empty').hidden = follows.length > 0;
@@ -447,12 +475,13 @@ async function showReader(n, onions) {
   $('b-follow').onclick = () => follow(n, onions);
   $('b-unfollow').onclick = () => unfollow(n);
   $('b-mirror').onclick = () => startMirror(n, onions);
+  $('b-unmirror').onclick = () => stopMirror(n);
   const cached = readings.get(n);
   if (cached) showReading(n, cached, 'through Tor');
   else {
     $('r-title').textContent = f?.t || 'Channel';
     $('r-about').textContent = '';
-    $('r-source').textContent = 'Reading through Tor…';
+    $('r-source').textContent = READING;
     $('r-posts').replaceChildren();
   }
   renderFollows();
@@ -463,6 +492,8 @@ async function read(n, onions) {
   ctx.setStatus('reading through Tor');
   if (!onions.length) {
     ctx.error('This channel link names no onion address to read from.');
+    ctx.setStatus('no address', 'bad');
+    $('r-source').textContent = 'Not read: the link names no onion address.';
     $('gateway-warn').hidden = false;
     return;
   }
@@ -484,6 +515,7 @@ async function read(n, onions) {
     ctx.setStatus('unreachable', 'bad');
     if (current?.read === n) {
       ctx.error(`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
+      if (!readings.has(n)) $('r-source').textContent = 'Not read: nobody serving this channel answered.';
       $('gateway-warn').hidden = false;
     }
   }
@@ -543,7 +575,8 @@ async function follow(n, onions) {
 }
 
 async function unfollow(n) {
-  if (!confirm('Stop following this channel? A mirror of it stops too (at the next reload).')) return;
+  if (!confirm('Stop following this channel? A mirror of it stops too.')) return;
+  await stopMirror(n);
   follows = follows.filter((f) => f.n !== n);
   await saveFollows();
   $('b-follow').hidden = false;
@@ -562,6 +595,21 @@ function mirrorSeed(n) {
   const seed = crypto.getRandomValues(new Uint8Array(32));
   try { localStorage.setItem(key, Array.from(seed, (b) => b.toString(16).padStart(2, '0')).join('')); } catch { /* as above */ }
   return seed;
+}
+
+/** Takes this tab's mirror of channel `n` offline and forgets its stored copy. */
+async function dropMirror(n) {
+  ch?.unmirror(n);
+  try { await (await (await navigator.storage.getDirectory()).getDirectoryHandle('mirrors')).removeEntry(n, { recursive: true }); } catch { /* none stored */ }
+}
+
+async function stopMirror(n) {
+  await dropMirror(n);
+  const f = follows.find((x) => x.n === n);
+  if (f) f.m = false;
+  await saveFollows();
+  $('mirror-note').hidden = true;
+  $('b-mirror').hidden = false;
 }
 
 async function serveMirror(f, r) {
@@ -614,8 +662,7 @@ const linkFor = (o, v) => `${linkBase()}#c=${o.n}&o=${[o.onion, ...(v?.mirrors |
 // The channels this identity owns: every index whose channel is in the store (no list to keep).
 async function scanOwned() {
   const found = [];
-  let label = '';
-  try { label = ch.label(); } catch { /* not signed in */ }
+  const label = ownerLabel();
   if (!label) {
     owned = found;
     return renderOwned();
@@ -654,7 +701,7 @@ function renderOwned() {
     li.querySelector('b').textContent = o.t || `Channel ${o.i}`;
     avatar(li, o.t || o.n);
     li.querySelector('.sub').textContent = o.restoring ? 'restoring from your other device…' : o.away ? 'written by your other device' : REACH[r] || 'offline';
-    li.onclick = () => { ctx.setTab('own'); showOwner(o.i); };
+    rowButton(li, () => { ctx.setTab('own'); showOwner(o.i); });
     ul.append(li);
   }
   $('owns-empty').hidden = owned.length > 0;
@@ -745,8 +792,7 @@ async function change(o, fn) {
 
 /** Who owns new channels here, and whether a sign-in is needed first. */
 function renderIdentityNote() {
-  let label = '';
-  try { label = ch.label(); } catch { /* none */ }
+  const label = ownerLabel();
   const chatId = ctx.app.identity_label();
   const separate = !!$('signin').dataset.separate;
   $('signin').hidden = !!label && !separate;
@@ -792,6 +838,7 @@ async function signIn() {
     delete $('signin').dataset.separate;
     resetVault();
     await scanOwned();
+    boardsHook?.();
     for (const o of owned) serveOwned(o);
     syncVault();
     if (owned.length) showOwner(owned[0].i);
@@ -805,10 +852,12 @@ const nextIndex = () => { for (let i = 0; i < MAX_OWNED; i++) if (!owned.some((o
 
 async function create() {
   if (!$('c-understood').checked) return ctx.error('Please confirm that you understand the warnings.');
+  const title = $('i-title').value.trim();
+  if (!title) return ctx.error('A channel needs a title.');
   const i = nextIndex();
   if (i < 0) return ctx.error(`At most ${MAX_OWNED} channels per identity.`);
   try {
-    ch.create(i, $('i-title').value.trim(), $('i-about').value.trim());
+    ch.create(i, title, $('i-about').value.trim());
     const o = { i, n: ch.channel_name(i), t: '', onion: '' };
     await navigator.storage.persist?.().catch(() => false);
     await store('channels', o.n, ch.car(i), ch.record(i));
@@ -1205,7 +1254,7 @@ function wire() {
   $('b-ch-separate').onclick = () => { $('signin').dataset.separate = '1'; renderIdentityNote(); };
   $('b-create').onclick = create;
   $('i-import').onchange = importBackup;
-  $('b-copy').onclick = () => navigator.clipboard?.writeText($('o-link').value).catch(() => {});
+  $('b-copy').onclick = () => ctx.copyField($('o-link'), $('b-copy'));
   $('b-export').onclick = () => { const o = own(); if (o) { ctx.download(ch.car(o.i), 'channel.car'); ctx.download(ch.record(o.i), 'record.bin'); } };
   $('b-takeover').onclick = () => syncVault(true);
   $('b-mirrors').onclick = () => { const o = own(); if (o) change(o, () => ch.set_mirrors(o.i, $('i-mirrors').value)); };

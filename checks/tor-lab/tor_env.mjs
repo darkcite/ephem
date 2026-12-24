@@ -96,9 +96,8 @@ export async function torReady(page, who) {
     last = s;
   }, 10_000);
   try {
-    await page.waitForFunction(() => /Reachable through Tor|Tor failed/.test(document.querySelector('#tor-state')?.textContent), null, { timeout: T });
+    await page.waitForFunction(() => /Reachable through Tor/.test(document.querySelector('#tor-state')?.textContent), null, { timeout: T });
     const s = await page.textContent('#tor-state');
-    if (/Tor failed/.test(s)) throw new Error(`${who}: ${s}`);
   } finally {
     clearInterval(tick);
   }

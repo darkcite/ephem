@@ -74,6 +74,9 @@ impl std::fmt::Debug for TorTls {
 
 impl Default for TorTls {
     fn default() -> Self {
+        // Deprecated for having no post-quantum key exchange; the other provider (aws-lc) is C that
+        // does not build for the browser.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let algs = provider.signature_verification_algorithms;
         let mut config = rustls::ClientConfig::builder_with_provider(provider)

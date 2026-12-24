@@ -15,14 +15,15 @@ import * as bridges from './bridges.js';
 import * as channels from './channels.js';
 import * as boards from './boards.js';
 import * as perf from './perf.js';
-import { avatar } from './ui.js';
+import { avatar, rowButton } from './ui.js';
 
 const TOR = document.documentElement.dataset.mode === 'tor';
 let App, qr_svg_path, mod;
 
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
-  REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28 };
+  REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
+  RESTARTED: 29, MISSED: 30 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, LEN: 24 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
@@ -47,7 +48,7 @@ const MESSAGES = {
   E_ANSWER_MISMATCH: 'This answer does not belong to any invite open in this tab. Open it in the tab that created the invite.',
   E_INVALID_ROOM: 'This reconnect code belongs to a chat that is not open here.',
   E_AUTH_FAILED: 'This reconnect code was made by someone else, not by your peer.',
-  E_PROTOCOL_MISMATCH: 'Your peer uses an incompatible version of Ephem.',
+  E_PROTOCOL_MISMATCH: 'You and your peer run different versions of Ephem. Both of you: reload the page and tap Update if it is offered, then try again.',
   E_CRYPTO_FAILED: 'The encrypted handshake failed. The codes may have been altered.',
   E_SAS_REJECTED: 'You reported that the safety codes differ. The chat was closed: the exchange may have been intercepted.',
   E_NO_DIRECT_PATH: 'No direct path between you and your peer. Ephem never uses a relay. Common causes: a VPN such as WARP, or strict NATs on both sides. Try another network (e.g. mobile data), or LAN only on the same Wi-Fi.',
@@ -67,6 +68,10 @@ const MESSAGES = {
   E_ROOM_DISPOSED: 'The owner closed the room. Nothing was stored.',
   E_NOT_OWNER: 'Only the room owner can do that.',
 };
+// The same codes in Tor mode, where they mean something else.
+const TOR_MESSAGES = {
+  E_ICE_FAILED: 'Their Ephem did not take this connection. An invite: it was already used, cancelled or has expired; ask for a new one. A contact: they must be signed in with you in their contacts (adding someone works one way; send them your contact card or an invite). Both of you also need the current version of Ephem (tap Update if it is offered).',
+};
 // In a room, a member's link to the owner ending means the room is gone for it.
 const ROOM_MESSAGES = { E_PEER_OFFLINE: 'E_ROOM_DISPOSED', E_NOT_PERMITTED: 'You were removed from the room. Nothing was stored.' };
 
@@ -77,7 +82,11 @@ let wasm, app;
 let metaPtr = 0;               // event side-channel block (never moves: boxed at start)
 let scanStop = null;
 let torReady = false;
-let lockRelease = null;        // releases the Web Lock of the saved identity in use (§7.2)
+let torStarted = false, torCustom = false; // Tor runs, on the user's own bridges
+let torSince = 0; // when Tor was started
+let torDown = false; // the last start failed; it is tried again
+let lockHeld = null;           // { name, release, done }: the Web Lock of the saved identity in use (§7.2)
+let leaving = false;           // a page change the user already agreed to: no second question
 let updateWorker = null;
 
 const later = (fn) => queueMicrotask(fn);
@@ -116,6 +125,7 @@ class Chat {
     this.readSent = 0;
     this.typingTimer = 0;
     this.pathText = '';
+    this.lost = false;            // the path is gone; a reconnect may bring it back
     this.cardRequest = false;     // came through our contact card: ask first (§28.4)
     this.transferring = null;     // identity transfer (§7.6): 'receiver' | 'sender'
     this.xferDone = false;
@@ -127,7 +137,7 @@ class Chat {
     this.deliveredBy = new Map(); // room member index → cumulative delivered seq of our messages
     this.removedByMe = new Set(); // owner: members just removed
     this.msgs = new Map();        // '<sender>:<seq>' → { li, body, tick, text, meta, sender, seq, mine }
-    this.visibleTheirs = new Set();
+    this.visibleTheirs = new Set(); // messages of others on screen, not reported to Rust yet
     wire(this);
   }
 
@@ -178,10 +188,25 @@ function display(c) {
   c.unread = 0;
   setTab('chats');
   showPane('chat-slot');
+  toBottom(); // the pane scrolls, not the chat: another page has moved it
   setStatus(c.label, c.cls);
   renderList();
   later(() => flushRead(c));
 }
+
+/** Whether chat `c` is what the user looks at (not Settings, another tab or a phone's list). */
+const onScreen = (c) => c === shown && tab === 'chats' && !$('chat-slot').hidden && (!phone() || document.body.classList.contains('pane-open'));
+
+/** The chat's line in the list: its newest message as it is now (edited, deleted or expired). */
+function renderPreview(c) {
+  const m = c.msgs.get([...c.$('log').querySelectorAll('li[data-key]')].at(-1)?.dataset.key);
+  c.preview = c.cardRequest ? 'Wants to connect' : !m ? '' : m.deleted ? m.body.textContent : `${m.mine ? 'You: ' : c.room ? c.nameOf(m.sender) + ': ' : ''}${m.text.slice(0, 60)}`;
+  renderList();
+}
+
+/** What the chip says about Tor when no chat is on screen. */
+const torChip = () => (torReady ? ['Tor ready', 'ok'] : torDown ? ['Tor failed', 'bad'] : [torStarted ? 'starting Tor' : 'Tor waits for bridges', '']);
+const TOR_WAITS = 'Tor waits for your own bridges: sign in with your identity, or set them in Settings → Tor connection.';
 
 /** Back to the Chats home (new chat, identity, contacts, settings). */
 function home() {
@@ -189,7 +214,7 @@ function home() {
   shown = null;
   setTab('chats');
   showPane('v-start');
-  setStatus(TOR ? (torReady ? 'Tor ready' : 'starting Tor') : 'ready', torReady ? 'ok' : '');
+  setStatus(...(TOR ? torChip() : ['ready', '']));
   renderIdentity();
   renderList();
 }
@@ -246,8 +271,12 @@ function setStatus(label, cls = '') {
   $('status').className = 'pill status ' + cls;
 }
 
+const explain = (name) => (TOR && !torStarted && name === 'E_TOR_UNAVAILABLE' && TOR_WAITS) || (TOR && TOR_MESSAGES[name]) || MESSAGES[name] || name;
 function error(name) {
-  $('error').textContent = MESSAGES[name] || name;
+  // On a phone's list the pane is not on screen, and the message would not be either.
+  const list = phone() && !document.body.classList.contains('pane-open');
+  $(list ? 'side' : 'pane').prepend($('error'));
+  $('error').textContent = explain(name);
   $('error').hidden = false;
   $('error').title = 'Tap to dismiss';
 }
@@ -271,7 +300,7 @@ function renderList() {
       n.textContent = String(c.unread);
       li.append(n);
     }
-    li.onclick = () => display(c);
+    rowButton(li, () => display(c));
     ul.append(li);
   }
   $('chats-empty').hidden = chats.size > 0;
@@ -287,7 +316,12 @@ function renderList() {
 const notifyOn = () => { try { return localStorage.getItem('ephem-notify') === '1'; } catch { return false; } };
 function notify(title) {
   if (!notifyOn() || !document.hidden || !('Notification' in globalThis) || Notification.permission !== 'granted') return;
-  try { new Notification(title, { tag: 'ephem', silent: false }); } catch { /* not in this context */ }
+  // Through the service worker: Android has no `new Notification()`. `renotify`: a second message
+  // rings again although it replaces the first notification.
+  const o = { tag: 'ephem', renotify: true, silent: false, icon: 'icons/icon-192.png' };
+  const plain = () => { try { new Notification(title, { tag: o.tag, silent: false }); } catch { /* not in this context */ } };
+  if (!navigator.serviceWorker?.controller) return plain();
+  navigator.serviceWorker.ready.then((r) => r.showNotification(title, o)).catch(plain);
 }
 
 // In-app notices (docs/P2P-CHAT.md F.6): something happened out of view (another chat, a
@@ -359,6 +393,7 @@ function renderCodeBox(box, kind, code) {
 }
 
 function renderExposure(c) {
+  if (TOR) return; // nobody sees an address
   const lines = [...new Set(A(c).exposure().trim().split('\n').filter(Boolean))]; // one IP may appear with several ports
   const pretty = lines.map((l) => (l.startsWith('v6') ? 'IPv6 ' : 'IPv4 ') + l.slice(3));
   const box = c.$('exposure');
@@ -427,11 +462,14 @@ function quoteText(c, sender, seq) {
   return `${c.nameOf(sender)}: ${m.text.slice(0, 80)}`;
 }
 
+const ttlLabel = (ttl) => (ttl ? `⏱ ${TTL_SHORT[ttl] || ttl + 's'}` : '');
+
 function addMessage(c, sender, seq, body, ttl, reply) {
   const mine = sender === c.myIdx;
   const li = document.createElement('li');
   li.className = mine ? 'me' : 'them';
   li.dataset.key = keyOf(sender, seq);
+  li.tabIndex = 0; // Enter opens its menu (see `wire`)
   if (c.room && !mine) {
     const who = document.createElement('span');
     who.className = 'who';
@@ -451,7 +489,7 @@ function addMessage(c, sender, seq, body, ttl, reply) {
   li.append(b);
   const meta = document.createElement('span');
   meta.className = 'meta';
-  meta.textContent = ttl ? `⏱ ${TTL_SHORT[ttl] || ttl + 's'}` : '';
+  meta.textContent = ttlLabel(ttl);
   li.append(meta);
   let tick = null;
   if (mine) {
@@ -464,23 +502,24 @@ function addMessage(c, sender, seq, body, ttl, reply) {
   const reacts = document.createElement('span');
   reacts.className = 'reacts';
   li.append(reacts);
-  const m = { li, body: b, tick, meta, reacts, text: body, sender, mine, seq, deleted: false, level: 0, reactions: new Map(), sentAt: mine ? performance.now() : 0 };
+  const m = { li, body: b, tick, meta, reacts, text: body, sender, mine, seq, ttl, deleted: false, level: 0, reactions: new Map(), sentAt: mine ? performance.now() : 0 };
   c.msgs.set(li.dataset.key, m);
   const follow = c === shown && (mine || atBottom());
   c.$('log').append(li);
   if (follow) toBottom();
-  if (!mine && !c.room) io.observe(li);
+  // 1:1: read receipts and self-destruct. Rooms have no receipts, but a timer starts when the
+  // message was seen there too (§11.7).
+  if (!mine && (!c.room || ttl)) io.observe(li);
   if (mine && c.room) roomTick(c, m);
-  c.preview = `${mine ? 'You: ' : c.room ? c.nameOf(sender) + ': ' : ''}${body.slice(0, 60)}`;
   c.at = Date.now();
-  if (!mine && (c !== shown || tab !== 'chats' || document.hidden)) {
-    if (c !== shown) c.unread++;
-    if (c !== shown || tab !== 'chats') {
+  if (!mine && (!onScreen(c) || document.hidden)) {
+    if (!onScreen(c)) {
+      c.unread++;
       notice(`chat:${c.id}`, c.room ? `${c.nameOf(sender)} in ${c.title}` : c.title, (n) => (n === 1 ? 'New message' : `${n} new messages`), () => display(c));
     }
     notify(`New message in Ephem${c.room ? ' (room)' : ''}`);
   }
-  renderList();
+  renderPreview(c);
   return m;
 }
 
@@ -518,22 +557,38 @@ function markDeleted(c, key, label) {
   m.li.classList.add('deleted');
   m.body.textContent = label;
   m.meta.textContent = '';
-  m.li.querySelector('.acts')?.remove();
-  refreshQuotes(c, key);
+  forgetText(c, m);
+}
+
+/** Message `m` has no text any more: neither has its menu, its quotes, the reply bar or the list. */
+function forgetText(c, m) {
+  for (const x of m.li.querySelectorAll('.acts, .picker')) x.remove();
+  if (c.composing?.sender === m.sender && c.composing.seq === m.seq) stopComposing(c);
+  refreshQuotes(c, m.li.dataset.key);
+  renderPreview(c);
+}
+
+/** Message `m` was edited, by us or by its sender. */
+function setEdited(c, m, t) {
+  m.text = m.body.textContent = t;
+  m.meta.textContent = `${ttlLabel(m.ttl)} edited`.trim();
+  refreshQuotes(c, m.li.dataset.key);
+  renderPreview(c);
 }
 
 function removeMessage(c, key) {
   const m = c.msgs.get(key);
   if (!m) return;
   io.unobserve(m.li);
+  c.visibleTheirs.delete(m);
   m.li.remove();
   c.msgs.delete(key);
-  refreshQuotes(c, key);
+  forgetText(c, m);
 }
 
 function toggleActions(c, m) {
   const old = m.li.querySelector('.acts');
-  for (const a of c.root.querySelectorAll('.log .acts')) a.remove();
+  for (const a of c.root.querySelectorAll('.log .acts, .log .picker')) a.remove();
   if (old || m.deleted) return;
   const acts = document.createElement('div');
   acts.className = 'acts';
@@ -545,7 +600,8 @@ function toggleActions(c, m) {
     acts.append(b);
   };
   const observer = c.room?.role === 2;
-  if (!observer) {
+  // `old`: the peer restarted since and does not have the message any more.
+  if (!observer && !m.old) {
     add('Reply', () => startComposing(c, 'reply', m));
     add('React', () => showPicker(c, m));
   }
@@ -554,6 +610,7 @@ function toggleActions(c, m) {
   add(m.mine ? 'Delete for everyone' : 'Delete for me', () => deleteMessage(c, m, false));
   add('Copy', () => navigator.clipboard?.writeText(m.text).catch(() => {}));
   m.li.append(acts);
+  if (document.activeElement === m.li) acts.firstChild.focus();
 }
 
 // One reaction per person per message; the latest wins, empty removes (§11.7).
@@ -581,20 +638,23 @@ function showPicker(c, m) {
       const emoji = e === '✕' ? '' : e;
       const n = writeText(emoji);
       const r = A(c).react(m.sender, m.seq, n);
-      if (r < 0) return error(errName(r));
+      if (r < 0) return refused(r);
       m.reactions.set(c.myIdx, emoji);
       renderReactions(c, m);
     };
     picker.append(b);
   }
   m.li.append(picker);
+  picker.firstChild.focus({ preventScroll: true });
 }
 
 // "Anything that renders as more than one grapheme is rejected" (§11.7).
 const oneGrapheme = (s) => !s || !globalThis.Intl?.Segmenter || [...new Intl.Segmenter().segment(s)].length === 1;
 
 function startComposing(c, mode, m) {
-  c.composing = { mode, sender: m.sender, seq: m.seq };
+  stopComposing(c);
+  // An edit borrows the field: what was being written comes back after it.
+  c.composing = { mode, sender: m.sender, seq: m.seq, draft: mode === 'edit' ? c.$('t-msg').value : null };
   c.$('composing-text').textContent = mode === 'edit' ? 'Editing your message' : 'Reply to ' + quoteText(c, m.sender, m.seq);
   c.$('composing').hidden = false;
   if (mode === 'edit') c.$('t-msg').value = m.text;
@@ -602,8 +662,10 @@ function startComposing(c, mode, m) {
 }
 
 function stopComposing(c) {
+  if (c.composing?.mode === 'edit') c.$('t-msg').value = c.composing.draft;
   c.composing = null;
   c.$('composing').hidden = true;
+  c.$('composing-text').textContent = '';
 }
 
 // Ours: for everyone. Someone else's: for me only, or for everyone by the room owner.
@@ -613,18 +675,55 @@ function deleteMessage(c, m, moderate) {
     return removeMessage(c, m.li.dataset.key);
   }
   const r = A(c).delete(m.sender, m.seq);
-  if (r < 0) return error(errName(r));
+  if (r < 0) return refused(r);
   markDeleted(c, m.li.dataset.key, m.mine ? 'You deleted this message' : 'You removed this message');
 }
 
 // Read receipts: a message counts as read when it is on screen and the page is visible (§11.7).
 function flushRead(c) {
   if (!c || c !== shown || document.hidden || !c.visibleTheirs.size) return;
-  const max = Math.max(...c.visibleTheirs);
+  let max = 0;
+  for (const m of c.visibleTheirs) {
+    if (c.room || m.old) {
+      // Only its own timer: no receipt, and nothing about the messages before it.
+      A(c).seen(m.sender, m.seq);
+      io.unobserve(m.li);
+    } else {
+      max = Math.max(max, m.seq);
+    }
+  }
+  c.visibleTheirs.clear();
   if (max > c.readSent) {
     c.readSent = max;
     A(c).mark_read(max);
   }
+}
+
+// The peer behind member index `from` reloaded its tab (same key, a new session): it lost the
+// chat and numbers its messages from 1 again. Its old ones move out of the way (seq + `shift`, as
+// in Rust), so a new message never takes an old one's edits, reactions or place.
+function peerRestarted(c, from, shift) {
+  const old = [...c.msgs.values()].filter((m) => m.sender === from && !m.mine);
+  for (const m of old) {
+    const key = m.li.dataset.key;
+    m.seq += shift;
+    m.old = true;
+    m.li.dataset.key = keyOf(from, m.seq);
+    m.li.querySelector('.acts')?.remove();
+    c.msgs.delete(key);
+    for (const q of c.root.querySelectorAll(`.quote[data-ref="${key}"]`)) q.dataset.ref = m.li.dataset.key;
+  }
+  for (const m of old) c.msgs.set(m.li.dataset.key, m);
+  if (c.composing?.sender === from) stopComposing(c);
+  if (!c.room) c.readSent = 0;
+  let line = `${c.room ? c.nameOf(from) : 'Your peer'} restarted Ephem: the messages above are gone on their side.`;
+  // Their new tab shows a new safety code; ours stays that of the first connection. Comparing
+  // the two would look like an attack.
+  if (!c.room && !c.$('sas').hidden) {
+    c.$('sas').hidden = true;
+    line += ' The safety code was not confirmed and can no longer be compared here: start a new chat to compare codes.';
+  }
+  sysLine(c, line);
 }
 
 // ---- events from Rust ----------------------------------------------------------------------
@@ -638,8 +737,12 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
   // Events of the tab, not of a chat.
   if (kind === EV.TOR) return torEvent(num, text(ptr, len));
   if (kind === EV.ERROR) return error(text(ptr, len));
-  if (kind === EV.CARD && num === 2) return later(persist);
+  if (kind === EV.CARD && num === 2) return later(persist); // our own card changed
   const c = ensureChat(mv.getUint8(META.CHAT));
+  if (kind === EV.CARD && num === 3) { // the first connection through somebody's card
+    if (c) sysLine(c, 'You came through their contact card, so they are asked first: they see your messages only after they accept.');
+    return later(persist);
+  }
   if (!c) return;
   // A chat that started without the user (a contact or card dial): on screen if nothing else
   // is (the Chats home, or a chat that ended).
@@ -670,11 +773,17 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
           hideRoomInvite(c);
           sysLine(c, 'Someone answered your invite. Admitting them to the room…');
         }
+        if (c.room.owner && resumed) {
+          c.$('resume').hidden = true;
+          c.status('room open', 'ok');
+        }
         later(() => renderRoom(c));
         break;
       }
       c.status('connected', 'ok');
       c.codeExpires = 0;
+      if (c === shown) $('error').hidden = true; // about a code before this one
+      c.lost = false;
       if (resumed) {
         c.$('resume').hidden = true;
         c.$('b-redial').hidden = true;
@@ -715,6 +824,14 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       break;
     }
+    case EV.RESTARTED:
+      peerRestarted(c, from, num);
+      break;
+    case EV.MISSED:
+      sysLine(c, num
+        ? `${c.nameOf(from)} receives messages again, but missed ${num} of yours.`
+        : `${c.nameOf(from)} has too many messages waiting: they miss your new ones until they catch up.`);
+      break;
     case EV.HELLO: {
       if (c.transferring) break;
       if (!primary(c, from)) {
@@ -783,12 +900,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     case EV.EDITED: {
       const m = c.msgs.get(keyOf(from, num));
-      if (m && !m.deleted) {
-        m.text = text(ptr, len);
-        m.body.textContent = m.text;
-        m.meta.textContent = 'edited';
-        refreshQuotes(c, m.li.dataset.key);
-      }
+      if (m && !m.deleted) setEdited(c, m, text(ptr, len));
       break;
     }
     case EV.DELETED: {
@@ -826,7 +938,13 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         later(() => renderRoom(c));
         break;
       }
+      if (TOR && !c.open) {
+        // A first dial that did not get through yet: it is dialled again.
+        c.status('connecting via Tor');
+        break;
+      }
       c.status('disconnected', 'bad');
+      c.lost = true;
       c.$('peer-state').textContent = c.room ? 'owner unreachable' : '';
       if (TOR) {
         // No reconnect codes over Tor: whoever dialled dials the onion again (§28.5); the host
@@ -847,8 +965,13 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         later(() => renderRoom(c));
         break;
       }
+      // The core ends a chat nobody reconnected in time with the same code as one the peer left.
+      if (c.rejected) break; // our own report, already on screen
+      const why = name === 'E_SAS_REJECTED' ? 'Your peer reported that the safety codes differ. The chat was closed: the exchange may have been intercepted. Compare the codes over another channel before you try again.'
+        : name === 'E_PEER_OFFLINE' && c.lost && !c.room ? 'Nobody reconnected in time, so the chat ended. Nothing was stored.'
+          : c.room ? ROOM_MESSAGES[name] || name : name;
       c.status('closed', 'bad');
-      if (!c.xferDone) later(() => ended(c, c.room ? ROOM_MESSAGES[name] || name : name));
+      if (!c.xferDone) later(() => ended(c, why));
       break;
     }
     case EV.ROOM:
@@ -862,7 +985,8 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     case EV.REDIAL: {
       // Attempt `num` to reach the peer's onion again; `text`: why the last one failed.
       const why = text(ptr, len);
-      if (c.open) c.$('peer-state').textContent = `reconnecting… attempt ${num}${why ? ` (last: ${why.slice(0, 80)})` : ''}`;
+      if (c.open) c.$('peer-state').textContent = `reconnecting… attempt ${num}${num > 2 ? '. Their tab may be closed: a reloaded tab cannot continue this chat' : ''}${why ? ` (last: ${why.slice(0, 80)})` : ''}`;
+      else c.$('note-text').textContent = `Not reached yet: attempt ${num}. Their Ephem must be open in Tor mode (a contact also needs to be signed in, with you in their contacts). It keeps trying; Cancel stops it.`;
       break;
     }
     case EV.CARD:
@@ -889,16 +1013,20 @@ function renderReach() {
 function torEvent(num, t) {
   if (num === 2) {
     torReady = true;
+    torDown = false;
     later(saveTorCache);
     later(() => channels.torReady());
     torOnion = t;
     renderReach();
     // The chip shows the chat on screen; anywhere else, Tor's state.
-    if (!shown) setStatus('Tor ready', 'ok');
+    if (!shown) setStatus(...torChip());
+    for (const c of chats.values()) if (c.inviting && !c.open && !c.over) c.status('waiting for peer');
   } else if (num === 3) {
-    $('tor-state').textContent = `Tor failed: ${t}`;
-    if (!shown) setStatus('Tor failed', 'bad');
-    error('E_TOR_UNAVAILABLE');
+    $('tor-state').textContent = `Tor failed: ${t}. Ephem keeps trying while this tab is open.`;
+    if (!torDown) error('E_TOR_UNAVAILABLE'); // said once, not at every try
+    torDown = true;
+    if (!shown) setStatus(...torChip());
+    channels.torFailed();
   }
 }
 
@@ -917,7 +1045,9 @@ function showCode(c, kind, code) {
   renderCodeBox(c.root.querySelector('#v-code .codebox'), kind, code);
   c.$('answer-box').hidden = kind !== 1;
   c.title = c.transferring ? 'Identity transfer' : kind === 1 || kind === 5 ? 'Invite (waiting)' : 'Answer (waiting)';
-  c.status(kind === 1 ? 'waiting for answer' : 'waiting for peer');
+  // Over Tor nobody reaches the invite before Tor is up (torEvent says when it is).
+  c.status(kind === 1 ? 'waiting for answer' : kind === 5 && !torReady ? torChip()[0] : 'waiting for peer');
+  c.inviting = kind === 5;
   c.show('v-code');
 }
 
@@ -1079,6 +1209,13 @@ function endTransfer(c) {
   closeChat(c);
 }
 
+/** “They differ”: the peer is told why, and the chat ends on both sides. */
+function rejectCodes(c) {
+  c.rejected = true;
+  later(() => { if (app.select(c.id)) app.reject_sas(); });
+  ended(c, 'E_SAS_REJECTED');
+}
+
 function ended(c, name) {
   if (!chats.has(c.id)) return;
   c.transferring = null;
@@ -1095,7 +1232,7 @@ function ended(c, name) {
   c.visibleTheirs.clear();
   c.$('log').replaceChildren();
   c.$('note-title').textContent = wasChat ? (wasRoom ? 'Room closed' : 'Chat ended') : 'Could not connect';
-  c.$('note-text').textContent = MESSAGES[name] || name;
+  c.$('note-text').textContent = explain(name);
   c.$('b-again').textContent = 'Close';
   c.$('b-again').hidden = false;
   c.preview = wasChat ? (wasRoom ? 'Room closed' : 'Chat ended') : 'Could not connect';
@@ -1112,6 +1249,7 @@ function renderPath(c) {
 
 // ---- the controls of one chat (its copy of #t-chat) -------------------------------------------
 function wire(c) {
+  if (TOR) c.$('diag-path').textContent = 'through Tor';
   const on = (id, fn) => { c.$(id).onclick = fn; };
   for (const box of c.root.querySelectorAll('.codebox')) {
     box.querySelector('.copy').onclick = () => copyLink(box);
@@ -1141,10 +1279,7 @@ function wire(c) {
     A(c).confirm_sas();
     if (A(c).peer_contact()) persist().then(() => renderPeer(c));
   });
-  on('b-sas-bad', () => {
-    later(() => { if (app.select(c.id)) app.close(); });
-    ended(c, 'E_SAS_REJECTED');
-  });
+  on('b-sas-bad', () => rejectCodes(c));
   // Saved under the name they gave themselves; rename it in the contact's pane (Chats → Contacts).
   on('b-save-contact', () => {
     if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => renderPeer(c));
@@ -1156,16 +1291,14 @@ function wire(c) {
     c.$('xfer-sas-actions').hidden = true;
     c.$('xfer-state').textContent = c.transferring === 'receiver' ? 'Waiting for the identity…' : 'Waiting for the new device to confirm…';
   });
-  on('b-xfer-bad', () => {
-    later(() => { if (app.select(c.id)) app.close(); });
-    ended(c, 'E_SAS_REJECTED');
-  });
+  on('b-xfer-bad', () => rejectCodes(c));
   on('b-xfer-unlock', () => unlockTransferred(c));
   on('b-xfer-keep', () => endTransfer(c));
   on('b-xfer-remove', async () => {
     if (!confirm('Remove this identity from this device? Make sure the other device unlocked it.')) return;
-    await slots.remove(app.lock_name());
-    app.new_temporary_identity();
+    const id = app.lock_name();
+    if (app.new_temporary_identity() !== 0) return error('Close your other chats and rooms first, then remove the identity.');
+    await slots.remove(id);
     lockIdentity();
     endTransfer(c);
   });
@@ -1177,15 +1310,21 @@ function wire(c) {
   on('b-resume', () => A(c).create_resume(Number($('s-ttl').value)));
   on('b-scan-resume', () => scan((t) => applyCode(t, true)));
   on('b-resume-apply', () => { applyCode(c.$('t-resume').value, false); c.$('t-resume').value = ''; });
-  on('b-composing-x', () => { if (c.composing?.mode === 'edit') c.$('t-msg').value = ''; stopComposing(c); });
+  on('b-composing-x', () => stopComposing(c));
   c.$('s-chat-ttl').onchange = () => setChatTtl(c);
   c.$('log').onclick = (e) => {
     const li = e.target.closest('li[data-key]');
     const m = li && c.msgs.get(li.dataset.key);
     if (m) toggleActions(c, m);
   };
+  c.$('log').onkeydown = (e) => {
+    const m = c.msgs.get(e.target.dataset?.key);
+    if (!m || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    toggleActions(c, m);
+  };
   for (const b of c.root.querySelectorAll('.drop-v6')) {
-    b.onclick = () => { $('c-v6').checked = true; applyPrefs(); b.closest('.v6warn').textContent = 'IPv6 will be left out of your next codes.'; };
+    b.onclick = () => { $('c-v6').checked = true; savePrefs(); b.closest('.v6warn').textContent = 'IPv6 will be left out of your next codes.'; };
   }
   c.$('f-send').onsubmit = (e) => send(e, c);
   c.$('t-msg').addEventListener('keydown', (e) => {
@@ -1198,15 +1337,22 @@ function wire(c) {
 // One saved identity per tab: a Web Lock named after the key (§7.2). Temporary identities are
 // unique by construction and need none.
 async function lockIdentity() {
-  lockRelease?.();
-  lockRelease = null;
-  if (!navigator.locks || !app.identity_label()) return true;
-  const name = app.lock_name();
+  const name = navigator.locks && app.identity_label() ? app.lock_name() : '';
+  if (lockHeld?.name === name) return true; // the same identity again (a new label or passphrase)
+  const old = lockHeld;
+  lockHeld = null;
+  if (old) {
+    old.release();
+    await old.done; // released for real: asking for it again must not find it held by us
+  }
+  if (!name) return true;
   return new Promise((resolve) => {
-    navigator.locks.request(name, { ifAvailable: true }, (lock) => {
-      if (!lock) return resolve(false);
-      resolve(true);
-      return new Promise((release) => { lockRelease = release; });
+    let release;
+    const hold = new Promise((r) => { release = r; });
+    const done = navigator.locks.request(name, { ifAvailable: true }, (lock) => {
+      if (lock) lockHeld = { name, release, done };
+      resolve(!!lock);
+      return lock ? hold : undefined;
     });
   });
 }
@@ -1219,6 +1365,7 @@ function renderIdentity() {
     ? `Saved identity “${label}” (${h}). Peers see the same identity every time you use it.`
     : `Temporary identity ${h}. It disappears when you close this tab.`;
   $('b-id-temp').hidden = !label;
+  $('b-id-save').textContent = label ? 'Change label or passphrase…' : 'Save this identity…';
   $('card-reset').hidden = !label;
   if (document.activeElement !== $('i-nick')) $('i-nick').value = app.nick();
   renderContacts();
@@ -1271,14 +1418,14 @@ async function renderSlots() {
     ul.append(li);
   }
   const mine = list.find((x) => x.id === current);
-  $('backup-stale').hidden = !mine?.stale;
+  $('backup-stale').hidden = !current || !(mine?.stale || backupStale);
 }
 
 // ---- contacts: people in the Chats tab (docs/CONTACTS-UX.md) ---------------------------------
 // One row per person: a contact with an open chat is shown by its chat row. A row opens the
 // person pane; its button does the primary action (Tor: connect; otherwise: invite).
 const UNDO_MS = 8000;
-let removing = null;                 // { hex, name, timer }: a removal that can still be undone
+let undoTimer = 0;                   // a removed contact can be put back while it runs
 let person = null;                   // the contact whose pane is open (hex)
 
 /** Contacts as [{ hex, flags, nick, handle, name, verified, onion }] (none for a temporary identity). */
@@ -1287,7 +1434,7 @@ function contactRows() {
   return app.contacts().split('\n').filter(Boolean).map((l) => {
     const [hex, flags, nick, handle] = l.split('\t');
     return { hex, flags: Number(flags), nick, handle, name: nick || handle, verified: (Number(flags) & 1) === 1, onion: (Number(flags) & CONTACT_HAS_ONION) !== 0 };
-  }).filter((r) => r.hex !== removing?.hex);
+  });
 }
 
 function renderContacts() {
@@ -1308,7 +1455,7 @@ function renderContacts() {
     const act = li.querySelector('.act');
     act.textContent = tor ? 'Connect' : 'Invite';
     act.onclick = (e) => { e.stopPropagation(); contactAction(r); };
-    li.onclick = () => showPerson(r.hex);
+    rowButton(li, () => showPerson(r.hex));
     if (person === r.hex && !$('v-person').hidden) li.classList.add('active');
     ul.append(li);
   }
@@ -1370,7 +1517,7 @@ function renderPerson() {
   $('p-handle').textContent = `${r.handle} · the handle comes from their key; the name above is yours for them.`;
   const tor = TOR && r.onion;
   $('b-p-go').textContent = tor ? 'Connect through Tor' : 'Invite to a chat';
-  $('p-mode').textContent = tor ? 'Their Ephem must be open in Tor mode. No code is needed.'
+  $('p-mode').textContent = tor ? 'No code is needed, if their Ephem is open in Tor mode, signed in, and you are in their contacts too.'
     : TOR ? 'This contact was added without a Tor address: send them an invite; after one Tor chat, “Connect” works.'
       : 'Direct mode: a chat still needs an invite (two codes). The contact pins their key and name, so the chat shows who it is.';
   $('p-who').textContent = r.name;
@@ -1378,35 +1525,27 @@ function renderPerson() {
   $('b-p-verify').hidden = r.verified;
 }
 
+/** Removed at once, also in the saved identity: closing the tab must not bring anyone back. */
 function removeContact() {
   const r = contactRows().find((x) => x.hex === person);
-  if (!r) return;
-  finishRemoval();
-  removing = { hex: r.hex, name: r.name, timer: setTimeout(finishRemoval, UNDO_MS) };
+  if (!r || app.remove_contact(r.hex) !== 0) return;
   person = null;
+  persist();
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(endUndo, UNDO_MS);
   $('toast-text').textContent = `${r.name} removed.`;
   $('toast').hidden = false;
   home();
-  renderContacts();
 }
 
-/** The removal becomes final (the undo window closed, or another one starts). */
-function finishRemoval() {
-  if (!removing) return;
-  clearTimeout(removing.timer);
-  const { hex } = removing;
-  removing = null;
+function endUndo() {
+  clearTimeout(undoTimer);
   $('toast').hidden = true;
-  if (app.remove_contact(hex) === 0) persist();
-  else renderContacts();
 }
 
 function undoRemoval() {
-  if (!removing) return;
-  clearTimeout(removing.timer);
-  removing = null;
-  $('toast').hidden = true;
-  renderContacts();
+  endUndo();
+  if (app.undo_remove_contact() === 0) persist();
 }
 
 /** ＋ New → Add a contact: paste or scan a card, and share ours. */
@@ -1428,13 +1567,17 @@ function showAdd(text = '') {
 
 // After a change of contacts, nickname or settings: re-encrypt (the file key stays in wasm
 // memory, §7.3), update the remembered slot, and flag the downloaded backup as out of date.
-async function persist() {
-  renderIdentity();
+// `matters` = false: only what a refresh learnt (versions seen, addresses): saved, but the
+// downloaded backup stays good, so no warning (a warning that is always on is read by nobody).
+let backupStale = false; // this identity changed since its key file was downloaded
+async function persist(matters = true) {
+  backupStale ||= matters && !!app.identity_label();
+  if (matters) renderIdentity();
   const blob = app.resave_identity();
   if (!blob.length) return;
   const slot = await slots.get(app.lock_name());
-  if (slot) await slots.put({ ...slot, blob, stale: true });
-  $('backup-stale').hidden = false;
+  if (slot) await slots.put({ ...slot, blob, stale: slot.stale || matters });
+  if (matters) $('backup-stale').hidden = false;
 }
 
 async function remember(blob) {
@@ -1451,6 +1594,8 @@ async function signIn(blob, pw, rememberIt) {
     return false;
   }
   if (r !== 0) return false; // wrong passphrase or damaged file: the ERROR event said which
+  backupStale = false;
+  endUndo();
   if (!(await lockIdentity())) {
     app.new_temporary_identity();
     renderIdentity();
@@ -1464,8 +1609,25 @@ async function signIn(blob, pw, rememberIt) {
 }
 
 // ---- actions -------------------------------------------------------------------------------
+// Kept per browser (not secret, §17.5): what a code reveals must not go back to the default on the
+// next visit (a VPN that covers only IPv4 relies on "Drop IPv6").
+const PREFS = { p: ['s-privacy', 'value'], v6: ['c-v6', 'checked'], r: ['c-read', 'checked'], t: ['c-typing', 'checked'], ttl: ['s-ttl', 'value'] };
+const PREFS_KEY = 'ephem-prefs';
 function applyPrefs() {
   app.set_prefs(Number($('s-privacy').value), $('c-v6').checked, $('c-read').checked, $('c-typing').checked);
+}
+function savePrefs() {
+  applyPrefs();
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(Object.fromEntries(Object.entries(PREFS).map(([k, [id, p]]) => [k, $(id)[p]])))); } catch { /* private mode: this tab only */ }
+}
+function loadPrefs() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(PREFS_KEY)); } catch { /* private mode, or damaged */ }
+  for (const [k, [id, p]] of Object.entries(PREFS)) {
+    const e = $(id);
+    const v = s?.[k];
+    if (p === 'checked' ? typeof v === 'boolean' : [...e.options].some((o) => o.value === v)) e[p] = v;
+  }
 }
 
 /** After a call that started a conversation: its Chat, on screen. */
@@ -1473,6 +1635,13 @@ function started() {
   const c = ensureChat(app.chat());
   if (c) display(c);
   return c;
+}
+
+/** Runs `create` and shows the chat it started; null if none was (the reason is on screen). */
+function start(create) {
+  const was = app.chat();
+  create();
+  return app.chat() === was ? null : started();
 }
 
 /** The "Got a code?" sheet (header button), from every tab. */
@@ -1490,7 +1659,16 @@ function applyCode(raw, scanned, fromLink = false) {
   if (app.card_nick(v) !== undefined) return showAdd(v);
   if (/#c=/.test(v)) return channels.openLink(v);
   if (/#B=/.test(v)) return boards.openLink(v);
+  const bridge = /#b=[\w-]+/.exec(v)?.[0];
+  if (bridge) return openBridgeLink(bridge);
+  const code = /[iarqt]=[\w-]+/.exec(v)?.[0];
+  if (code && [...chats.values()].some((c) => [...c.root.querySelectorAll('.link')].some((l) => l.value.endsWith(`#${code}`)))) {
+    return error('This is your own code, from a chat in this tab. Send it to the other person.');
+  }
   const info = app.code_info(v);
+  // A code of the other mode (modes never mix, §28.2): open it there instead of failing.
+  const wrong = (info & 0xff) && ((info & 0xff) === 5) !== TOR;
+  if (wrong) return otherMode(v, info & 0xff);
   let sending = false;
   if ((info & 0xff) === 1 && (info >> 8) & FLAG_TRANSFER) {
     // Someone asks for this identity (§7.6).
@@ -1534,17 +1712,35 @@ function applyCode(raw, scanned, fromLink = false) {
   $('t-code').value = '';
 }
 
+/** `v` is a code of the other mode. An invite opens there (a page change, so it asks when a chat
+ *  would end); an answer or reconnect code belongs to a tab in that mode. */
+function otherMode(v, kind) {
+  const there = TOR ? 'direct mode' : 'Tor mode';
+  const frag = /#[it]=[\w-]+/.exec(v)?.[0];
+  if ((kind !== 1 && kind !== 5) || !frag) return error(`This is a ${there} code. Open it in the tab, in ${there}, that made the invite.`);
+  const live = [...chats.values()].some((c) => c.open) ? ' Your open chats here end.' : '';
+  const ip = TOR ? ' In direct mode the other person can see your IP address.' : '';
+  if (!confirm(`This is a ${there} invite. Open it in ${there}?${ip}${live}`)) return;
+  leaving = true;
+  location.href = (TOR ? './' : 'tor.html') + frag;
+}
+
 async function copyLink(box) {
-  const link = box.querySelector('.link').value;
-  const btn = box.querySelector('.copy');
+  // Best-effort clipboard clear after 60 s (§8.7).
+  if (await copyField(box.querySelector('.link'), box.querySelector('.copy'))) setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 60000);
+}
+
+/** Copies a link field and says so on its “Copy link” button; without clipboard access the text
+ *  is selected instead. */
+async function copyField(field, btn) {
   try {
-    await navigator.clipboard.writeText(link);
+    await navigator.clipboard.writeText(field.value);
     btn.textContent = 'Copied';
     setTimeout(() => (btn.textContent = 'Copy link'), 1500);
-    // Best-effort clipboard clear after 60 s (§8.7).
-    setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 60000);
+    return true;
   } catch {
-    box.querySelector('.link').select();
+    field.select();
+    return false;
   }
 }
 
@@ -1552,6 +1748,12 @@ function writeText(msg) {
   // Zero-copy on our side: UTF-8 goes straight into the wasm text slot (§11.6).
   const { read, written } = enc.encodeInto(msg, mem(app.text_ptr(), app.text_cap()));
   return read < msg.length ? -1 : written;
+}
+
+/** An action the core refused with code `r`. */
+function refused(r) {
+  const name = errName(r);
+  error(name === 'E_PEER_OFFLINE' ? 'You are not connected right now. Try again once the chat has reconnected.' : name);
 }
 
 function send(ev, c) {
@@ -1563,22 +1765,18 @@ function send(ev, c) {
   if (n < 0) return error('E_MESSAGE_TOO_LARGE');
   if (c.composing?.mode === 'edit') {
     const r = A(c).edit(c.composing.seq, n);
-    if (r < 0) return error(errName(r));
+    if (r < 0) return refused(r);
     const m = c.msgs.get(keyOf(c.myIdx, c.composing.seq));
-    if (m) {
-      m.text = msg;
-      m.body.textContent = msg;
-      m.meta.textContent = 'edited';
-      refreshQuotes(c, m.li.dataset.key);
-    }
+    if (m) setEdited(c, m, msg);
+    stopComposing(c); // brings back the draft
   } else {
     const reply = c.composing?.mode === 'reply' ? c.composing : null;
     const seq = A(c).send(n, reply?.sender ?? 0, reply?.seq ?? 0);
-    if (seq < 0) return error(errName(seq));
+    if (seq < 0) return refused(seq);
     addMessage(c, c.myIdx, seq, msg, A(c).chat_ttl(), reply && { sender: reply.sender, seq: reply.seq });
+    stopComposing(c);
+    box.value = '';
   }
-  stopComposing(c);
-  box.value = '';
   box.focus();
   clearTimeout(c.typingTimer);
 }
@@ -1613,6 +1811,7 @@ function download(bytes, name) {
 
 function saveIdentity() {
   const label = $('i-label').value.trim();
+  if (!label) return error('Give the identity a label, for example “Home”. It is how you find it when you sign in.');
   const p1 = $('i-pass').value;
   if ([...p1].length < 12) return error('The passphrase must be at least 12 characters.');
   if (p1 !== $('i-pass2').value) return error('The passphrases differ.');
@@ -1631,6 +1830,7 @@ function saveIdentity() {
   download(blob, keyFileName());
   $('t-keytext').value = b64u(blob);
   $('id-saved').hidden = false;
+  backupStale = false;
   lockIdentity();
   if ($('c-remember').checked) remember(blob).then(renderIdentity);
   renderIdentity();
@@ -1644,6 +1844,7 @@ async function downloadBackup() {
   download(blob, keyFileName());
   const slot = await slots.get(app.lock_name());
   if (slot) await slots.put({ ...slot, blob, stale: false });
+  backupStale = false;
   $('backup-stale').hidden = true;
 }
 
@@ -1767,9 +1968,10 @@ async function scan(onText) {
 // ---- codes arriving by link (§8.7) ---------------------------------------------------------
 const bc = 'BroadcastChannel' in globalThis ? new BroadcastChannel('p2pchat-codes') : null;
 
+const FRAGMENT = /^#([iarqtkbcB]=|tab=)/;
 function takeFragment() {
   const h = location.hash;
-  if (!/^#([iarqtkbcB]=|tab=)/.test(h)) return null;
+  if (!FRAGMENT.test(h)) return null;
   history.replaceState(null, '', location.pathname);
   return h;
 }
@@ -1808,7 +2010,7 @@ async function registerWorker() {
   const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => null);
   if (!reg) return;
   let reloading = false;
-  const reload = () => { if (!reloading) { reloading = true; location.reload(); } };
+  const reload = () => { if (!reloading) { reloading = leaving = true; location.reload(); } };
   const offer = (w, version) => {
     updateWorker = w;
     $('update-text').textContent = version ? `A new version of Ephem is available (build ${version}).` : 'A new version of Ephem is available.';
@@ -1817,6 +2019,7 @@ async function registerWorker() {
   navigator.serviceWorker.addEventListener('message', (e) => {
     const d = e.data || {};
     if (d.accepted && updateWorker && e.source === updateWorker && !d.version) return reload(); // the user said yes
+    if (d.failed) return error('The update could not be downloaded completely, so nothing was changed. Try Update again in a few minutes.');
     // A worker reports its build and the build the user accepted: a newer worker that is already
     // running (the app was closed and reopened) still serves the accepted build until Update.
     if (d.version && (e.source !== navigator.serviceWorker.controller || d.version !== d.accepted)) offer(e.source, d.version);
@@ -1845,17 +2048,30 @@ function renderCard() {
   renderCodeBox($('card').querySelector('.codebox'), 6, code);
   const exp = app.card_expires();
   $('card-expiry').textContent = exp ? `This card works until ${new Date(exp * 1000).toLocaleDateString()}.` : 'This card never expires.';
+  // The choice is for the next card: this one keeps the date it was shared with.
+  if ((Number($('s-card-ttl').value) === 0) !== (exp === 0)) $('card-expiry').textContent += ' To change that, reset your card in Settings → Your identity: the cards you shared then stop working.';
+}
+
+/** Says so if `name` does not fit (names are kept as at most 32 bytes of UTF-8). */
+function longName(name) {
+  const long = enc.encode(name.trim()).length > 32;
+  if (long) error('That name is too long: at most 32 Latin letters, or about 16 in other alphabets.');
+  return long;
 }
 
 function addCard(text, name) {
+  if (name && longName(name)) return;
   if (!app.identity_label()) return error('Sign in with a saved identity first: contacts live in its key file.');
-  if (app.add_card(text, name ?? app.card_nick(text) ?? '') !== 0) return;
+  const code = app.add_card(text, name ?? app.card_nick(text) ?? '');
+  if (ERR[code] === 'E_NOT_PERMITTED') error('That is your own contact card: send it to the people who should reach you.');
+  if (code !== 0) return;
   persist();
   $('t-code').value = '';
   $('t-card').value = '';
   $('i-card-name').value = '';
-  setStatus(TOR ? 'contact added: Connect to chat' : 'contact added');
   home();
+  if (phone()) backToList(); // the new contact is in the list
+  setStatus(TOR ? 'contact added: Connect to chat' : 'contact added', 'ok');
 }
 
 // The chat came through our card from someone who is not a contact yet (§28.4 case 3).
@@ -1882,6 +2098,7 @@ function answerCardRequest(c, accept) {
   if (!accept) return c.$('b-leave').click();
   c.$('f-send').hidden = false;
   c.$('log').hidden = false;
+  renderPreview(c);
   // Their nickname may not have arrived yet (the request can come before HELLO over a slow
   // Tor path): saved without one, it is filled in when HELLO comes (fillContactNick).
   if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => renderPeer(c));
@@ -1905,16 +2122,17 @@ function connectContact(hex, name) {
 // files): `ephemTorLab`, the offline lab's bridge lines, NAT hint and Tor network
 // (checks/tor-lab; `bridges: null` = use the settings as a user would); `ephemTorLog`, an arti
 // log level for the console (diagnostics of live runs).
-let torStarted = false, torCustom = false, ramBridges = '';
+let torBegun = null; // resolves once the Tor client was asked to start (or waits for bridges)
+let ramBridges = '';
 function beginTor() {
   const lab = globalThis.ephemTorLab;
   if (lab?.bridges) return startTor(lab.bridges, false);
   if (bridges.waiting()) {
-    $('tor-state').textContent = 'Tor is waiting for your own bridges: sign in with your identity, or paste them under “Connection and privacy settings” → Tor connection.';
-    setStatus('Tor waits for bridges');
+    $('tor-state').textContent = TOR_WAITS;
+    setStatus(...torChip());
     return;
   }
-  startTor(bridges.DEFAULT_BRIDGES, false);
+  return startTor(bridges.DEFAULT_BRIDGES, false);
 }
 
 async function startTor(lines, custom) {
@@ -1924,10 +2142,11 @@ async function startTor(lines, custom) {
   if (log) app.tor_log(log);
   const check = JSON.parse(app.bridges_check(lines));
   if (!check.usable) {
-    $('tor-state').textContent = 'Your bridges cannot be used: fix them under “Connection and privacy settings” → Tor connection.';
+    $('tor-state').textContent = 'Your bridges cannot be used: fix them under Settings → Tor connection.';
     return;
   }
   torStarted = true;
+  torSince = Date.now();
   torCustom = custom;
   torCacheKey = `dir:${check.bridges.join(',')}`;
   app.tor_start(lines, lab?.nat || '', lab?.network || '', await torCache());
@@ -2048,9 +2267,10 @@ const io = new IntersectionObserver((entries) => {
   for (const e of entries) {
     const c = chats.get(Number(e.target.closest('.chatroot')?.dataset.chat));
     if (!c) continue;
-    const seq = Number(e.target.dataset.key.split(':')[1]);
-    if (e.isIntersecting) c.visibleTheirs.add(seq);
-    else c.visibleTheirs.delete(seq);
+    const m = c.msgs.get(e.target.dataset.key);
+    if (!m) continue;
+    if (e.isIntersecting) c.visibleTheirs.add(m);
+    else c.visibleTheirs.delete(m);
     touched.add(c);
   }
   for (const c of touched) flushRead(c);
@@ -2085,12 +2305,12 @@ async function main() {
       rtt: (/RTT (\d+) ms/.exec(c.pathText || '') || [])[1] ? `${/RTT (\d+) ms/.exec(c.pathText)[1]} ms` : '',
     })),
   });
-  channels.init({ TOR, phone, app, mod: TOR ? mod : null, showPane, setTab, setStatus, error, persist, scan, download, notify, notice, ramSections: () => !app.identity_label() });
-  boards.init({ TOR, app, mod: TOR ? mod : null, ch: channels.channelApp(), showPane, setTab, error, persist });
+  channels.init({ TOR, phone, app, copyField, mod: TOR ? mod : null, showPane, setTab, setStatus, error, persist, scan, download, notify, notice, ramSections: () => !app.identity_label() });
+  boards.init({ TOR, app, copyField, mod: TOR ? mod : null, ch: channels.channelApp(), showPane, setTab, error, persist });
   renderIdentity();
-  if (TOR) beginTor();
+  if (TOR) torBegun = beginTor();
 
-  for (const box of document.querySelectorAll('#v-start .codebox')) {
+  for (const box of document.querySelectorAll('#v-start .codebox, #v-add .codebox')) {
     box.querySelector('.copy').onclick = () => copyLink(box);
     box.querySelector('.share').onclick = () => navigator.share({ url: box.querySelector('.link').value }).catch(() => {});
   }
@@ -2110,12 +2330,11 @@ async function main() {
   }
   $('b-back').onclick = backToList;
   $('error').onclick = () => { $('error').hidden = true; };
-  for (const li of document.querySelectorAll('#list-settings [data-go]')) li.onclick = () => openSettings(li.dataset.go);
+  for (const li of document.querySelectorAll('#list-settings [data-go]')) rowButton(li, () => openSettings(li.dataset.go));
   $('b-new').onclick = home;
   $('b-invite').onclick = () => {
     applyPrefs();
-    app.create_invite(Number($('s-ttl').value));
-    started();
+    start(() => app.create_invite(Number($('s-ttl').value)));
   };
   $('b-code').onclick = () => ($('code-sheet').hidden ? openCodeSheet() : closeCodeSheet());
   $('b-code-close').onclick = closeCodeSheet;
@@ -2152,6 +2371,10 @@ async function main() {
     c.$('peer').textContent = 'Your room';
     c.$('peer').dataset.handle = '';
     c.$('verified').textContent = 'owner';
+    // A room has a path to every member, not one of its own.
+    c.pathText = 'Every member has their own connection to you.';
+    renderPath(c);
+    c.$('b-drop').hidden = true;
     c.$('verified').className = 'pill ok';
     c.status('room open', 'ok');
     openChat(c, `Room created. Invite members one at a time; everyone connects ${TOR ? 'through Tor' : 'directly'} to everyone else.`);
@@ -2159,8 +2382,7 @@ async function main() {
   $('b-id-receive').onclick = () => {
     if (!confirm('Receive an identity from your other device? This tab switches to it once received.')) return;
     applyPrefs();
-    app.create_transfer_invite(Number($('s-ttl').value));
-    const c = started();
+    const c = start(() => app.create_transfer_invite(Number($('s-ttl').value)));
     if (c) c.transferring = 'receiver';
   };
   $('b-backup').onclick = downloadBackup;
@@ -2184,7 +2406,7 @@ async function main() {
   $('b-share-card').onclick = () => showAdd();
   $('b-card-save').onclick = () => openSettings('identity-card');
   $('i-people').oninput = filterPeople;
-  $('p-name').onchange = () => { if (person && app.rename_contact(person, $('p-name').value) === 0) persist(); };
+  $('p-name').onchange = () => { if (person && !longName($('p-name').value) && app.rename_contact(person, $('p-name').value) === 0) persist(); };
   $('b-p-go').onclick = () => { const r = contactRows().find((x) => x.hex === person); if (r) contactAction(r); };
   $('b-p-verify').onclick = () => { if (person && app.verify_contact(person) === 0) persist(); };
   $('b-p-remove').onclick = removeContact;
@@ -2194,7 +2416,9 @@ async function main() {
     app.my_card(true, Number($('s-card-ttl').value));
     renderCard();
   };
+  $('s-card-ttl').onchange = renderCard;
   $('i-nick').onchange = () => {
+    if (longName($('i-nick').value)) return;
     if (app.set_nick($('i-nick').value) === 0 && app.identity_label()) persist();
   };
   // Network change (§13): try an in-band ICE restart while the channel may still be up.
@@ -2209,19 +2433,31 @@ async function main() {
   // Switching mode loads the other page: open chats end (§28.2). Ask only when one is live.
   for (const a of document.querySelectorAll('a.mode-switch')) {
     a.onclick = (e) => {
-      if ([...chats.values()].some((c) => c.open) && !confirm('Switching mode reloads Ephem and ends your open chats. Switch now?')) e.preventDefault();
+      if (![...chats.values()].some((c) => c.open)) return;
+      if (confirm('Switching mode reloads Ephem and ends your open chats. Switch now?')) leaving = true;
+      else e.preventDefault();
     };
   }
-  $('b-id-save').onclick = () => { $('id-save').hidden = !$('id-save').hidden; $('id-load').hidden = true; $('id-saved').hidden = true; };
+  // Leaving or reloading the page ends every chat for good: the browser asks first.
+  addEventListener('beforeunload', (e) => {
+    if (!leaving && [...chats.values()].some((c) => c.open)) e.preventDefault();
+  });
+  $('b-id-save').onclick = () => {
+    // After a save the form still shows the key file's text: the next tap starts anew.
+    $('id-save').hidden = !$('id-save').hidden && $('id-saved').hidden;
+    $('id-load').hidden = $('id-saved').hidden = true;
+  };
   $('b-id-load').onclick = () => { $('id-load').hidden = !$('id-load').hidden; $('id-save').hidden = true; };
   $('b-id-temp').onclick = () => {
     if (app.new_temporary_identity() !== 0) return error('Close your open chats first: an identity can only change while none is open.');
+    endUndo();
     lockIdentity();
     renderIdentity();
   };
   $('b-id-do-save').onclick = saveIdentity;
   $('b-id-do-load').onclick = loadIdentity;
-  for (const id of ['s-privacy', 'c-v6', 'c-read', 'c-typing']) $(id).onchange = applyPrefs;
+  loadPrefs();
+  for (const [id] of Object.values(PREFS)) $(id).onchange = savePrefs;
   // Own STUN servers (§9.3; direct mode): kept in localStorage, not secret (§17.5).
   const stun = (text, save) => {
     const n = app.set_stun(text);
@@ -2256,6 +2492,12 @@ async function main() {
       list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length].click();
     } else if (e.key === 'Escape' && !$('code-sheet').hidden) {
       closeCodeSheet();
+    } else if (e.key === 'Tab' && !$('code-sheet').hidden) {
+      // The dialog is modal: Tab goes round inside it.
+      const f = [...$('code-sheet').querySelectorAll('textarea, button')].filter((x) => x.offsetParent);
+      const i = f.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);
+      e.preventDefault();
+      f[(i + f.length) % f.length].focus();
     } else if (e.key === 'Escape' && !$('b-back').hidden && phone() && !e.target.closest('textarea, input')) {
       backToList();
     }
@@ -2267,7 +2509,7 @@ async function main() {
     if (c && !c.$('diag').hidden) c.$('diag-core').textContent = A(c).diag();
     if (TOR && !torReady) {
       const t = app.tor_status();
-      if (t) $('tor-state').textContent = `Connecting to Tor through Snowflake: ${t}`;
+      if (t && !torDown) $('tor-state').textContent = `Connecting to Tor through Snowflake: ${t}${t.startsWith('0%') && Date.now() - torSince > 30_000 ? '. Nothing answers yet: the Snowflake broker may be blocked on this network, or no volunteer proxy is free. Ephem keeps trying; you can set your own bridges in Settings → Tor connection.' : ''}`;
     } else if (TOR) renderReach();
     if (c) {
       const s = c.codeExpires ? Math.max(0, Math.round((c.codeExpires - Date.now()) / 1000)) : -1;
@@ -2285,7 +2527,18 @@ async function main() {
   // Phones start on the list (Appendix F.3.1); a link opens its pane below.
   if (phone()) backToList();
   if (TOR) setStatus('starting Tor');
-  if (!frag) return;
+  // A link opened into this tab (or, installed on Android, into this window) changes only the
+  // fragment: no load, so it is handled here.
+  addEventListener('hashchange', () => { const f = takeFragment(); if (f) openFragment(f); });
+  globalThis.launchQueue?.setConsumer((p) => {
+    const h = p.targetURL && new URL(p.targetURL).hash;
+    if (h && h !== frag && FRAGMENT.test(h)) openFragment(h);
+  });
+  if (frag) await openFragment(frag);
+}
+
+/** Opens what a link's fragment names: a tab, a channel, a board, bridges or a code. */
+async function openFragment(frag) {
   if (frag.startsWith('#tab=')) {
     const t = frag.slice(5);
     if (t === 'follow' || t === 'own') {
@@ -2298,6 +2551,14 @@ async function main() {
   if (frag.startsWith('#c=')) return channels.openLink(frag);
   if (frag.startsWith('#B=')) return boards.openLink(frag);
   if (frag.startsWith('#b=')) return openBridgeLink(frag);
+  if (TOR && frag.startsWith('#t=')) {
+    // The invite is dialled by the Tor client, so that has to exist first.
+    await torBegun;
+    if (!torStarted) {
+      openCodeSheet(baseUrl() + frag);
+      return error('Tor waits for your own bridges. Set them in Settings → Tor connection, then tap “Open code”.');
+    }
+  }
   if (frag.startsWith('#i=') || frag.startsWith('#t=') || frag.startsWith('#k=')) return applyCode(frag, false, true);
   if (await forward(frag)) {
     $('handoff-title').textContent = 'Code delivered';
@@ -2317,6 +2578,6 @@ main().catch((e) => {
   // deployed the host no longer serves it and the integrity check fails. The worker is registered
   // even then, so a newer version can be offered (Update), never switched to without the user.
   const msg = `${e?.message || e}`;
-  error(`Ephem could not start: ${msg}${/dynamically imported module/.test(msg) ? ' — this version\'s files are no longer on the server. If an Update bar appears, tap Update; otherwise reload in a minute.' : ''}`);
+  error(`Ephem could not start: ${msg}${/import|module|integrity|fetch|load/i.test(msg) ? ' — this version\'s files may no longer be on the server. If an Update bar appears, tap Update; otherwise reload in a minute.' : ''}`);
   registerWorker();
 });

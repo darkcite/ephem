@@ -42,9 +42,10 @@ impl TorWire {
 }
 
 use core::cell::RefCell;
-use ephem_core::room::{OWNER_IDX, RoomRole};
+use ephem_core::messages::RESTART_SHIFT;
+use ephem_core::room::{NO_INDEX, OWNER_IDX, RoomRole};
 use ephem_core::{Event, MsgRef, Privacy, Session, Settings, State};
-use ephem_crypto::contacts::{self, ContactError, Contacts, OwnCard};
+use ephem_crypto::contacts::{Contact, self, ContactError, Contacts, OwnCard};
 use ephem_crypto::{Identity, PeerId, keyfile};
 use ephem_proto::ErrorCode;
 use ephem_proto::b64url;
@@ -118,12 +119,19 @@ pub mod ev {
     /// `.onion`), 3 failed (text = reason).
     pub const TOR: u32 = 26;
     /// Contact cards (§7.5): num = 1 the chat that just connected came through our card (ask
-    /// the user: accept = save the contact, decline = leave); 2 contacts changed (save the key
+    /// the user: accept = save the contact, decline = leave); 2 our card changed, 3 the first
+    /// connection through somebody's card used up its secret (both: save the key
     /// file).
     pub const CARD: u32 = 27;
     /// Tor build: the dialer tries to reach the peer's onion again (§28.5). num = attempt
     /// (1, 2, …); text = why the previous attempt failed (empty on the first).
     pub const REDIAL: u32 = 28;
+    /// The peer (meta[MEMBER]) reloaded its tab: a new session under the same key. Its earlier
+    /// messages are from now on known by seq + num; its new ones count from 1 again.
+    pub const RESTARTED: u32 = 29;
+    /// Room: num = 0 the member (meta[MEMBER]) has too many messages waiting, so from now on
+    /// it misses ours; num = n > 0 it receives again, after missing n of them.
+    pub const MISSED: u32 = 30;
 }
 
 /// Byte offsets inside the meta block.
@@ -188,7 +196,7 @@ struct Saved {
 }
 
 /// The member index of a link whose peer the owner has not admitted yet.
-pub(crate) const PENDING: u8 = 0xFF;
+pub(crate) const PENDING: u8 = NO_INDEX;
 
 /// One pairwise link: a session and its RTCPeerConnection.
 pub(crate) struct Link {
@@ -206,15 +214,42 @@ pub(crate) struct Link {
     pub(crate) t2_at: u64,
     /// Room owner: the state version this member has been sent.
     pub(crate) synced: u32,
+    /// Our room messages this member's full ring did not take since it last took one (C-11).
+    pub(crate) missed: u32,
     pub(crate) peer: PeerInfo,
 }
 
-/// What the peer of a link told us: its nickname (HELLO) and the link's SAS digits.
+/// What the peer of a link told us: its nickname (HELLO) and the link's SAS digits. For a chat
+/// somebody else started (a contact or card dial) also what the page knows of it.
 #[derive(Default)]
 pub(crate) struct PeerInfo {
     pub(crate) nick: Vec<u8>,
     pub(crate) sas: u32,
+    /// Dialled us, but its first HELLO is not in yet: the page has not heard of this chat, and
+    /// never does if the dialer gives up.
+    pub(crate) unseen: bool,
+    /// When it dialled us (ms).
+    #[cfg_attr(not(feature = "tor"), allow(dead_code))]
+    pub(crate) dialled_at: u64,
+    /// Came through our contact card and the user has not accepted it.
+    pub(crate) card: bool,
 }
+
+/// Contact and card dials (§28.4). A dialer that knows our onion can start chats in this tab, so
+/// each limit below also holds against somebody with a leaked card (C-5).
+///
+/// Chats waiting for the user to accept a card dial, or dialled with the card and not confirmed.
+pub const MAX_CARD_REQUESTS: usize = 2;
+/// Chats a card dial leaves free for the user.
+pub const CARD_LEAVES_FREE: usize = 4;
+/// No card dials for this long after the user declined one.
+pub const CARD_QUIET_MS: u64 = 60_000;
+/// A chat whose dialer never confirmed the handshake is dropped after this long, and counts until
+/// then, whatever the dialer does: it limits how often a dialer can look at a safety code and
+/// leave (C-1, `Session::tor_accept`).
+pub const UNCONFIRMED_MS: u64 = 60_000;
+/// Unconfirmed dials at a time from one contact.
+pub const MAX_UNCONFIRMED: usize = 2;
 
 /// Most chats (1:1 or rooms) a tab holds at once (decision D6).
 pub const MAX_CHATS: usize = 16;
@@ -237,6 +272,8 @@ impl Chat {
 pub(crate) struct Inner {
     id: Identity,
     saved: Option<Saved>,
+    /// The contact removed last, for `undo_remove_contact`. It belongs to this identity.
+    removed: Option<Contact>,
     prefs: Prefs,
     /// The loaded chat: its id, links and room.
     chat: u8,
@@ -249,6 +286,8 @@ pub(crate) struct Inner {
     spare: Vec<Chat>,
     next_chat: u8,
     next_id: u32,
+    /// No card dials before this time (ms), see [`CARD_QUIET_MS`].
+    card_quiet_until: u64,
     rx: Box<[u8; MAX_FRAME]>,
     text: Box<[u8; MAX_TEXT]>,
     /// Encoded codes and small event payloads.
@@ -364,10 +403,12 @@ impl Inner {
         (ids, n)
     }
 
-    /// Whether any chat has a live link (sign-in and sign-out wait for none).
+    /// Whether any chat has a live link or a room, even one nobody joined yet (UID-26: the owner's
+    /// key signs its state). Sign-in and sign-out wait for none. Dials the page knows nothing of
+    /// do not count: the user could not close them.
     fn busy(&self) -> bool {
-        let live = |l: &Link| l.sess.state() != State::Closed;
-        self.links.iter().any(live) || self.parked.iter().any(|c| c.links.iter().any(live))
+        let live = |l: &Link| l.sess.state() != State::Closed && !l.peer.unseen;
+        self.room.is_some() || self.links.iter().any(live) || self.parked.iter().any(|c| c.room.is_some() || c.links.iter().any(live))
     }
 
     #[inline]
@@ -382,7 +423,7 @@ impl Inner {
 
     pub(crate) fn add_link(&mut self, member: u8, sess: Session, via_owner: bool) -> u32 {
         let id = self.next_id();
-        self.links.push(Link { id, member, sess: Box::new(sess), rtc: None, tor: None, via_owner, t2_at: 0, synced: 0, peer: PeerInfo::default() });
+        self.links.push(Link { id, member, sess: Box::new(sess), rtc: None, tor: None, via_owner, t2_at: 0, synced: 0, missed: 0, peer: PeerInfo::default() });
         id
     }
 
@@ -399,11 +440,49 @@ impl Inner {
         id
     }
 
-    /// Ends link `i` (GOODBYE if connected) and removes it.
+    /// Every link of every chat.
+    #[cfg(any(feature = "tor", test))]
+    fn all_links(&self) -> impl Iterator<Item = &Link> {
+        self.links.iter().chain(self.parked.iter().flat_map(|c| c.links.iter()))
+    }
+
+    /// Whether a dial with our card's secret may start a chat now (C-5).
+    #[cfg(any(feature = "tor", test))]
+    pub(crate) fn takes_card_dials(&self, now: u64) -> bool {
+        let free = self.spare.len() + usize::from(self.empty());
+        now >= self.card_quiet_until && free > CARD_LEAVES_FREE && self.all_links().filter(|l| l.peer.card).count() < MAX_CARD_REQUESTS
+    }
+
+    /// The contacts that may not dial now: [`MAX_UNCONFIRMED`] of their dials are unconfirmed.
+    #[cfg(any(feature = "tor", test))]
+    pub(crate) fn unconfirmed_dialers(&self) -> Vec<PeerId> {
+        let waiting = |p: &PeerId| self.all_links().filter(|l| l.peer.unseen && l.sess.remote() == *p).count();
+        self.all_links().filter(|l| l.peer.unseen).map(|l| l.sess.remote()).filter(|p| waiting(p) >= MAX_UNCONFIRMED).collect()
+    }
+
+    /// The loaded chat was dialled and never confirmed (the page does not know it): drops it
+    /// after [`UNCONFIRMED_MS`].
+    #[cfg(feature = "tor")]
+    fn reap_unconfirmed(&mut self, now: u64) {
+        if self.links.first().is_some_and(|l| l.peer.unseen && now.saturating_sub(l.peer.dialled_at) >= UNCONFIRMED_MS) {
+            self.reset();
+        }
+    }
+
+    /// Ends link `i` (GOODBYE if connected) and removes it. A room keeps the link's
+    /// self-destruct timers: the messages stay on screen (C-2).
     pub(crate) fn close_link(&mut self, i: usize) {
         let now = now_ms();
         on_link!(self, i, |s, k, _t| s.close(now, &mut k));
+        self.remove_link(i);
+    }
+
+    /// Removes link `i`, whose session is closed.
+    pub(crate) fn remove_link(&mut self, i: usize) {
         let l = self.links.remove(i);
+        if let Some(r) = self.room.as_mut() {
+            r.adopt_timers(&l.sess);
+        }
         if let Some(r) = l.rtc {
             r.close();
         }
@@ -459,6 +538,10 @@ pub(crate) struct Out<'a> {
 
 pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
     o.meta[meta::MEMBER] = o.member;
+    // A dial that ended before it was confirmed is not worth a line in the page.
+    if o.peer.unseen && matches!(e, Event::Suspended | Event::Closed(_)) {
+        return;
+    }
     match e {
         Event::Send(frame) => {
             if let Some(t) = o.tor {
@@ -472,9 +555,17 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
             b[..4].copy_from_slice(&sas.emoji);
             b[4..].copy_from_slice(&peer.handle());
             o.meta[meta::RESUMED] = resumed as u8;
-            o.peer.sas = sas.digits;
+            // The code of the first connection stands (C-6): a later path never changes it.
+            if !resumed {
+                o.peer.sas = sas.digits;
+            }
             emit(ev::CONNECTED, sas.digits as f64, &b);
+            // Through our card: the UI asks its user before the chat starts (§28.4 case 3).
+            if core::mem::take(&mut o.peer.unseen) && o.peer.card {
+                emit(ev::CARD, 1.0, &[]);
+            }
         }
+        Event::PeerRestarted => emit(ev::RESTARTED, RESTART_SHIFT as f64, &[]),
         Event::Hello { nick, sas_optional, .. } => {
             o.peer.nick.clear();
             o.peer.nick.extend_from_slice(nick);
@@ -543,7 +634,7 @@ fn peer_from_hex(s: &str) -> Option<PeerId> {
 #[inline]
 fn contact_err(e: ContactError) -> ErrorCode {
     match e {
-        ContactError::Full | ContactError::BadNick => ErrorCode::NotPermitted,
+        ContactError::Full | ContactError::BadNick | ContactError::Exists => ErrorCode::NotPermitted,
         ContactError::NotFound => ErrorCode::NotAContact,
     }
 }
@@ -683,6 +774,7 @@ impl App {
             inner: Rc::new(RefCell::new(Inner {
                 id: Identity::generate(),
                 saved: None,
+                removed: None,
                 prefs: Prefs { privacy: Privacy::Default, drop_ipv6: false, settings: Settings::default() },
                 chat: 0,
                 links: Vec::with_capacity(ephem_core::room::MAX_MEMBERS),
@@ -692,6 +784,7 @@ impl App {
                 spare: (1..MAX_CHATS).map(|_| Chat::shell()).collect(),
                 next_chat: 0,
                 next_id: 0,
+                card_quiet_until: 0,
                 rx: Box::new([0; MAX_FRAME]),
                 text: Box::new([0; MAX_TEXT]),
                 scratch: Box::new([0; 1024]),
@@ -729,8 +822,16 @@ impl App {
         let res = (|| {
             let (key, salt) = keyfile::new_key(pass)?;
             let mut g = self.inner.borrow_mut();
-            let blob = keyfile::seal(&key, &salt, keyfile::Kdf::DEFAULT, label.as_bytes(), g.id.seed(), g.prefs.settings.nick(), &[])?;
-            g.saved = Some(Saved { key, salt, kdf: keyfile::Kdf::DEFAULT, label: label.as_bytes().to_vec(), contacts: Contacts::new(), others: Zeroizing::new(Vec::new()) });
+            // Already saved: the same identity under a new label or passphrase. Its contacts and
+            // settings move along (they were dropped here, and the emptied file then replaced the
+            // remembered one).
+            let tlv = Zeroizing::new(g.saved.as_ref().map(|s| s.contacts.to_tlv(&s.others)).unwrap_or_default());
+            let blob = keyfile::seal(&key, &salt, keyfile::Kdf::DEFAULT, label.as_bytes(), g.id.seed(), g.prefs.settings.nick(), &tlv)?;
+            let (contacts, others) = match g.saved.take() {
+                Some(s) => (s.contacts, s.others),
+                None => (Contacts::new(), Zeroizing::new(Vec::new())),
+            };
+            g.saved = Some(Saved { key, salt, kdf: keyfile::Kdf::DEFAULT, label: label.as_bytes().to_vec(), contacts, others });
             Ok(blob)
         })();
         pass.fill(0);
@@ -763,6 +864,7 @@ impl App {
             let (contacts, others) = Contacts::from_tlv(&o.tlv).ok_or(ErrorCode::KeyfileInvalid)?;
             let mut g = self.inner.borrow_mut();
             g.id = Identity::from_seed(&o.seed);
+            g.removed = None;
             g.prefs.settings.set_nick(&o.nick);
             g.saved = Some(Saved { key: o.key, salt: o.salt, kdf: o.kdf, label: o.label, contacts, others: Zeroizing::new(others) });
             Ok(())
@@ -782,6 +884,7 @@ impl App {
             let mut g = self.inner.borrow_mut();
             g.id = Identity::generate();
             g.saved = None;
+            g.removed = None;
             g.prefs.settings.set_nick(&[]);
         }
         #[cfg(feature = "tor")]
@@ -864,12 +967,14 @@ impl App {
     pub fn save_contact(&self, nick: &str) -> u32 {
         let mut g = self.inner.borrow_mut();
         let Inner { links, saved, room, .. } = &mut *g;
-        let r = match (links.first(), saved.as_mut()) {
+        let r = match (links.first_mut(), saved.as_mut()) {
             (Some(l), Some(sv)) if room.is_none() && l.sess.ever_connected() && !l.sess.transfer() => {
                 let c = &mut sv.contacts;
                 let r = c.save(l.sess.remote(), Some(l.sess.peer_sign_pk()), l.sess.sas_confirmed(), nick.trim().as_bytes(), (now_ms() / 1000) as u32);
                 // A Tor chat also gives the contact's onion: "Connect" without a code (§28.7).
-                r.and_then(|()| if l.sess.tor() { c.set_onion(&l.sess.remote(), l.sess.peer_onion()) } else { Ok(()) }).map_err(contact_err)
+                r.and_then(|()| if l.sess.tor() { c.set_onion(&l.sess.remote(), l.sess.peer_onion()) } else { Ok(()) })
+                    .map(|()| l.peer.card = false) // a card request is accepted by saving the contact
+                    .map_err(contact_err)
             }
             _ => Err(ErrorCode::NotPermitted),
         };
@@ -956,6 +1061,20 @@ impl App {
             (Some(p), Some(sv)) => sv.contacts.remove(&p).map_err(contact_err),
             _ => Err(ErrorCode::NotAContact),
         };
+        let r = r.map(|c| g.removed = Some(c));
+        drop(g);
+        status(r)
+    }
+
+    /// Puts the contact removed last back, unchanged (name, keys, verification). Refused if the
+    /// list is full or the peer is a contact again.
+    pub fn undo_remove_contact(&self) -> u32 {
+        let mut g = self.inner.borrow_mut();
+        let Inner { saved, removed, .. } = &mut *g;
+        let r = match (*removed, saved.as_mut()) {
+            (Some(c), Some(sv)) => sv.contacts.insert(c).map(|()| *removed = None).map_err(contact_err),
+            _ => Err(ErrorCode::NotAContact),
+        };
         drop(g);
         status(r)
     }
@@ -1007,10 +1126,27 @@ impl App {
     // ---- preferences ----
 
     /// `privacy`: 0 LAN-only, 1 default, 2 max connectivity. Applies to the next code.
+    /// Receipts and typing also change in every open 1:1 chat (UID-10); rooms have neither.
     pub fn set_prefs(&self, privacy: u8, drop_ipv6: bool, read_receipts: bool, typing: bool) {
         let mut g = self.inner.borrow_mut();
         let settings = Settings { read_receipts, typing, ..g.prefs.settings };
+        let change = (settings.read_receipts, settings.typing) != (g.prefs.settings.read_receipts, g.prefs.settings.typing);
         g.prefs = Prefs { privacy: Privacy::from_u8(privacy), drop_ipv6, settings };
+        if !change {
+            return;
+        }
+        let was = g.chat;
+        let (ids, n) = g.chat_ids();
+        for &c in &ids[..n] {
+            if !g.focus(c) || g.room.is_some() {
+                continue;
+            }
+            for i in 0..g.links.len() {
+                let now = now_ms();
+                on_link!(g, i, |s, k, _t| s.set_receipts(now, read_receipts, typing, &mut k));
+            }
+        }
+        g.focus(was);
     }
 
     /// The user's own STUN servers (§9.3, where the defaults are blocked): up to
@@ -1359,6 +1495,20 @@ impl App {
         }
     }
 
+    /// Message `seq` of member `sender` was on screen, so its self-destruct countdown starts
+    /// (§11.7, C-2). Nothing is sent. For rooms, and for messages from before the peer of a 1:1
+    /// chat restarted; otherwise `mark_read` does this.
+    pub fn seen(&self, sender: u8, seq: f64) {
+        let mut g = self.inner.borrow_mut();
+        let now = now_ms();
+        if let Some(i) = g.by_member(sender) {
+            g.links[i].sess.mark_shown(now, seq as u64);
+        }
+        if let Some(r) = g.room.as_mut() {
+            r.start_timer(MsgRef { sender, seq: seq as u64 }, now);
+        }
+    }
+
     pub fn typing(&self, active: bool) {
         let mut g = self.inner.borrow_mut();
         if let Some(i) = g.primary().filter(|_| g.room.is_none()) {
@@ -1414,10 +1564,15 @@ impl App {
                 for i in 0..g.links.len() {
                     on_link!(g, i, |s, k, _t| s.tick(now, hidden, &mut k));
                 }
+                #[cfg(feature = "tor")]
+                g.reap_unconfirmed(now);
             }
             rtc::check_paths(&self.inner);
             #[cfg(feature = "tor")]
-            tor::tick(&self.inner);
+            {
+                self.redial_lapsed();
+                tor::tick(&self.inner);
+            }
             room::tick(&self.inner);
         }
     }
@@ -1446,7 +1601,24 @@ impl App {
     /// link), wipes its session keys and messages. The chat is gone afterwards.
     pub fn close(&self) {
         room::leave(&self.inner);
-        self.inner.borrow_mut().reset();
+        let mut g = self.inner.borrow_mut();
+        // A card request closed without being accepted was declined.
+        if g.links.first().is_some_and(|l| l.peer.card) {
+            g.card_quiet_until = now_ms() + CARD_QUIET_MS;
+        }
+        g.reset();
+    }
+
+    /// The user says the safety codes differ: the peer is told that reason, then the chat is left
+    /// as by [`Self::close`].
+    pub fn reject_sas(&self) {
+        {
+            let mut g = self.inner.borrow_mut();
+            if !g.links.is_empty() {
+                on_link!(g, 0, |s, k, _t| s.abort(ErrorCode::SasRejected, &mut k));
+            }
+        }
+        self.close();
     }
 
     /// Leaves every chat (the tab closes).
@@ -1502,6 +1674,28 @@ impl App {
     /// Our role: 0 owner, 1 member, 2 observer (1:1: member).
     pub fn my_role(&self) -> u8 {
         self.inner.borrow().room.as_ref().map_or(RoomRole::Member, |r| r.role) as u8
+    }
+}
+
+#[cfg(feature = "tor")]
+impl App {
+    /// Links of the loaded chat that we dialled and whose session gave up the path although the
+    /// stream is still there (the handshake hung or failed, C-9, P-1): dial again on a new one.
+    /// (A stream that ended is redialled by its reader.)
+    fn redial_lapsed(&self) {
+        let mut ids = Vec::new();
+        {
+            let mut g = self.inner.borrow_mut();
+            for i in 0..g.links.len() {
+                let l = &g.links[i];
+                if l.tor.is_some() && l.sess.role() == ephem_core::Role::Answerer && l.sess.state() == State::Suspended {
+                    ids.push(g.new_path(i));
+                }
+            }
+        }
+        for id in ids {
+            tor::dial(&self.inner, id, true);
+        }
     }
 }
 
@@ -1575,6 +1769,57 @@ mod tests {
         assert_eq!((g.spare.len(), g.parked.len()), (spares + 1, 0));
         assert!(!g.focus(b), "a closed chat is gone");
         assert!(g.find(lb).is_none());
+    }
+
+    /// C-5: a card dial takes a chat only while few requests wait and enough chats stay free.
+    #[test]
+    fn card_dials_are_limited() {
+        let app = App::new();
+        let mut g = app.inner.borrow_mut();
+        assert!(g.takes_card_dials(1));
+        for n in 1..=MAX_CARD_REQUESTS {
+            chat_with_link(&mut g);
+            g.links[0].peer.card = true;
+            assert_eq!(g.takes_card_dials(1), n < MAX_CARD_REQUESTS);
+        }
+        // Accepted: the next one may ask. After a decline nobody may, for a while.
+        g.links[0].peer.card = false;
+        assert!(g.takes_card_dials(1));
+        g.card_quiet_until = CARD_QUIET_MS;
+        assert!(!g.takes_card_dials(CARD_QUIET_MS - 1) && g.takes_card_dials(CARD_QUIET_MS));
+        // The last free chats are the user's.
+        while MAX_CHATS - (g.parked.len() + 1) > CARD_LEAVES_FREE {
+            assert!(g.takes_card_dials(CARD_QUIET_MS));
+            chat_with_link(&mut g);
+        }
+        assert!(!g.takes_card_dials(CARD_QUIET_MS));
+    }
+
+    /// C-1: a contact's unconfirmed dials are counted across chats.
+    #[test]
+    fn unconfirmed_dials_are_counted() {
+        let app = App::new();
+        let mut g = app.inner.borrow_mut();
+        for n in 1..=MAX_UNCONFIRMED {
+            chat_with_link(&mut g);
+            g.links[0].peer.unseen = true;
+            assert_eq!(!g.unconfirmed_dialers().is_empty(), n == MAX_UNCONFIRMED);
+        }
+        assert!(!g.busy(), "the user cannot close chats the page does not show");
+    }
+
+    /// UID-26: an open room keeps the identity, even before anybody joined, on screen or not.
+    #[test]
+    fn a_room_keeps_the_identity() {
+        let app = App::new();
+        let mut g = app.inner.borrow_mut();
+        assert!(!g.busy());
+        let r = room::Room::owned([1; 16], g.identity());
+        g.room = Some(r);
+        assert!(g.busy());
+        chat_with_link(&mut g);
+        g.links.clear();
+        assert!(g.room.is_none() && g.busy(), "parked");
     }
 
     #[test]

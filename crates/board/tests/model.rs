@@ -16,7 +16,7 @@ const NOW: u64 = 1_790_000_000;
 const SEED: [u8; 32] = [4; 32];
 
 fn board() -> Board {
-    Board::new(&SEED, &ephem_board::onion::address(&[0xAA; 32]), "/test/", "A test board", "Be nice", NOW).unwrap()
+    Board::new(&SEED, &ephem_channel::onion::address(&[0xAA; 32]), "/test/", "A test board", "Be nice", NOW).unwrap()
 }
 
 /// A post by a fresh poster key (IDs off: one key per post).
@@ -204,7 +204,7 @@ fn forgeries_and_misplaced_posts_fail() {
     let (root, blocks, rec) = publish(&mut b, NOW);
     read(&b, &rec, &blocks, &[]);
     // Another key's record for this name fails; a swapped block breaks the chain.
-    let mut other = Board::new(&[5; 32], &ephem_board::onion::address(&[0xAA; 32]), "/test/", "", "", NOW).unwrap();
+    let mut other = Board::new(&[5; 32], &ephem_channel::onion::address(&[0xAA; 32]), "/test/", "", "", NOW).unwrap();
     let (oroot, oblocks) = other.build(NOW);
     let orec = other.record(&oroot, NOW * 1000);
     assert_eq!(verify::verify(b.name(), &orec, &oblocks, NOW * 1000, 0, &[]).err(), Some(BoardError::Record));

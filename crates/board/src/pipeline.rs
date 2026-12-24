@@ -518,8 +518,8 @@ impl Intake {
             self.thread_every = caps::THREAD_EVERY_S.max(self.thread_every / 2);
             self.calm_since = now_s;
         }
-        let flooded_threads = self.saturated_threads_since.is_some_and(|t| now_s - t >= caps::PANIC_THREADS_S);
-        let flooded_posts = self.saturated_posts_since.is_some_and(|t| now_s - t >= caps::PANIC_POSTS_S);
+        let flooded_threads = self.saturated_threads_since.is_some_and(|t| now_s.saturating_sub(t) >= caps::PANIC_THREADS_S);
+        let flooded_posts = self.saturated_posts_since.is_some_and(|t| now_s.saturating_sub(t) >= caps::PANIC_POSTS_S);
         if flooded_threads || flooded_posts {
             let (switch, other) = if self.panic_trips { (&mut self.trips_only, self.threads_closed) } else { (&mut self.threads_closed, self.trips_only) };
             if !*switch && !other {

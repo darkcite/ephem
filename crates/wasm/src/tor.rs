@@ -22,7 +22,7 @@ use ephem_crypto::contacts::cflags;
 use ephem_proto::ErrorCode;
 use ephem_proto::code::{Code, TOR_CODE_LEN, flags};
 use ephem_proto::frame::MAX_FRAME;
-use ephem_tor::web::{DataReader, DataStream, DataWriter, Snowflake, Tor, TorSlot, onion_address, sleep_ms};
+use ephem_tor::web::{Circuits, DataReader, DataStream, DataWriter, Snowflake, Tor, TorSlot, onion_address, sleep_ms};
 use futures::channel::mpsc;
 use futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
 use std::cell::RefCell;
@@ -40,7 +40,13 @@ const REDIAL_MAX_MS: u32 = 16_000;
 /// (its channel and the Snowflake session wait out long timers); the dialler then redials.
 const SILENT_MS: u64 = 45_000;
 /// One dial attempt (descriptor, introduction, rendezvous) before it counts as failed.
-const DIAL_TIMEOUT_MS: u32 = 30_000;
+/// `Tor::dial` hedges it after 20 s; a good rendezvous can take a minute (B-P11).
+const DIAL_TIMEOUT_MS: u32 = 60_000;
+/// Pause after a failed start of Tor, before the next try.
+const RETRY_START_MS: u32 = 5_000;
+/// Unsent bytes a link may hold. A peer that keeps asking (PING) and never reads would grow the
+/// buffer without end: past this the path counts as lost.
+const TX_CAP: usize = 1024 * 1024;
 /// Reassembly buffer of a stream: one frame plus a read's worth.
 const RX_CAP: usize = 2 + MAX_FRAME + 4096;
 
@@ -48,6 +54,8 @@ const RX_CAP: usize = 2 + MAX_FRAME + 4096;
 pub(crate) struct TorWire {
     tx: Rc<RefCell<Vec<u8>>>,
     kick: mpsc::UnboundedSender<()>,
+    /// The buffer overflowed: `tick` drops the path.
+    full: core::cell::Cell<bool>,
 }
 
 impl TorWire {
@@ -55,6 +63,10 @@ impl TorWire {
         debug_assert!(frame.len() <= MAX_FRAME);
         {
             let mut b = self.tx.borrow_mut();
+            if b.len() + frame.len() > TX_CAP {
+                self.full.set(true);
+                return;
+            }
             b.extend_from_slice(&(frame.len() as u16).to_le_bytes());
             b.extend_from_slice(frame);
         }
@@ -76,8 +88,8 @@ pub(crate) struct TorState {
     pub(crate) onion: String,
     /// Services hosted so far (each gets its own nickname).
     hosted: u32,
-    /// Bootstrap failed: chats cannot connect (no fallback, §28.5).
-    failed: bool,
+    /// The circuits of this identity's dials; new ones with every identity.
+    circuits: Circuits,
 }
 
 impl TorState {
@@ -107,10 +119,11 @@ pub(crate) fn start(inner: &Shared, sf: Snowflake, network_toml: &str, cache: &[
     progress(1.0, "starting");
     let inner = inner.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(e) = tor.bootstrap().await {
-            inner.borrow_mut().tor.failed = true;
+        // No proxy for a while (all volunteers busy, the network just changed) is said, and tried
+        // again until it works: the page would otherwise stay without Tor until a reload.
+        while let Err(e) = tor.bootstrap().await {
             progress(3.0, &e);
-            return;
+            sleep_ms(RETRY_START_MS).await;
         }
         if host(&inner, &tor).is_err() {
             return;
@@ -202,16 +215,20 @@ pub(crate) fn call(inner: &Shared, peer: PeerId) -> Result<(), ErrorCode> {
 }
 
 /// A contact dials (§28.7), or someone with our live contact card (§28.4 case 3: any key, the
-/// user is asked next): a new chat. Returns the new link's index (in the loaded new chat) and
-/// whether it came through the card.
-fn contact_host(g: &mut Inner, now: u64, frame: &[u8], wire: &TorWire) -> Option<(usize, bool)> {
+/// user is asked next): a new chat. Returns the new link's index (in the loaded new chat); the
+/// page hears of it when the dialer's HELLO is in, CARD included (`on_event`).
+///
+/// The limits (C-5, C-1): at most two card requests unanswered or unconfirmed, four chats left
+/// free, a pause after the user declined one, and two unconfirmed dials at a time per contact.
+fn contact_host(g: &mut Inner, now: u64, frame: &[u8], wire: &TorWire) -> Option<usize> {
     let sv = g.saved.as_ref()?;
     let now_s = (now / 1000) as u32;
-    let card = sv.contacts.card.filter(|k| k.live(now_s)).map(|k| k.secret);
+    let card = sv.contacts.card.filter(|k| k.live(now_s) && g.takes_card_dials(now)).map(|k| k.secret);
     let contacts = !sv.contacts.list().is_empty();
     if !contacts && card.is_none() {
         return None;
     }
+    let waiting = g.unconfirmed_dialers();
     g.fresh().ok()?;
     // Contacts (zero secret, known keys only), then the card (its secret, any key).
     for secret in [contacts.then_some([0u8; 16]), card].into_iter().flatten() {
@@ -222,12 +239,16 @@ fn contact_host(g: &mut Inner, now: u64, frame: &[u8], wire: &TorWire) -> Option
             let Inner { id, links, meta, inbox, saved, .. } = &mut *g;
             let known = &saved.as_ref()?.contacts;
             let Link { sess, rtc, id: lid, member, peer, .. } = &mut links[i];
-            let mut out = Out { rtc: rtc.as_ref(), tor: Some(wire), meta, inbox, peer, link: *lid, member: *member };
             let from_card = secret != [0; 16];
-            sess.tor_accept(id, now, frame, |k| from_card || known.get(k).is_some(), &mut |e| on_event(&mut out, e)) == Ok(true)
+            *peer = crate::PeerInfo { unseen: true, dialled_at: now, card: from_card, ..Default::default() };
+            let mut out = Out { rtc: rtc.as_ref(), tor: Some(wire), meta, inbox, peer, link: *lid, member: *member };
+            sess.tor_accept(id, now, frame, |k| !waiting.contains(k) && (from_card || known.get(k).is_some()), &mut |e| on_event(&mut out, e)) == Ok(true)
         };
         if taken {
-            return Some((i, secret != [0; 16]));
+            // A contact who came with our card (added again) is not asked about a second time.
+            let from = g.links[i].sess.remote();
+            g.links[i].peer.card &= g.saved.as_ref()?.contacts.get(&from).is_none();
+            return Some(i);
         }
         g.links.pop();
     }
@@ -253,6 +274,7 @@ fn host(inner: &Shared, tor: &Tor) -> Result<(), ErrorCode> {
     let (mut secret, n) = {
         let mut g = inner.borrow_mut();
         g.tor.hosted += 1;
+        g.tor.circuits = Circuits::fresh();
         (g.identity().onion_secret(), g.tor.hosted)
     };
     // arti names every service; a replacement needs a new name.
@@ -300,7 +322,7 @@ fn writer(mut w: DataWriter) -> TorWire {
         }
         let _ = w.close().await;
     });
-    TorWire { tx, kick }
+    TorWire { tx, kick, full: core::cell::Cell::new(false) }
 }
 
 /// The read half of link path `lid`: frames into the session until the stream ends, then the
@@ -356,7 +378,7 @@ fn deliver(inner: &Shared, lid: u32, frame: &[u8]) -> bool {
         card_used = forget_card_secret(&mut g, i);
     }
     if card_used {
-        emit(ev::CARD, 2.0, &[]);
+        emit(ev::CARD, 3.0, &[]);
     }
     room::drain(inner);
     true
@@ -364,7 +386,7 @@ fn deliver(inner: &Shared, lid: u32, frame: &[u8]) -> bool {
 
 /// A contact added from a card has connected (§7.5): later dials are plain contact dials, so
 /// its card's secret is dropped (the card may have been reset since). True if the key file
-/// changed (ev::CARD 2: the page saves it).
+/// changed (ev::CARD 3: the page saves it, and says that the card's owner is asked first).
 fn forget_card_secret(g: &mut Inner, i: usize) -> bool {
     let Inner { links, saved, .. } = g;
     let l = &links[i];
@@ -426,7 +448,7 @@ pub(crate) fn tick(inner: &Shared) {
     let now = now_ms();
     let silent: Vec<u32> = {
         let g = inner.borrow();
-        g.links.iter().filter(|l| l.tor.is_some() && l.sess.state() == State::Connected && l.sess.rx_idle_ms(now) > SILENT_MS).map(|l| l.id).collect()
+        g.links.iter().filter(|l| l.sess.state() == State::Connected && l.tor.as_ref().is_some_and(|w| w.full.get() || l.sess.rx_idle_ms(now) > SILENT_MS)).map(|l| l.id).collect()
     };
     for lid in silent {
         // A new path id orphans the old stream's reader (it may still report late).
@@ -475,7 +497,6 @@ async fn incoming(inner: Shared, s: DataStream) {
         _ => return,
     };
     let wire = writer(w);
-    let mut card_event = false;
     let taken = {
         let mut g = inner.borrow_mut();
         let now = now_ms();
@@ -510,19 +531,12 @@ async fn incoming(inner: Shared, s: DataStream) {
                 g.links[i].tor = Some(wire);
                 Some(lid)
             }
-            None => contact_host(&mut g, now, &buf[2..2 + n], &wire).map(|(i, from_card)| {
+            None => contact_host(&mut g, now, &buf[2..2 + n], &wire).map(|i| {
                 g.links[i].tor = Some(wire);
-                if from_card {
-                    // The UI asks its user before the chat starts (§28.4 case 3).
-                    card_event = true;
-                }
                 g.links[i].id
             }),
         }
     };
-    if card_event {
-        emit(ev::CARD, 1.0, &[]);
-    }
     if taken.is_none() {
         let g = inner.borrow();
         tracing::warn!("tor: an incoming stream matched no chat ({} chats, signed in: {}); dropped", g.chat_ids().1, g.saved.is_some());
@@ -554,12 +568,6 @@ pub(crate) fn dial(inner: &Shared, lid: u32, fresh: bool) {
                     return;
                 }
                 let Some(tor) = g.tor.get() else { return };
-                if g.tor.failed {
-                    drop(g);
-                    let mut g = inner.borrow_mut();
-                    crate::on_link!(g, i, |s, k, _t| s.abort(ErrorCode::TorUnavailable, &mut k));
-                    return;
-                }
                 (tor, onion_address(&g.links[i].sess.peer_onion()))
             };
             if !tor.ready() {
@@ -578,7 +586,8 @@ pub(crate) fn dial(inner: &Shared, lid: u32, fresh: bool) {
             }
             // After a failure, a fresh descriptor and fresh circuits (see `Tor::connect`). An
             // attempt that hangs counts as failed.
-            let attempt = tor.connect(&onion, PORT, failed);
+            let circuits = if failed { Circuits::fresh() } else { inner.borrow().tor.circuits };
+            let attempt = tor.dial(&onion, PORT, circuits);
             let timeout = sleep_ms(DIAL_TIMEOUT_MS);
             futures::pin_mut!(attempt, timeout);
             let r = match futures::future::select(attempt, timeout).await {
@@ -586,7 +595,7 @@ pub(crate) fn dial(inner: &Shared, lid: u32, fresh: bool) {
                 futures::future::Either::Right(_) => Err("timed out".to_owned()),
             };
             match r {
-                Ok(s) => {
+                Ok((s, _)) => {
                     let (r, w) = s.split();
                     let mut g = inner.borrow_mut();
                     let Some(i) = g.find(lid) else { return };

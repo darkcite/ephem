@@ -5,7 +5,7 @@
 use crate::buf::{Buf, Rd};
 use crate::candidate::CandidateBin;
 
-/// Version of the code format (frames and cards keep [`crate::VERSION`]). 2 (2026-10-03): the
+/// Version of the code format (cards: [`crate::VERSION`], frames: [`crate::FRAME_VERSION`]). 2 (2026-10-03): the
 /// responder of the handshake commits to its Noise ephemeral key in its code (security audit
 /// F-01; §10.4).
 pub const CODE_VERSION: u8 = 2;

@@ -7,7 +7,7 @@
 | Field | Value |
 |---|---|
 | Product | **Ephem** |
-| Document | The **single** project document. It replaces the earlier SPEC, REVIEW, plans and spike notes (all merged here on 2026-09-28) |
+| Document | The **single** project document. It replaces the earlier SPEC, REVIEW, plans and spike notes (all merged here on 2026-09-28). Beside it: [boards](BOARDS.md), [the review of 2026-12-24](security/REVIEW-2026-12-24.md) and [the plan for post-quantum encryption and reachability](PLAN-PQ-AND-REACH.md) |
 | Spec level | v1.2 (see the decision log, §25) |
 | Status | MVP-1…MVP-3, **Tor mode (TOR-1…TOR-4, also on the real Tor network and laptop ↔ iPhone)**, **contact cards**, **public channels (CH-1…CH-5)**, **Tor bridge lines (BR-1…BR-3)** and **one app with Chats, Following and My channels, up to 16 chats per tab (UI-1…UI-6)** built and tested end to end (§24.2, Appendix F). Open: iOS memory under Tor (G4), live runs of v1.2, C-P5 on each browser |
 | Deployment | GitHub Pages, project site `https://<owner>.github.io/ephem/` |
@@ -409,7 +409,7 @@ Alice (offerer)                                   Bob (answerer)
 
 | Off | Size | Field | Notes |
 |---|---|---|---|
-| 0 | 1 | `ver` | Code format version = `2` (2026-10-03: the commitment below; frames and contact cards keep version `1`) |
+| 0 | 1 | `ver` | Code format version = `2` (2026-10-03: the commitment below; contact cards keep version `1`, frames are at version `2` since 2026-12-24) |
 | 1 | 1 | `kind` | `1` = INVITE, `2` = ANSWER, `3` = RESUME_INVITE, `4` = RESUME_ANSWER, `5` = TOR_INVITE (§28.4), `6` = CONTACT_CARD (§7.5) |
 | 2 | 1 | `flags` | bit0 `LAN_ONLY`, bit1 `GROUP` (MVP-3), bit2 `TRANSFER` (identity transfer, §7.6), bit3 `OBSERVER` (room invite for a read-only member, §14.2). Other bits are reserved and MUST be 0 |
 | 3 | 1 | `n_cand` | 0..=8 |
@@ -578,6 +578,8 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
   - **4 emoji**, one per byte of `s[3..7]`, from a fixed 256-entry table: the contiguous Unicode block U+1F400..U+1F4FF (animals and objects), entry `b` = `U+1F400 + b` followed by U+FE0F (emoji presentation).
 - It is shown on both devices after the handshake.
 - **Why 6 digits are enough:** the responder commits to its ephemeral key in its code (§8.3 `e_commit`), so neither side, nor anyone in the middle, can steer the handshake hash; a forged match has probability 10⁻⁶ per attempt and every attempt needs new codes.
+  - **Contact and card dials have no code to commit in** (§28.4), so there the **dialler** commits: it draws `r` (32 B), sends `BLAKE2s("ephem-sas-commit-v1" ‖ r)[..16]` in IK message 1 and reveals `r` in its HELLO. The host checks it (`E_AUTH_FAILED` if wrong or missing) and shows nothing before that. Both sides then use `s = BLAKE2s("p2pchat-sas/2" ‖ handshake_hash ‖ r)`. A dialler that disconnects instead of revealing `r` gets another try, so unconfirmed dials are limited to 2 a minute (§28.4).
+  - The code is that of the chat's **first** connection. A reconnect never changes it.
 - Both exchange scenarios are supported. The core decides the SAS policy from where the code came from (`CodeSource` in §6.2):
 
   | How the code arrived (either side) | SAS policy |
@@ -602,7 +604,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 
 | Off | Size | Field |
 |---|---|---|
-| 0 | 1 | `ver` = 1 |
+| 0 | 1 | `ver` = 2 (2026-12-24; version 1 differs in the contact handshake, HELLO and ACK, and is refused with `E_PROTOCOL_MISMATCH`) |
 | 1 | 1 | `ftype`: `1` NOISE_HS, `2` NOISE_TRANSPORT (rooms use the same frames, §10.3) |
 | 2 | 2 | `flags` (reserved, must be 0) |
 | 4 | 8 | `seq`: the transport counter. It must equal the Noise nonce and is carried for diagnostics and assertions |
@@ -610,6 +612,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 
 - DataChannel messages keep their boundaries, so there is no length field.
 - Frame size limit: **16 384 B**.
+- **Padding:** transport plaintext is filled with a PAD record (§11.2) up to the next of 64, 128, 256, 512, 1 024, 2 048 or 4 096 B, then to a multiple of 1 024 B, so a frame's length tells only the bucket. IDENTITY_CHUNK frames are not padded (their size is fixed by the protocol).
 
 ### 11.2 Inner records (plaintext, inside the ciphertext)
 
@@ -622,17 +625,19 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 
 | `rtype` | Name | Body | Phase |
 |---|---|---|---|
-| 0x01 | HELLO | ver_min u8, ver_max u8, caps u32 bitset, max_msg u16, sign_pk [u8; 32] (Ed25519, §7.1), nick_len u8, nick | MVP-1 |
+| 0x01 | HELLO | ver_min u8, ver_max u8, caps u32 bitset, max_msg u16, sign_pk [u8; 32] (Ed25519, §7.1), nick_len u8, nick, `session_id [8]` (random per session, §11.3); from the dialler of a contact dial also `r [32]` (§10.4). The first record of every path, once, with exactly this length | MVP-1 |
 | 0x02 | CHAT | `chat_seq u64`; then `ttl_s u32` if `rflags.bit1`; then `reply_sender u8`, `reply_seq u64` if `rflags.bit2`; then UTF-8 text (≤ 4 096 B) | MVP-1 |
-| 0x03 | ACK | `chat_seq u64`, cumulative: **delivered** | MVP-1 |
+| 0x03 | ACK | `chat_seq u64`, cumulative: **delivered**; `frames u64`: transport frames opened on this path (confirms EDIT and DELETE, §11.3) | MVP-1 |
 | 0x04 | PING / 0x05 PONG | t_ms u64; PING adds `hidden u8` (1 = the sender's page is hidden, §12) | MVP-1 |
-| 0x06 | GOODBYE | ErrorCode u16 | MVP-1 |
+| 0x06 | GOODBYE | ErrorCode u16 (`E_SAS_REJECTED` is shown to the peer's user; any other reads as "your peer left") | MVP-1 |
 | 0x07 | REKEY | – | MVP-1 |
 | 0x08 | TYPING | `u8` state (0 = stopped, 1 = typing) | MVP-1 |
 | 0x09 | READ | `chat_seq u64`, cumulative: **read** | MVP-1 |
 | 0x0A | EDIT | `target_seq u64`, new UTF-8 text (≤ 4 096 B). Own messages only | MVP-1 |
 | 0x0B | DELETE | `target_sender u8`, `target_seq u64`. Own messages; the room owner may delete any (§11.7) | MVP-1 |
 | 0x0C | REACT | `target_sender u8`, `target_seq u64`, `len u8` + emoji (0–32 B UTF-8; 0 = remove) | MVP-2 |
+| 0x0D | PAD | zeros, always IGNORABLE: fills the frame to its bucket (§11.1) | MVP-3 |
+| 0x0E | CAPS | `caps u32` as in HELLO: the sender changed its read-receipt or typing setting during the chat | MVP-3 |
 | 0x40 | IDENTITY_CHUNK | `idx u16`, `total u16`, up to 12 KiB of the encrypted key-file blob. Only valid on a `TRANSFER` link after the SAS is confirmed (§7.6) | MVP-2 |
 | 0x41 | IDENTITY_READY | empty: the receiving device's user confirmed the SAS (§7.6) | MVP-2 |
 | 0x10 | SIGNAL_OFFER / 0x11 SIGNAL_ANSWER | `n_cand u8` + ICE body (ufrag, pwd, DTLS fingerprint, candidates; the §8.3 layout without ids): in-band ICE restart of this link | MVP-2 (T1) |
@@ -652,8 +657,11 @@ Room records are accepted only on links made from a `GROUP` invite. Unknown `rty
   - In rooms, each ring entry carries a 16-bit mask of the members that have not yet ACKed it.
   - Entries are **resent automatically** after T0–T3 recovery, or when a Tor contact comes back (§28.6).
   - EDIT and DELETE of a pending message rewrite its ring slot in place, so the peer only ever receives the final version.
+  - An EDIT or DELETE of a message that was already sent is kept until the peer confirms the frame it went in, and is sent again after a reconnect (at most 32 edits and 256 deletes per link, then `E_BACKPRESSURE`).
+  - A link whose ring is empty accepts any next `chat_seq`: a member that was away for a long time receives again.
   - If the ring is full, `UserSend` fails with `E_BACKPRESSURE` ("Too many messages waiting for Bob").
   - The queue lives **in this tab's RAM only**. Closing the tab drops it, and the UI says so ("Pending messages exist only in this tab").
+- **Peer restarted:** a tab that reloads comes back under the same key with a new `session_id` in HELLO and numbers its messages from 1 again. The side that stayed starts its receive state over, moves the peer's old messages to `chat_seq + 2^44` locally, and says so in the chat. The safety code cannot be compared any more in that chat.
 - `MessageId` = `(PeerIdx u8, chat_seq u64)`. `PeerIdx` is an index into the room's member table, which is fixed-size.
 
 ### 11.4 Capabilities and versioning
@@ -697,7 +705,7 @@ All of these exist only in RAM, reach only peers who are connected (or who come 
 | ✓ | **Delivered** | ACK |
 | ✓✓ | **Read** | READ. In a room: "read by k/N" in the message details, and ✓✓ once every current member has read it |
 
-**Read receipts and typing** are on by default in 1:1 and off in rooms. They are **reciprocal**: if you turn off read receipts, you stop sending READ and you also stop seeing others' ✓✓. The same applies to typing.
+**Read receipts and typing** are on by default in 1:1 and off in rooms. They are **reciprocal**: if you turn off read receipts, you stop sending READ and you also stop seeing others' ✓✓. The same applies to typing. A change applies to open 1:1 chats at once (CAPS record); what was read while receipts were off is not reported later.
 
 - **READ** is sent when the message is on screen and the page is visible, coalesced to at most one per second.
 - **TYPING** is sent at most once every 3 s while typing. The receiver clears the indicator after 6 s without a refresh, or on `0`.
@@ -728,7 +736,7 @@ All of these exist only in RAM, reach only peers who are connected (or who come 
 
 - `ttl_s` ∈ {5, 30, 60, 300, 3 600, 86 400} seconds, chosen per chat and applied to every message sent while it is set.
 - **Who sets it:** in 1:1, **either person**. In a room, **only the owner**. A change is shown to everyone as a notice in the chat ("Alice set messages to disappear after 1 min"). The setting is sent as a CHAT with `rflags.bit3 SETTING` and an empty body.
-- **Recipient:** the countdown starts when the message is first on screen, which is when READ would be sent.
+- **Recipient:** the countdown starts when the message is first on screen, which is when READ would be sent. The same holds in rooms, where nothing is sent.
 - **Sender:** the countdown starts when READ arrives. If the peer has read receipts off (HELLO bit3 = 0), it starts at ACK.
 - On expiry, both sides overwrite the text slot with zeros, remove it from the DOM, and any reply quoting it shows "Message unavailable". A pending message does not start its countdown until it is delivered.
 - **Limit (shown in the UI):** a recipient can still screenshot or copy the message. Nothing can prevent that.
@@ -768,6 +776,7 @@ Answerer: NEW → CODE_PARSED → GATHERING → ANSWER_READY ─────┤
 - `AWAITING_ANSWER` times out at `expires_at` with `E_EXPIRED_INVITE`. There is **no retry before the first connection** (§25.1 R7).
 - **Liveness:** ICE consent freshness (RFC 7675) is the authority on the path. The application PING is sent every 15 s when idle, and 2 missed PONGs lead to `DEGRADED`. This catches frozen or backgrounded tabs.
 - **Throttled background tabs (E8):** browsers delay JS timers in hidden tabs (Safari: gaps of about 100 s were measured), while ICE consent and SCTP keep-alives run in the browser's network stack and are not throttled. So: (a) the PING interval is best-effort; (b) a peer's missed PONGs lead to `DEGRADED` only after **120 s**, not 30 s, unless ICE itself reports `disconnected`; (c) PING carries a `hidden` flag (`document.visibilityState`), so the other side shows "in background" instead of "connection problem".
+- **Handshake deadline:** a path that is open but whose handshake is not finished within **30 s** counts as lost (over Tor the dialler dials again; the time to reach the onion does not count). A failed handshake of a *resumed* chat puts it back in `SUSPENDED`; it does not end the chat.
 - **Retry backoff** in `RECOVERING`: 1 s, 2 s, 4 s, 8 s, capped at 15 s, with ±20 % jitter.
 
 ## 13. Network migration: the recovery ladder
@@ -801,14 +810,14 @@ Honest baseline: when a device's **only** network changes, all of its links drop
   - only the owner creates invites and admits members;
   - only the owner removes members;
   - only the owner signs the **room state** (§10.3, ROOM_STATE §11.2). Every admission, removal or departure produces a new state with a higher `version`, sent to every member.
-- A member verifies each state strictly: the signature with the owner's HELLO key, index 0 = the owner of its own link (key and `PeerId`), indices unique and < 16, known roles, no trailing bytes, the room id of its invite, and a higher version than the last. A state without the member means it was removed.
+- A member verifies each state strictly: the signature with the owner's HELLO key, index 0 = the owner of its own link (key and `PeerId`), indices unique and < 255, known roles, no trailing bytes, the room id of its invite, and a higher version than the last. A state without the member means it was removed.
 - There is **no succession**. When the owner leaves, the room is **disposed** (§14.6).
 - **Roles:** `owner` (exactly one), `member` (reads and writes), and **`observer`** (read-only).
   - Only the owner assigns roles, by the kind of invite (`OBSERVER` flag bit3). Changing a role later is not part of MVP-3.
   - The role is in the signed state, so every member knows every role.
   - Roles are **enforced by every receiver** (§11.7): observers' CHAT, EDIT, DELETE, TYPING and REACT are dropped (but acknowledged); only the owner may delete someone else's message or set the timer.
   - Observers are full mesh members for networking. **They see the other members' IP addresses, and the other members see theirs** (§29.2).
-- **Admission:** the owner's GROUP invite is answered as in §8. Once the joiner's HELLO (with its signing key) arrives, the owner assigns the lowest free index, fixes the link's indices and roles, and sends the new state to everyone. A second tab of an identity already in the room is refused (`E_DUPLICATE_SESSION`); a 17th person gets `E_ROOM_FULL`.
+- **Admission:** the owner's GROUP invite is answered as in §8. Once the joiner's HELLO (with its signing key) arrives, the owner assigns the next index never used in this room (so nobody inherits the messages of a member who left; after 254 admissions the room takes no more, `E_ROOM_FULL`), fixes the link's indices and roles, and sends the new state to everyone. A second tab of an identity already in the room is refused (`E_DUPLICATE_SESSION`); a 17th person gets `E_ROOM_FULL`.
 - Members verify the owner by the SAS of their link to the owner; the owner sees every member's SAS in its member list. Trust in the member table is trust in the owner: a malicious owner can admit anyone, but cannot forge a member's key (links are Noise KK with the key named in the state).
 
 ### 14.3 Propagation
@@ -818,13 +827,15 @@ Honest baseline: when a device's **only** network changes, all of its links drop
 - Delivery is shown as "✓ k/N" from the per-link cumulative ACKs. Read receipts and typing are off in rooms.
 - The room timer is set by the owner; members stamp their messages with it on every link.
 - A member without a direct link to the sender does not receive the message. The UI shows that link as missing ("no direct path").
+- A member whose ring is full (256 of our messages unconfirmed) misses further ones; the chat says when that starts and how many were missed.
+- On a GROUP link the owner has not admitted yet, only HELLO, ROOM_STATE and control records count; everything else is ignored.
 
 ### 14.4 Joining (introductions by the owner)
 
 1. A new member M does the out-of-band exchange with the **owner** O (§8), from a GROUP invite. The app warns before answering that every member will see M's IP address (§29.2).
 2. O admits M (§14.2) and sends the new signed state to everyone.
 3. M is asked "Connect directly to N other members?" (a member who joins alone is not asked again later). Of every pair M, Y the side with the **greater `PeerId` offers**: it builds a normal invite code for the M↔Y link, seals it to the other's static key with `room_id ‖ from ‖ to` as associated data, and sends it as ROOM_SIGNAL to O, who forwards it to the addressee. The answer comes back the same way. Each side checks that the code's static key is the one the signed state names for that member. This is signalling only, never chat.
-4. The M↔Y link comes up directly (Noise KK). If ICE fails, that pair stays unlinked, both sides show "no direct path", and the introduction is retried every 15 s.
+4. The M↔Y link comes up directly (Noise KK). If ICE fails, that pair stays unlinked, both sides show "no direct path", and the introduction is retried every 15 s. A member takes one invite per 5 s from each other member (3 at once).
 5. T2 (§13) uses the same relay for resume codes.
 
 What the owner learns: that M and Y are being introduced and the size and timing of their codes, not the codes (candidates, fingerprints) themselves. Sealed signalling has no forward secrecy of its own (static-static key); it carries only ICE parameters, and the chat keys come from the fresh Noise KK handshake.
@@ -979,6 +990,10 @@ Members     4 / 8  (links 5 / 6)
 | Frame | ≤ 16 384 B |
 | Send queue | 64 frames per connection |
 | Pending / resend ring | 256 messages per link |
+| Unconfirmed edits / deletes kept | 32 / 256 per link |
+| Handshake on an open path | 30 s |
+| Card requests waiting | 2, leaving 4 chats free; none for 60 s after a decline |
+| Unconfirmed contact dials | 2 per contact, each counted for 60 s |
 | Contacts | 256 |
 | Remembered identities per device | 8 (IndexedDB slots) |
 | Key-file body | ≤ 64 KiB |
@@ -1360,14 +1375,16 @@ tor.html ── core (sans-IO, Noise, rooms) ── Tor streams (crates/wasm fea
 The virtual port is fixed. There are no ICE candidates, fingerprints or answer.
 
 - **Single QR:** Bob dials Alice's onion address straight from the invite. **No answer code is needed.** Alice's tab must be open, and on iOS in the foreground, until Bob connects.
-- **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator is the dialler (Bob, or a contact reconnecting). The prologue is the invite bytes, or `"p2pchat/contact"` for contact reconnects. The first handshake payload carries `invite_id` (16 B), or a `card_secret` for card-based dials, plus the initiator's `onion_pk`.
+- **Handshake:** `Noise_IK_25519_ChaChaPoly_BLAKE2s`. The initiator is the dialler (Bob, or a contact reconnecting). The prologue is the invite bytes, or `"p2pchat/contact"` for contact reconnects. The first handshake payload carries `invite_id` (16 B), or a `card_secret` for card-based dials, plus the initiator's `onion_pk`. A contact or card dial adds the 16-byte commitment to `r` (§10.4); one without it is refused.
+- **Lost message 2:** the dialler repeats the same message 1 (up to 3 times) and the host answers with the same message 2. The committed `e` serves one message 1 only; a different one is answered with a fresh key, which the dialler rejects because the invite does not vouch for it.
 - **Who is accepted:** an incoming stream is accepted only in one of these cases:
   1. its static key is in **contacts**;
   2. the payload names a **live, unused** `invite_id`;
   3. the payload carries the current, unexpired **`card_secret`** (§7.5). The user is then asked "Bob (from your contact card) wants to connect", and the key is added as a contact if they accept.
 
   Everything else is dropped before any application data, unanswered (nothing is told to an unknown dialler). This blocks spam, which was Tox's "nospam" problem.
-- **As built:** all three cases. Contact and card streams are accepted only while the tab has no chat open (a tab holds one chat or one room). Case 3: the stream carries the card's secret where a contact dial carries a zero `invite_id`; after the handshake the host shows "… (from your contact card) wants to connect" with **no chat content** until the user accepts (accept = saved as an unverified contact, decline = closed). Every incoming stream is offered to the tab's waiting chats first: its first frame (IK message 1) is decrypted with each chat's prologue until one accepts it. A link to a room member accepts only the key the signed room state names. The virtual port is 1.
+- **As built:** all three cases. Case 3: the stream carries the card's secret where a contact dial carries a zero `invite_id`; after the handshake the host shows "… (from your contact card) wants to connect" with **no chat content** until the user accepts (accept = saved as an unverified contact, decline = closed). Every incoming stream is offered to the tab's waiting chats first: its first frame (IK message 1) is decrypted with each chat's prologue until one accepts it. A link to a room member accepts only the key the signed room state names. The virtual port is 1.
+- **Limits (a leaked card or a hostile contact):** at most **2** card requests unanswered at a time, only while at least 4 chats stay free, and none for 60 s after the user declined one. A dial that never sends its HELLO is not shown and is dropped after 60 s; until then it counts, and each contact may have 2 of them.
 - **SAS:** prompted for every non-contact (§10.4), because Alice has no out-of-band proof of Bob's key.
 
 ### 28.5 Transport rules

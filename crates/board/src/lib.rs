@@ -17,7 +17,6 @@
 
 pub mod board;
 pub mod gateway;
-pub mod onion;
 #[cfg(feature = "host")]
 pub mod host;
 pub mod own;
@@ -84,6 +83,8 @@ pub mod limits {
 pub enum BoardError {
     /// Text over a limit, or a field out of range.
     TooLong,
+    /// A new board's title, about or rules over its limit.
+    Heading,
     /// The thread or post does not exist (or is pruned).
     NotFound,
     /// The thread is locked, or the board refuses this kind of post now.
@@ -92,10 +93,30 @@ pub enum BoardError {
     Busy,
     /// The same body was posted in this thread recently.
     Duplicate,
+    /// The owner's mirrors or "see also" list: too many, or not valid addresses.
+    Links,
     /// A signature does not verify.
     BadSignature,
     /// A record that does not verify (`ephem_channel::ipns`), or one too far in the future.
     Record,
     /// A block is missing, malformed, or breaks a reader rule.
     Invalid,
+}
+
+/// What the page tells its user.
+impl std::fmt::Display for BoardError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "The text is too long: at most {} bytes for a subject and {} for a post (accented letters and emoji take 2 to 4 bytes each).", limits::SUBJECT, limits::BODY),
+            Self::Heading => write!(f, "Too long: at most {} bytes for the title, {} for the description and {} for the rules (accented letters and emoji take 2 to 4 bytes each).", limits::TITLE, limits::ABOUT, limits::RULES),
+            Self::NotFound => f.write_str("That thread or post does not exist (any more)."),
+            Self::Refused => f.write_str("The thread is locked, or the board does not take this post now."),
+            Self::Busy => f.write_str("The board is full of protected threads: delete or prune one first."),
+            Self::Duplicate => f.write_str("The same text was posted in this thread a moment ago."),
+            Self::Links => write!(f, "An address is not valid, or there are too many: complete v3 onion addresses (56 characters and “.onion”), at most {} mirrors and {} “see also” boards.", limits::MIRRORS, limits::SEE_ALSO),
+            Self::BadSignature => f.write_str("The board's data is not signed by its key."),
+            Self::Record => f.write_str("The board's record does not verify (is this device's clock right?)."),
+            Self::Invalid => f.write_str("The board's data is damaged or incomplete."),
+        }
+    }
 }

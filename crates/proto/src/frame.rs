@@ -5,7 +5,7 @@
 //! Outer header (12 B, authenticated as AAD): `ver u8 | ftype u8 | flags u16 | seq u64`.
 //! Inner records (inside the ciphertext): `rtype u8 | rflags u8 | len u16 | body`.
 
-use crate::VERSION;
+use crate::FRAME_VERSION;
 use crate::buf::{Buf, Rd};
 
 pub const HEADER_LEN: usize = 12;
@@ -32,7 +32,7 @@ pub struct Header {
 impl Header {
     pub fn write(&self, out: &mut [u8]) -> Result<(), ()> {
         let mut b = Buf::new(out.get_mut(..HEADER_LEN).ok_or(())?);
-        b.u8(VERSION)?;
+        b.u8(FRAME_VERSION)?;
         b.u8(self.ftype as u8)?;
         b.u16(self.flags)?;
         b.u64(self.seq)
@@ -41,7 +41,7 @@ impl Header {
     pub fn read(src: &[u8]) -> Result<Self, crate::ErrorCode> {
         use crate::ErrorCode::ProtocolMismatch;
         let mut r = Rd::new(src.get(..HEADER_LEN).ok_or(ProtocolMismatch)?);
-        if r.u8() != Some(VERSION) {
+        if r.u8() != Some(FRAME_VERSION) {
             return Err(ProtocolMismatch);
         }
         let ftype = match r.u8() {
@@ -72,6 +72,10 @@ pub mod rtype {
     pub const EDIT: u8 = 0x0A;
     pub const DELETE: u8 = 0x0B;
     pub const REACT: u8 = 0x0C;
+    /// Padding (§11.1): zeros, always IGNORABLE, written by [`super::pad`]. Never acted on.
+    pub const PAD: u8 = 0x0D;
+    /// The sender changed its receipt or typing setting during the chat: `caps u32` as in HELLO.
+    pub const CAPS: u8 = 0x0E;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;
@@ -114,6 +118,35 @@ pub fn write_record(b: &mut Buf<'_>, rtype: u8, rflags: u8, body: &[u8]) -> Resu
     b.u8(rflags)?;
     b.u16(body.len() as u16)?;
     b.put(body)
+}
+
+/// Length a plaintext of `n` bytes is padded to (§11.1): the smallest bucket that holds it and
+/// the PAD record's own header, so the frame length on the wire tells a bucket and not the length
+/// of a message. `n` itself if not even that header fits below `max`.
+pub fn padded_len(n: usize, max: usize) -> usize {
+    let least = n + RECORD_HEADER_LEN;
+    let bucket = match least {
+        0..=64 => 64,
+        65..=4096 => least.next_power_of_two(),
+        _ => least.div_ceil(1024) * 1024,
+    };
+    if least > max { n } else { bucket.min(max) }
+}
+
+/// `rtype u8 | rflags u8 | len u16`.
+pub const RECORD_HEADER_LEN: usize = 4;
+
+/// Pads the plaintext `plain[..n]` in place up to [`padded_len`]; returns the new length.
+pub fn pad(plain: &mut [u8], n: usize) -> usize {
+    let end = padded_len(n, plain.len());
+    if end > n {
+        let body = end - n - RECORD_HEADER_LEN;
+        plain[n] = rtype::PAD;
+        plain[n + 1] = rflags::IGNORABLE;
+        plain[n + 2..n + 4].copy_from_slice(&(body as u16).to_le_bytes());
+        plain[n + 4..end].fill(0);
+    }
+    end
 }
 
 /// Iterates records in a decrypted plaintext. Yields `Err` once on malformed input, then stops.
@@ -164,6 +197,40 @@ mod tests {
         assert_eq!(Header::read(&out).unwrap(), h);
         out[2] = 1;
         assert!(Header::read(&out).is_err(), "reserved flags must be zero");
+    }
+
+    /// Every length lands on a bucket (or stays, just below the maximum), the result parses as
+    /// the original records plus one PAD, and nothing exceeds the buffer.
+    #[test]
+    fn padding_buckets() {
+        const MAX: usize = MAX_FRAME - HEADER_LEN - TAG_LEN;
+        let mut buf = [0xEEu8; MAX];
+        let mut last = 0;
+        for n in 4..=MAX {
+            let p = padded_len(n, MAX);
+            assert!(p >= last || n > MAX - RECORD_HEADER_LEN, "never shrinks");
+            last = p;
+            assert!(p >= n && p <= MAX, "{n} -> {p}");
+            let on_bucket = matches!(p, 64 | 128 | 256 | 512 | 1024 | 2048 | 4096) || (p > 4096 && p.is_multiple_of(1024)) || p == MAX;
+            assert!(on_bucket || (p == n && n > MAX - RECORD_HEADER_LEN), "{n} -> {p}");
+        }
+        for n in [4usize, 20, 60, 61, 63, 64, 65, 125, 4096, 4097, 5000, MAX - 5, MAX - 4, MAX - 3, MAX] {
+            buf.fill(0xEE);
+            let mut b = Buf::new(&mut buf);
+            b.u8(rtype::CHAT).unwrap();
+            b.u8(0).unwrap();
+            b.u16((n - 4) as u16).unwrap();
+            let p = pad(&mut buf, n);
+            assert_eq!(p, padded_len(n, MAX));
+            let mut recs = Records::new(&buf[..p]);
+            let first = recs.next().unwrap().unwrap();
+            assert_eq!((first.rtype, first.body.len()), (rtype::CHAT, n - 4));
+            let second = recs.next().map(|r| r.unwrap());
+            assert!(second.is_some() == (p > n) && recs.next().is_none());
+            if let Some(pad) = second {
+                assert!(pad.rtype == rtype::PAD && pad.rflags == rflags::IGNORABLE && pad.body.iter().all(|b| *b == 0));
+            }
+        }
     }
 
     #[test]

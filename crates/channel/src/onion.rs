@@ -19,7 +19,7 @@ pub fn address(pk: &[u8; 32]) -> String {
     raw[..32].copy_from_slice(pk);
     raw[32..34].copy_from_slice(&checksum(pk));
     raw[34] = VERSION;
-    let mut s = ephem_channel::cid::base32(&raw);
+    let mut s = crate::cid::base32(&raw);
     s.push_str(".onion");
     s
 }
@@ -30,7 +30,7 @@ pub fn valid(s: &str) -> bool {
     if b32.len() != 56 || !b32.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7')) {
         return false;
     }
-    let Some(raw) = ephem_channel::cid::unbase32(b32) else { return false };
+    let Some(raw) = crate::cid::unbase32(b32) else { return false };
     let Ok(raw) = <[u8; 35]>::try_from(raw.as_slice()) else { return false };
     let pk: [u8; 32] = raw[..32].try_into().expect("32 bytes");
     raw[34] == VERSION && raw[32..34] == checksum(&pk)
@@ -38,7 +38,7 @@ pub fn valid(s: &str) -> bool {
 
 /// A "see also" entry: `<board name>@<onion>` (G.12), the name a `k51…` Ed25519 IPNS name.
 pub fn see_also_valid(l: &str) -> bool {
-    l.split_once('@').is_some_and(|(n, o)| n.len() <= 70 && ephem_channel::cid::Cid::parse(n).is_some_and(|c| c.ed25519_key().is_some()) && valid(o))
+    l.split_once('@').is_some_and(|(n, o)| n.len() <= 70 && crate::cid::Cid::parse(n).is_some_and(|c| c.ed25519_key().is_some()) && valid(o))
 }
 
 #[cfg(test)]

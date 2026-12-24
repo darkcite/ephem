@@ -320,12 +320,18 @@ impl IntroRequest {
             .map_err(E::NetdirUnavailable)?;
 
         let max_n_attempts = netdir.params().hs_service_rendezvous_failures_max;
+        // Ephem patch: in a browser every path starts at a Snowflake proxy that may stall or
+        // change under it, and a client has no way to learn that we gave up. The consensus
+        // default (2 tries) loses connections that a third path would have made.
+        let max_n_attempts: i32 = max_n_attempts.into();
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let max_n_attempts = max_n_attempts.max(4);
         let mut tunnel = None;
         let mut retry_err: RetryError<tor_circmgr::Error> =
             RetryError::in_attempt_to("Establish a circuit to a rendezvous point");
 
         // Open circuit to rendezvous point.
-        for _attempt in 1..=max_n_attempts.into() {
+        for _attempt in 1..=max_n_attempts {
             match hs_pool
                 .get_or_launch_specific(&netdir, self.rend_point.clone())
                 .await

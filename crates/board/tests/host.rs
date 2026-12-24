@@ -148,7 +148,7 @@ fn posted(a: Answer) -> (u64, u64) {
 
 #[test]
 fn owner_and_two_posters() {
-    let board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Lab board", "about", "be nice", T0).unwrap();
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Lab board", "about", "be nice", T0).unwrap();
     let intake = Intake::new(board.name(), [2; 32], LOW, T0);
     let mut ms = T0 * 1000;
     let mut h = Host::new(board, intake, [9; 32], ms);
@@ -206,7 +206,7 @@ fn owner_and_two_posters() {
 
 #[test]
 fn a_full_board_prunes_its_oldest_thread() {
-    let board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Full", "", "", T0).unwrap();
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Full", "", "", T0).unwrap();
     let intake = Intake::new(board.name(), [2; 32], LOW, T0);
     let mut ms = T0 * 1000;
     let mut h = Host::new(board, intake, [9; 32], ms);
@@ -242,7 +242,7 @@ fn settle(h: &mut Host, ms: &mut u64) {
 fn owner_moderation() {
     use ephem_board::board::Entry;
     use ephem_board::own::Switches;
-    let board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Moderated", "", "", T0).unwrap();
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Moderated", "", "", T0).unwrap();
     let intake = Intake::new(board.name(), [2; 32], LOW, T0);
     let mut ms = T0 * 1000;
     let mut h = Host::new(board, intake, [9; 32], ms);
@@ -334,7 +334,7 @@ fn owner_moderation() {
 #[test]
 fn a_stale_root_shows_later_deletions() {
     use ephem_board::board::Entry;
-    let board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Stale", "", "", T0).unwrap();
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Stale", "", "", T0).unwrap();
     let intake = Intake::new(board.name(), [2; 32], LOW, T0);
     let mut ms = T0 * 1000;
     let mut h = Host::new(board, intake, [9; 32], ms);
@@ -358,7 +358,7 @@ fn a_stale_root_shows_later_deletions() {
 
 #[test]
 fn plain_pages_for_tor_browser() {
-    let board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Pages <b>", "about & more", "no <script>", T0).unwrap();
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Pages <b>", "about & more", "no <script>", T0).unwrap();
     let intake = Intake::new(board.name(), [2; 32], LOW, T0);
     let mut ms = T0 * 1000;
     let mut h = Host::new(board, intake, [9; 32], ms);
@@ -381,7 +381,7 @@ fn plain_pages_for_tor_browser() {
 
 #[test]
 fn stale_mode_after_expiry() {
-    let board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Stale", "", "", T0).unwrap();
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Stale", "", "", T0).unwrap();
     let intake = Intake::new(board.name(), [2; 32], LOW, T0);
     let ms = T0 * 1000;
     let mut h = Host::new(board, intake, [9; 32], ms);
@@ -401,8 +401,8 @@ fn stale_mode_after_expiry() {
 
 #[test]
 fn see_also_links() {
-    let mut board = Board::new(&[1; 32], &ephem_board::onion::address(&[0xAA; 32]), "Linked", "", "", T0).unwrap();
-    let onion = ephem_board::onion::address(&[0xBB; 32]);
+    let mut board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "Linked", "", "", T0).unwrap();
+    let onion = ephem_channel::onion::address(&[0xBB; 32]);
     let other = format!("{}@{onion}", Board::new(&[2; 32], &onion, "Other", "", "", T0).unwrap().name().to_text());
     assert!(board.set_see_also(vec!["javascript:alert(1)".into()]).is_err(), "only <name>@<onion>");
     assert!(board.set_see_also(vec![format!("k51qzi5uqu5dl{}@{}.onion", "a".repeat(10), "b".repeat(56))]).is_err(), "a real name and a v3 onion (BC-14)");

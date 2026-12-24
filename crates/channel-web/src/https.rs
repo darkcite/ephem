@@ -4,7 +4,7 @@
 //! to `delegated-ipfs.dev` without revealing itself). TLS is rustls with the Mozilla roots
 //! (`webpki-roots`); the lab adds its own test root. HTTP/1.1, `Connection: close`.
 
-use ephem_tor::web::Tor;
+use ephem_tor::web::{Circuits, Tor};
 use futures::{AsyncReadExt, AsyncWriteExt};
 use futures_rustls::TlsConnector;
 use futures_rustls::rustls::{ClientConfig, RootCertStore, crypto::ring};
@@ -28,6 +28,9 @@ pub async fn request(tor: &Tor, method: &str, host: &str, path: &str, content_ty
     if !extra_root.is_empty() {
         roots.add(CertificateDer::from(extra_root.to_vec())).map_err(|e| format!("root: {e}"))?;
     }
+    // Deprecated for having no post-quantum key exchange; the other provider (aws-lc) is C that
+    // does not build for the browser.
+    #[allow(deprecated)]
     let cfg = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
@@ -36,7 +39,7 @@ pub async fn request(tor: &Tor, method: &str, host: &str, path: &str, content_ty
     let server = ServerName::try_from(name.to_owned()).map_err(|e| e.to_string())?;
     // A new circuit for every request (security audit M-5): the routing service must not see
     // one identity's vault and channel records leave through the same exit.
-    let stream = tor.connect(name, port, true).await?;
+    let stream = tor.connect(name, port, Circuits::fresh()).await?;
     let mut tls = TlsConnector::from(Arc::new(cfg)).connect(server, stream).await.map_err(|e| format!("TLS: {e}"))?;
     // `no-cache`: routing answers are cached by URL for minutes (a newer record stayed invisible
     // for ~5 min on delegated-ipfs.dev, 2026-09-29); callers that need the newest also vary the URL.

@@ -298,7 +298,10 @@ input.short { width: 12em; }
 .pre { white-space: pre-wrap; }
 .posts .meta .trip { color: var(--ok); }
 .posts .meta .cap { color: var(--warn); }
+.rows[data-empty]:empty::before { content: attr(data-empty); color: var(--dim); }
 .posts .gt { color: #8fbf5a; }
+.posts .ref { all: unset; color: var(--acc); cursor: pointer; }
+.posts .ref:focus-visible { outline: 2px solid var(--acc); }
 .posts .mod { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
 .posts .mod button { margin: 0; padding: 2px 8px; font-size: 11px; }
 .rows li.board .avatar::after { content: "▦"; }

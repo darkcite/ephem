@@ -42,6 +42,16 @@ REAL_RELAY_URL=wss://snowflake.torproject.net/
 NET="$HERE/ephem-net"
 export PATH="$BIN:$PATH" CHUTNEY_DATA_DIR="$LAB"
 
+# chutney imports asyncore and cgitb, which Python 3.12 and 3.13 removed: an older python3 first.
+if ! python3 -W ignore -c 'import asyncore, cgitb' 2>/dev/null; then
+  for v in 3.11 3.10; do
+    if command -v "python$v" >/dev/null; then
+      mkdir -p "$BIN/py" && ln -sf "$(command -v "python$v")" "$BIN/py/python3" && export PATH="$BIN/py:$PATH"
+      break
+    fi
+  done
+fi
+
 log() { printf '\033[1m[lab]\033[0m %s\n' "$*"; }
 
 tools() {
@@ -105,8 +115,8 @@ up() {
   bg broker "$BIN/sf-broker" -disable-tls -disable-geoip -addr "127.0.0.1:$BROKER_PORT" -bridge-list-path "$LAB/bridges.json" -allowed-relay-pattern "^127.0.0.1$" -unsafe-logging
   sleep 1
   # Several proxies: arti opens a few bridge connections at once, and each proxy takes a new
-  # client only when it next polls the broker (every 20 s).
-  for i in 1 2 3 4; do
+  # client only when it next polls the broker (every 20 s). Twelve: test suites run side by side.
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   bg "proxy$i" "$BIN/sf-proxy" -broker "http://127.0.0.1:$BROKER_PORT/" -relay "ws://127.0.0.1:$ptport/" -allow-non-tls-relay \
     -allow-proxying-to-private-addresses -keep-local-addresses -allowed-relay-hostname-pattern "^127.0.0.1$" \
     -nat-probe-server "http://127.0.0.1:$PROBE_PORT/probe" -stun "stun:127.0.0.1:$STUN_PORT" -capacity 0 -verbose -unsafe-logging

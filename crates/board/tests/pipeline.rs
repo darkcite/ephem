@@ -87,7 +87,7 @@ fn submit(intake: &mut Intake, board: &mut Board, bytes: &[u8], now: u64) -> Res
 }
 
 fn setup() -> (Board, Intake) {
-    let board = Board::new(&[4; 32], &ephem_board::onion::address(&[0xAA; 32]), "/t/", "", "", NOW).unwrap();
+    let board = Board::new(&[4; 32], &ephem_channel::onion::address(&[0xAA; 32]), "/t/", "", "", NOW).unwrap();
     let intake = Intake::new(board.name(), SECRET, LOW, NOW);
     (board, intake)
 }
@@ -224,7 +224,11 @@ fn thread_budget_and_the_panic_mode_close_new_threads() {
         // proof of work, so the flood goes straight to them (solving at the rising efforts would
         // only make the test slow).
         let flood = header(&Poster::new(3).post(&name, &info, 0, "flood", info.effort_thread));
-        for k in 0..3u64 {
+        // When the budget lets one through, that is a real new thread.
+        if i.admit(&flood, 0, t).err() == Some(Refusal::Refused) {
+            submit(&mut i, &mut b, &Poster::new(4).post(&name, &info, 0, &format!("thread {t}"), info.effort_thread), t).unwrap();
+        }
+        for k in 0..u64::from(caps::THREAD_FLOOD) {
             let _ = i.admit(&flood, 0, t + k);
         }
         let mut out = [None; caps::RING];

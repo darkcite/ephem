@@ -63,6 +63,13 @@ impl Shared {
         self.carrier_waker = Some(w.clone());
     }
 
+    /// Runs the carrier's next round now.
+    pub fn wake_carrier(&mut self) {
+        if let Some(w) = self.carrier_waker.take() {
+            w.wake();
+        }
+    }
+
     fn io_error(&self) -> Option<io::Error> {
         if let Some(f) = &self.failed {
             return Some(io::Error::new(io::ErrorKind::ConnectionAborted, f.clone()));
@@ -108,9 +115,7 @@ impl AsyncWrite for SnowflakeStream {
         }
         let n = g.sess.write(buf);
         if n > 0 {
-            if let Some(w) = g.carrier_waker.take() {
-                w.wake();
-            }
+            g.wake_carrier();
             return Poll::Ready(Ok(n));
         }
         g.write_waker = Some(cx.waker().clone());
@@ -125,9 +130,7 @@ impl AsyncWrite for SnowflakeStream {
     fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut g = self.link.lock();
         g.closed = true;
-        if let Some(w) = g.carrier_waker.take() {
-            w.wake();
-        }
+        g.wake_carrier();
         Poll::Ready(Ok(()))
     }
 }

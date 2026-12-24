@@ -330,6 +330,8 @@ async fn pump(link: &Link, w: &Warm, t0: f64) {
         let mut g = l2.lock();
         let _ = g.sess.on_data((now() - t0) as u32, &b[..n]);
         g.wake();
+        // Acknowledge now, not at the next tick (a second away in a background tab).
+        g.wake_carrier();
     });
     dc.set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
     link.lock().sess.on_channel();
@@ -361,7 +363,18 @@ async fn pump(link: &Link, w: &Warm, t0: f64) {
             tracing::info!("snowflake: proxy lost, switching");
             break;
         }
-        sleep_ms(ephem_snowflake::session::TICK_MS).await;
+        // The next tick, or at once when arti writes or data came: background tabs run timers
+        // only about once a second, and every round trip waited for one.
+        let mut armed = false;
+        let woken = std::future::poll_fn(|cx| {
+            if armed {
+                return std::task::Poll::Ready(());
+            }
+            armed = true;
+            link.lock().set_carrier_waker(cx.waker());
+            std::task::Poll::Pending
+        });
+        futures::future::select(woken, Box::pin(sleep_ms(ephem_snowflake::session::TICK_MS))).await;
     }
     dc.set_onmessage(None);
     drop(on_msg);
