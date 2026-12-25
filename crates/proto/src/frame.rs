@@ -102,6 +102,14 @@ pub mod rtype {
     pub const IDENTITY_CHUNK: u8 = 0x40;
     /// Identity transfer: the receiving device's user confirmed the SAS. Empty body.
     pub const IDENTITY_READY: u8 = 0x41;
+    /// Files (§11.8), all about a CHAT with the FILE flag, named by its sender's `chat_seq u64`.
+    /// Receiver → sender: send `len u32` bytes from `off u32`; `len` 0 = I have
+    /// all of it.
+    pub const FILE_GET: u8 = 0x50;
+    /// Sender → receiver: `off u32`, then content.
+    pub const FILE_DATA: u8 = 0x51;
+    /// Sender → receiver: not available any more.
+    pub const FILE_GONE: u8 = 0x52;
     /// Rooms (§14): owner-signed room state (owner → member).
     pub const ROOM_STATE: u8 = 0x30;
     /// Rooms: `from u8, to u8, sealed box`, forwarded by the owner (§14.4).
@@ -120,6 +128,8 @@ pub mod rflags {
     pub const REPLY: u8 = 1 << 2;
     /// CHAT is a chat-setting notice.
     pub const SETTING: u8 = 1 << 3;
+    /// CHAT announces a file: its body is a `FileMeta` instead of text (§11.8).
+    pub const FILE: u8 = 1 << 4;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

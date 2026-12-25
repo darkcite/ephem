@@ -15,18 +15,19 @@ import * as bridges from './bridges.js';
 import * as channels from './channels.js';
 import * as boards from './boards.js';
 import * as tunnel from './tunnel.js';
+import * as files from './files.js';
 import * as perf from './perf.js';
 import { avatar, rowButton } from './ui.js';
 
 const TOR = document.documentElement.dataset.mode === 'tor';
-let App, qr_svg_path, mod;
+let App, qr_svg_path, photo_info, mod;
 
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
   REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
-  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32 };
+  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
-const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, LEN: 24 };
+const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
 const OWNER = 0;
 const ROLE = ['owner', 'member', 'observer'];
@@ -140,6 +141,8 @@ class Chat {
     this.deliveredBy = new Map(); // room member index → cumulative delivered seq of our messages
     this.removedByMe = new Set(); // owner: members just removed
     this.msgs = new Map();        // '<sender>:<seq>' → { li, body, tick, text, meta, sender, seq, mine }
+    this.shelf = new Map();       // our files by message seq, given out by files.js
+    this.tray = [];               // files chosen and not sent yet (files.js)
     this.visibleTheirs = new Set(); // messages of others on screen, not reported to Rust yet
     wire(this);
   }
@@ -224,6 +227,7 @@ function home() {
 
 /** Closes chat `c` for good (Rust wipes it) and drops its view. */
 function closeChat(c) {
+  files.clear(c);
   gone.set(c.id, Date.now());
   chats.delete(c.id);
   later(() => { if (app.select(c.id)) app.close(); tunnel.close(c.id); });
@@ -561,6 +565,7 @@ function markDeleted(c, key, label) {
   if (!m) return;
   m.deleted = true;
   m.text = '';
+  files.forget(c, m, false);
   m.li.classList.add('deleted');
   m.body.textContent = label;
   m.meta.textContent = '';
@@ -588,6 +593,7 @@ function removeMessage(c, key) {
   if (!m) return;
   io.unobserve(m.li);
   c.visibleTheirs.delete(m);
+  files.forget(c, m, true);
   m.li.remove();
   c.msgs.delete(key);
   forgetText(c, m);
@@ -612,10 +618,11 @@ function toggleActions(c, m) {
     add('Reply', () => startComposing(c, 'reply', m));
     add('React', () => showPicker(c, m));
   }
-  if (m.mine) add('Edit', () => startComposing(c, 'edit', m));
+  if (m.file) files.actions(m, add);
+  else if (m.mine) add('Edit', () => startComposing(c, 'edit', m));
   if (c.room?.owner && !m.mine) add('Delete for everyone', () => deleteMessage(c, m, true));
   add(m.mine ? 'Delete for everyone' : 'Delete for me', () => deleteMessage(c, m, false));
-  add('Copy', () => navigator.clipboard?.writeText(m.text).catch(() => {}));
+  if (!m.file) add('Copy', () => navigator.clipboard?.writeText(m.text).catch(() => {}));
   m.li.append(acts);
   if (document.activeElement === m.li) acts.firstChild.focus();
 }
@@ -699,11 +706,13 @@ function flushRead(c) {
       max = Math.max(max, m.seq);
     }
   }
-  c.visibleTheirs.clear();
   if (max > c.readSent) {
     c.readSent = max;
     A(c).mark_read(max);
   }
+  // A receipt covers the messages before it, so their timers run too.
+  for (const m of c.msgs.values()) if (c.visibleTheirs.has(m) || (!m.mine && !m.old && m.seq <= max)) files.seen(c, m);
+  c.visibleTheirs.clear();
 }
 
 // The peer behind member index `from` reloaded its tab (same key, a new session): it lost the
@@ -721,6 +730,7 @@ function peerRestarted(c, from, shift) {
     for (const q of c.root.querySelectorAll(`.quote[data-ref="${key}"]`)) q.dataset.ref = m.li.dataset.key;
   }
   for (const m of old) c.msgs.set(m.li.dataset.key, m);
+  for (const m of old) files.lost(c, m);
   if (c.composing?.sender === from) stopComposing(c);
   if (!c.room) c.readSent = 0;
   let line = `${c.room ? c.nameOf(from) : 'Your peer'} restarted Ephem: the messages above are gone on their side.`;
@@ -738,6 +748,9 @@ function peerRestarted(c, from, shift) {
 // member index). In a 1:1 chat there is one link; in a room the member's link to the owner plays
 // that part (the "primary").
 const primary = (c, idx) => !c.room || (!c.room.owner && idx === OWNER);
+
+/** The message that the one in the meta block answers, or null. */
+const replyOf = (mv) => (mv.getUint8(META.HAS_REPLY) ? { sender: mv.getUint8(META.SENDER), seq: mv.getFloat64(META.REPLY_SEQ, true) } : null);
 
 globalThis.ephemEvent = (kind, num, ptr, len) => {
   const mv = metaView();
@@ -900,12 +913,27 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       later(() => { if (app.select(c.id)) app.close(); c.$('i-xfer-pass').focus(); });
       break;
     case EV.CHAT: {
-      const ttl = mv.getUint32(META.TTL, true);
-      const reply = mv.getUint8(META.HAS_REPLY) ? { sender: mv.getUint8(META.SENDER), seq: mv.getFloat64(META.REPLY_SEQ, true) } : null;
-      addMessage(c, from, num, text(ptr, len), ttl, reply);
+      addMessage(c, from, num, text(ptr, len), mv.getUint32(META.TTL, true), replyOf(mv));
       if (!c.room) c.$('peer-state').textContent = '';
       break;
     }
+    case EV.FILE: {
+      const f = { name: text(ptr, len), size: mv.getUint32(META.SIZE, true), photo: mv.getUint8(META.KIND) === 1, w: mv.getUint16(META.WIDTH, true), h: mv.getUint16(META.HEIGHT, true) };
+      files.announced(c, addMessage(c, from, num, files.label(f), mv.getUint32(META.TTL, true), replyOf(mv)), f);
+      if (!c.room) c.$('peer-state').textContent = '';
+      break;
+    }
+    case EV.FILE_GET: {
+      const [off, n] = [mv.getUint32(META.OFFSET, true), mv.getUint32(META.SIZE, true)];
+      later(() => files.wanted(c, from, num, off, n));
+      break;
+    }
+    case EV.FILE_DATA:
+      files.piece(c, c.msgs.get(keyOf(from, num)), mv.getUint32(META.OFFSET, true), mem(ptr, len));
+      break;
+    case EV.FILE_GONE:
+      files.lost(c, c.msgs.get(keyOf(from, num)));
+      break;
     case EV.DELIVERED:
       if (!c.room) {
         setTick(c, num, 1);
@@ -924,7 +952,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     case EV.EDITED: {
       const m = c.msgs.get(keyOf(from, num));
-      if (m && !m.deleted) setEdited(c, m, text(ptr, len));
+      if (m && !m.deleted && !m.file) setEdited(c, m, text(ptr, len));
       break;
     }
     case EV.DELETED: {
@@ -991,6 +1019,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     case EV.CLOSED: {
       const name = text(ptr, len);
       if (c.room && !primary(c, from)) {
+        for (const m of c.msgs.values()) if (m.sender === from && !m.mine) files.lost(c, m);
         later(() => renderRoom(c));
         break;
       }
@@ -1339,6 +1368,7 @@ function ended(c, name) {
   c.open = false;
   c.room = null;
   c.names.clear();
+  files.clear(c);
   c.msgs.clear();
   c.visibleTheirs.clear();
   c.$('log').replaceChildren();
@@ -1374,10 +1404,21 @@ function wire(c) {
     if (c.room?.owner && c.names.size > 1 && !confirm('Close the room for everyone?')) return;
     const waiting = c.calling || (c.lost && !c.room) ? [...c.msgs.values()].filter((m) => m.mine && !m.level && !m.deleted).length : 0;
     if (waiting && !confirm(`${waiting === 1 ? 'A message is' : `${waiting} messages are`} not delivered yet. Leave and delete ${waiting === 1 ? 'it' : 'them'}?`)) return;
+    if (files.active(c) && !confirm('A file is still being sent or received. Leave and stop it?')) return;
     const note = c.room ? (c.room.owner ? 'You closed the room. Nothing was stored.' : 'You left the room. Nothing was stored.') : 'You left the chat. Nothing was stored.';
     later(() => { if (app.select(c.id)) app.close(); });
     ended(c, 'E_PEER_OFFLINE');
     c.$('note-text').textContent = note;
+  });
+  on('b-attach', () => c.$('i-files').click());
+  c.$('i-files').onchange = () => { const list = [...c.$('i-files').files]; c.$('i-files').value = ''; files.add(c, list); };
+  c.$('c-original').onchange = () => files.redraw(c);
+  c.$('t-msg').addEventListener('paste', (e) => {
+    const list = [...e.clipboardData.files];
+    // Text copied from an office program brings its picture along: the text is meant.
+    if (!list.length || e.clipboardData.types.includes('text/plain')) return;
+    e.preventDefault();
+    files.add(c, list);
   });
   on('b-room-invite', () => { hideRoomInvite(c); applyPrefs(); A(c).room_invite(false, Number($('s-ttl').value)); });
   on('b-room-observer', () => { hideRoomInvite(c); applyPrefs(); A(c).room_invite(true, Number($('s-ttl').value)); });
@@ -1770,7 +1811,7 @@ async function signIn(blob, pw, rememberIt) {
 // ---- actions -------------------------------------------------------------------------------
 // Kept per browser (not secret, §17.5): what a code reveals must not go back to the default on the
 // next visit (a VPN that covers only IPv4 relies on "Drop IPv6").
-const PREFS = { p: ['s-privacy', 'value'], v6: ['c-v6', 'checked'], r: ['c-read', 'checked'], t: ['c-typing', 'checked'], ttl: ['s-ttl', 'value'], on: ['c-reach', 'checked'] };
+const PREFS = { p: ['s-privacy', 'value'], v6: ['c-v6', 'checked'], r: ['c-read', 'checked'], t: ['c-typing', 'checked'], ttl: ['s-ttl', 'value'], on: ['c-reach', 'checked'], ph: ['c-photos', 'checked'] };
 const PREFS_KEY = 'ephem-prefs';
 function applyPrefs() {
   app.set_prefs(Number($('s-privacy').value), $('c-v6').checked, $('c-read').checked, $('c-typing').checked);
@@ -1918,8 +1959,9 @@ function refused(r) {
 function send(ev, c) {
   ev.preventDefault();
   const box = c.$('t-msg');
+  if (c.tray.length && !files.sendTray(c)) return;
   const msg = box.value;
-  if (!msg.trim()) return;
+  if (!msg.trim()) return box.focus();
   const n = writeText(msg);
   if (n < 0) return error('E_MESSAGE_TOO_LARGE');
   if (c.composing?.mode === 'edit') {
@@ -1940,6 +1982,19 @@ function send(ev, c) {
   clearTimeout(c.typingTimer);
 }
 
+/** Announces file `f` in chat `c`, as an answer if one is being written. Its message, or null. */
+function announce(c, f) {
+  const reply = c.composing?.mode === 'reply' ? { sender: c.composing.sender, seq: c.composing.seq } : null;
+  A(c);
+  const seq = app.file_send(writeText(f.name), f.size, f.photo ? f.w | (f.h << 16) : 0, reply?.sender ?? 0, reply?.seq ?? 0);
+  if (seq < 0) {
+    refused(seq);
+    return null;
+  }
+  if (reply) stopComposing(c);
+  return addMessage(c, c.myIdx, seq, files.label(f), A(c).chat_ttl(), reply);
+}
+
 function onTyping(c) {
   if (!c.open) return;
   A(c).typing(true);
@@ -1958,9 +2013,11 @@ function setChatTtl(c) {
 }
 
 // ---- identity (§7.2, §7.3) -----------------------------------------------------------------
-function download(bytes, name) {
+const download = (bytes, name) => saveBlob(new Blob([bytes], { type: 'application/octet-stream' }), name);
+
+function saveBlob(blob, name) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  a.href = URL.createObjectURL(blob);
   a.download = name;
   document.body.append(a);
   a.click();
@@ -2452,7 +2509,7 @@ async function main() {
   }
   const frag = takeFragment();
   mod = await import(TOR ? './pkg/ephem_tor.js' : './pkg/ephem.js');
-  ({ App, qr_svg_path } = mod);
+  ({ App, qr_svg_path, photo_info } = mod);
   // The wasm module is fetched with the SHA-384 pinned in the page (§17.2).
   const wasmSri = document.querySelector('meta[name="ephem-wasm"]')?.content;
   const wasmUrl = new URL(TOR ? './pkg/ephem_tor_bg.wasm' : './pkg/ephem_bg.wasm', import.meta.url);
@@ -2520,6 +2577,22 @@ async function main() {
   $('b-scan-card').onclick = () => scan(cardOnly);
   $('b-scan').onclick = () => { closeCodeSheet(); scan((t) => applyCode(t, true)); };
   $('b-scan-cancel').onclick = () => scanStop?.();
+  files.init({
+    select: (c) => (chats.has(c.id) && app.select(c.id) ? app : null),
+    enc, photoInfo: photo_info, overTor, error, announce, toBottom, save: saveBlob,
+    autoShow: () => $('c-photos').checked,
+    atBottom: (c) => c === shown && atBottom(),
+  });
+  $('viewer').onclick = files.closeViewer;
+  $('c-photos').onchange = savePrefs;
+  // A file dropped beside a chat would replace the page, and every chat with it.
+  const fileDrag = (e) => e.dataTransfer?.types.includes('Files');
+  addEventListener('dragover', (e) => { if (fileDrag(e)) e.preventDefault(); });
+  addEventListener('drop', (e) => {
+    if (!fileDrag(e)) return;
+    e.preventDefault();
+    if (shown && !$('chat-slot').hidden) files.add(shown, [...e.dataTransfer.files]);
+  });
   $('b-room').onclick = () => {
     applyPrefs();
     if (app.create_room() !== 0) return;
@@ -2652,6 +2725,8 @@ async function main() {
       e.preventDefault();
       const i = list.findIndex((l) => l.classList.contains('active'));
       list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length].click();
+    } else if (e.key === 'Escape' && !$('viewer').hidden) {
+      files.closeViewer();
     } else if (e.key === 'Escape' && !$('code-sheet').hidden) {
       closeCodeSheet();
     } else if (e.key === 'Tab' && !$('code-sheet').hidden) {

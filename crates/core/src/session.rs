@@ -21,6 +21,7 @@ use ephem_proto::ErrorCode;
 use ephem_proto::buf::{Buf, Rd};
 use ephem_proto::candidate::CandidateBin;
 use ephem_proto::code::{Code, IceParams, Kind, MAX_CODE_LEN, flags};
+use ephem_proto::file::{FILE_CHUNK, FileMeta, MAX_FILE};
 use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_FRAME, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
 use ephem_proto::sdp::{self, MAX_SDP_LEN};
 
@@ -67,6 +68,13 @@ pub const MAX_PLAIN: usize = MAX_FRAME - HEADER_LEN - TAG_LEN;
 /// Identity transfer (§7.6): chunk size and the largest key file accepted.
 pub const IDENTITY_CHUNK: usize = 12 * 1024;
 pub const MAX_IDENTITY: usize = 72 * 1024;
+/// Files we load at a time on one link, and how much of each we ask for ahead (§11.8). What was
+/// asked for is in flight before anything written later, so through Tor it is less.
+pub const MAX_FETCHES: usize = 2;
+pub const FILE_WINDOW: u32 = 512 * 1024;
+pub const FILE_WINDOW_TOR: u32 = 128 * 1024;
+/// What a peer that cannot take files gets instead: this, around the file's name.
+const NO_FILES: [&str; 2] = ["📎 ", "\n(A photo or file. Your Ephem is too old to receive it: reload it and tap Update.)"];
 /// Reaction emoji: 1..=32 UTF-8 bytes (one grapheme, checked by the UI) (§11.7).
 pub const MAX_REACTION: usize = 32;
 /// Nickname sent in HELLO (§7.3 body, §11.2).
@@ -83,6 +91,8 @@ pub mod caps {
     pub const TYPING: u32 = 1 << 4;
     /// The sender received the peer's code with the in-app scanner (SAS policy, §10.4).
     pub const SCANNED: u32 = 1 << 8;
+    /// The sender takes files (§11.8).
+    pub const FILES: u32 = 1 << 9;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -237,6 +247,15 @@ pub enum Event<'a> {
     Hello { nick: &'a [u8], sas_optional: bool, sign_pk: [u8; 32] },
     /// Incoming chat message (UTF-8 validated); `msg.sender` is the peer's member index.
     Chat { msg: MsgRef, text: &'a [u8], ttl_s: u32, reply: Option<MsgRef> },
+    /// The peer announced a file (§11.8): load it with [`Session::fetch`].
+    File { msg: MsgRef, meta: FileMeta<'a>, ttl_s: u32, reply: Option<MsgRef> },
+    /// The peer wants `len` bytes from `off` of our file `seq`: answer with
+    /// [`Session::send_file_data`] or [`Session::send_file_gone`]. `len` 0: it has all of it.
+    FileGet { seq: u64, off: u32, len: u32 },
+    /// The next piece of a file we are loading; pieces come in order, without gaps.
+    FileData { seq: u64, off: u32, bytes: &'a [u8] },
+    /// A file we were loading is not available any more.
+    FileGone { seq: u64 },
     /// Member `by` changed the self-destruct timer (0 = off).
     Setting { ttl_s: u32, by: u8 },
     /// The peer edited its message.
@@ -282,6 +301,15 @@ pub enum Event<'a> {
     Onion,
     /// Chat closed: by the peer (GOODBYE), by an error, or by expiry.
     Closed(ErrorCode),
+}
+
+/// A file we are loading: `next` = what we have, `asked` = what the peer was asked for.
+#[derive(Copy, Clone)]
+struct Fetch {
+    seq: u64,
+    size: u32,
+    next: u32,
+    asked: u32,
 }
 
 pub struct Session {
@@ -363,6 +391,10 @@ pub struct Session {
     chat_rx: u64,
     own_timers: Timers,
     peer_timers: Timers,
+    /// Messages wait for the peer's first HELLO (see `transmit_slot`).
+    held_back: bool,
+    /// Files of the peer that we are loading.
+    fetches: [Option<Fetch>; MAX_FETCHES],
     read_upto: u64,
     read_sent: u64,
     read_sent_ms: u64,
@@ -514,6 +546,8 @@ impl Session {
             chat_rx: 0,
             own_timers: Timers::new(),
             peer_timers: Timers::new(),
+            held_back: false,
+            fetches: [None; MAX_FETCHES],
             read_upto: 0,
             read_sent: 0,
             read_sent_ms: 0,
@@ -708,6 +742,11 @@ impl Session {
     }
 
     #[inline(always)]
+    /// Whether the peer takes files (until its first HELLO: yes, see `transmit_slot`).
+    pub fn takes_files(&self) -> bool {
+        self.peer_caps == 0 || self.peer_caps & caps::FILES != 0
+    }
+
     pub fn sas_confirmed(&self) -> bool {
         self.sas_confirmed
     }
@@ -1589,6 +1628,7 @@ impl Session {
     /// Resends every unacknowledged CHAT (the receiver drops duplicates), then every unconfirmed
     /// EDIT and DELETE (after the messages they name), and a pending READ.
     fn flush(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        self.held_back = false;
         for seq in self.pending.acked() + 1..=self.pending.last() {
             self.transmit_slot(seq, now_ms, sink)?;
         }
@@ -1627,6 +1667,13 @@ impl Session {
     }
 
     fn transmit_slot(&mut self, seq: u64, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        // The first HELLO tells whether the peer takes files. Until then a waiting file holds back
+        // the messages, all of them: they arrive in order or not at all.
+        if self.peer_caps == 0 && self.pending.has_files() {
+            self.held_back = true;
+            return Ok(());
+        }
+        let files = self.peer_caps & caps::FILES != 0;
         let Some(slot) = self.pending.get_mut(seq) else { return Ok(()) };
         if slot.deleted {
             return Ok(());
@@ -1636,11 +1683,15 @@ impl Session {
         let slot = &*slot;
         let len = seal_records(tr, &mut self.tx, true, |b| {
             let (rf, text) = (slot.rflags, slot.text());
+            // A file for a peer that would not understand it becomes a line of text.
+            let instead = if rf & rflags::FILE != 0 && !files { FileMeta::decode(text) } else { None };
+            let rf = if instead.is_some() { rf & !rflags::FILE } else { rf };
+            let body_len = instead.map_or(text.len(), |m| NO_FILES[0].len() + m.name.len() + NO_FILES[1].len());
             let ttl_len = if rf & rflags::TTL != 0 { 4 } else { 0 };
             let reply_len = if rf & rflags::REPLY != 0 { 9 } else { 0 };
             b.u8(rtype::CHAT)?;
             b.u8(rf)?;
-            b.u16((8 + ttl_len + reply_len + text.len()) as u16)?;
+            b.u16((8 + ttl_len + reply_len + body_len) as u16)?;
             b.u64(seq)?;
             if ttl_len != 0 {
                 b.u32(slot.ttl_s)?;
@@ -1649,7 +1700,10 @@ impl Session {
                 b.u8(slot.reply.sender)?;
                 b.u64(slot.reply.seq)?;
             }
-            b.put(text)
+            match instead {
+                Some(m) => [NO_FILES[0], m.name, NO_FILES[1]].iter().try_for_each(|s| b.put(s.as_bytes())),
+                None => b.put(text),
+            }
         })?;
         self.last_tx_ms = now_ms;
         sink(Event::Send(&self.tx[..len]));
@@ -1672,6 +1726,7 @@ impl Session {
         let mut send_identity = false;
         let mut greet = false;
         let mut restarted = false;
+        let mut load = false;
         for rec in Records::new(plain) {
             let rec = rec?;
             let mut r = Rd::new(rec.body);
@@ -1681,7 +1736,7 @@ impl Session {
                 (false, _) | (true, rtype::HELLO) => return Err(Bad),
                 (true, _) => {}
             }
-            if outside && matches!(rec.rtype, rtype::CHAT | rtype::READ | rtype::TYPING | rtype::EDIT | rtype::DELETE | rtype::REACT) {
+            if outside && matches!(rec.rtype, rtype::CHAT | rtype::READ | rtype::TYPING | rtype::EDIT | rtype::DELETE | rtype::REACT | rtype::FILE_GET | rtype::FILE_DATA | rtype::FILE_GONE) {
                 continue;
             }
             match rec.rtype {
@@ -1731,6 +1786,11 @@ impl Session {
                         self.peer_restarted(sink);
                     }
                     self.peer_session = Some(session);
+                    // Files on their way when the last path broke go on where they stopped.
+                    for f in self.fetches.iter_mut().flatten() {
+                        f.asked = f.next;
+                    }
+                    load = true;
                     // The SAS is always mandatory for an identity transfer (§10.4).
                     let sas_optional = !self.transfer && self.scanned && self.peer_caps & caps::SCANNED != 0;
                     sink(Event::Hello { nick, sas_optional, sign_pk });
@@ -1755,12 +1815,15 @@ impl Session {
                     if text.len() > MAX_TEXT {
                         return Err(ErrorCode::MessageTooLarge);
                     }
-                    if core::str::from_utf8(text).is_err() {
-                        return Err(Bad);
-                    }
+                    let setting = rec.rflags & rflags::SETTING != 0;
+                    let file = match rec.rflags & rflags::FILE != 0 {
+                        true if setting => return Err(Bad),
+                        true => Some(FileMeta::decode(text).ok_or(Bad)?),
+                        false if core::str::from_utf8(text).is_err() => return Err(Bad),
+                        false => None,
+                    };
                     // Observers are read-only; in a room only the owner sets the timer (§11.7). Such
                     // records are acknowledged (no resends) but dropped.
-                    let setting = rec.rflags & rflags::SETTING != 0;
                     let permitted = !observer && (!setting || !in_room || peer_owner);
                     if seq > self.chat_rx {
                         self.chat_rx = seq;
@@ -1771,12 +1834,15 @@ impl Session {
                         } else {
                             let msg = MsgRef { sender: peer, seq };
                             if ttl_s != 0
-                                && let Some(old) = self.peer_timers.add(msg, ttl_s)
+                                && let Some(old) = self.peer_timers.add(msg, ttl_s, file.is_some())
                             {
                                 sink(Event::Expired(old));
                             }
                             self.peer_typing(false, sink);
-                            sink(Event::Chat { msg, text, ttl_s, reply });
+                            sink(match file {
+                                Some(meta) => Event::File { msg, meta, ttl_s, reply },
+                                None => Event::Chat { msg, text, ttl_s, reply },
+                            });
                         }
                     }
                     ack = true;
@@ -1868,6 +1934,35 @@ impl Session {
                     };
                     if known && seq != 0 && !observer {
                         sink(Event::Reaction { msg, emoji, by: peer });
+                    }
+                }
+                rtype::FILE_GET => {
+                    let (seq, off, len) = (r.u64().ok_or(Bad)?, r.u32().ok_or(Bad)?, r.u32().ok_or(Bad)?);
+                    if r.remaining() != 0 || len > FILE_WINDOW || off.checked_add(len).is_none_or(|e| e > MAX_FILE) {
+                        return Err(Bad);
+                    }
+                    if self.pending.given(seq) {
+                        sink(Event::FileGet { seq, off, len });
+                    }
+                }
+                rtype::FILE_DATA => {
+                    let (seq, off) = (r.u64().ok_or(Bad)?, r.u32().ok_or(Bad)?);
+                    let bytes = r.take(r.remaining()).unwrap_or(&[]);
+                    // Only what we asked for, in order. The rest is of a load we gave up.
+                    if let Some(slot) = self.fetches.iter_mut().find(|f| f.is_some_and(|f| f.seq == seq && f.next == off))
+                        && let Some(f) = slot
+                        && !bytes.is_empty()
+                        && bytes.len() as u32 <= f.asked - f.next
+                    {
+                        f.next += bytes.len() as u32;
+                        load = true;
+                        sink(Event::FileData { seq, off, bytes });
+                    }
+                }
+                rtype::FILE_GONE => {
+                    let seq = r.u64().filter(|_| r.remaining() == 0).ok_or(Bad)?;
+                    if self.drop_fetch(seq) {
+                        sink(Event::FileGone { seq });
                     }
                 }
                 rtype::ROOM_STATE | rtype::ROOM_SIGNAL | rtype::ROOM_LEAVE => {
@@ -1976,6 +2071,8 @@ impl Session {
         }
         if greet {
             self.greet(now_ms, sink)?;
+        } else if self.held_back && self.peer_caps != 0 {
+            self.flush(now_ms, sink)?;
         }
         if restarted && self.chat_ttl_s != 0 && self.room.is_none() && !self.pending.is_full() {
             // The peer's new session does not know the chat's timer.
@@ -1984,6 +2081,9 @@ impl Session {
         }
         if send_identity {
             self.send_identity_chunks(now_ms, sink)?;
+        }
+        if load {
+            self.ask_files(now_ms, sink)?;
         }
         if ack || pong.is_some() {
             // `chat_seq` ‖ frames opened on this path: the latter confirms EDIT and DELETE.
@@ -2026,6 +2126,11 @@ impl Session {
         self.peer_timers.shift();
         self.ops.forget_upto(self.me_idx, self.pending.acked());
         self.peer_typing(false, sink);
+        for f in &mut self.fetches {
+            if let Some(f) = f.take() {
+                sink(Event::FileGone { seq: f.seq });
+            }
+        }
         sink(Event::PeerRestarted);
     }
 
@@ -2044,6 +2149,7 @@ impl Session {
 
     fn caps(&self) -> u32 {
         caps::RESUME
+            | caps::FILES
             | if self.settings.read_receipts { caps::READ } else { 0 }
             | if self.settings.typing { caps::TYPING } else { 0 }
             | if self.scanned { caps::SCANNED } else { 0 }
@@ -2134,11 +2240,23 @@ impl Session {
         if core::str::from_utf8(text).is_err() {
             return Err(ErrorCode::ProtocolMismatch);
         }
+        self.send_message(now_ms, at, 0, text, reply, sink)
+    }
+
+    /// Announces a file (§11.8) like a chat message: `meta` is an encoded [`FileMeta`].
+    pub fn send_file(&mut self, now_ms: u64, at: Option<u64>, meta: &[u8], reply: Option<MsgRef>, sink: &mut impl FnMut(Event<'_>)) -> Result<u64, ErrorCode> {
+        if FileMeta::decode(meta).is_none() {
+            return Err(ErrorCode::MessageTooLarge);
+        }
+        self.send_message(now_ms, at, rflags::FILE, meta, reply, sink)
+    }
+
+    fn send_message(&mut self, now_ms: u64, at: Option<u64>, rf: u8, text: &[u8], reply: Option<MsgRef>, sink: &mut impl FnMut(Event<'_>)) -> Result<u64, ErrorCode> {
         let ttl = self.chat_ttl_s;
-        let rf = if ttl != 0 { rflags::TTL } else { 0 } | if reply.is_some() { rflags::REPLY } else { 0 };
+        let rf = rf | if ttl != 0 { rflags::TTL } else { 0 } | if reply.is_some() { rflags::REPLY } else { 0 };
         let seq = self.queue(now_ms, OutHeader { at, rf, ttl_s: ttl, reply: reply.unwrap_or(MsgRef::NONE) }, text, sink)?;
         if ttl != 0
-            && let Some(old) = self.own_timers.add(MsgRef { sender: self.me_idx, seq }, ttl)
+            && let Some(old) = self.own_timers.add(MsgRef { sender: self.me_idx, seq }, ttl, false)
         {
             sink(Event::Expired(old));
         }
@@ -2180,7 +2298,7 @@ impl Session {
         }
         let mut reached = true;
         if let Some(slot) = self.pending.get(seq) {
-            if slot.deleted || slot.rflags & rflags::SETTING != 0 {
+            if slot.deleted || slot.rflags & (rflags::SETTING | rflags::FILE) != 0 {
                 return Err(ErrorCode::NotPermitted);
             }
             reached = slot.sent;
@@ -2233,6 +2351,95 @@ impl Session {
             Some(i) if self.connected() => self.transmit_delete(i, now_ms, sink),
             _ => Ok(()),
         }
+    }
+
+    /// Loads the peer's file `seq` of `size` bytes, from `off` on (what is there from an earlier
+    /// try). It goes on by itself over reconnects, until the last [`Event::FileData`], or
+    /// [`Event::FileGone`], or [`Self::cancel_fetch`].
+    pub fn fetch(&mut self, now_ms: u64, seq: u64, size: u32, off: u32, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if self.transfer || seq == 0 || seq > self.chat_rx || off >= size || size > MAX_FILE {
+            return Err(ErrorCode::NotPermitted);
+        }
+        if self.state == State::Closed {
+            return Err(ErrorCode::PeerOffline);
+        }
+        self.drop_fetch(seq);
+        let free = self.fetches.iter_mut().find(|f| f.is_none()).ok_or(ErrorCode::Backpressure)?;
+        *free = Some(Fetch { seq, size, next: off, asked: off });
+        self.ask_files(now_ms, sink)
+    }
+
+    /// Stops loading file `seq`. What the peer has sent already is ignored.
+    pub fn cancel_fetch(&mut self, seq: u64) {
+        self.drop_fetch(seq);
+    }
+
+    fn drop_fetch(&mut self, seq: u64) -> bool {
+        self.fetches.iter_mut().find(|f| f.is_some_and(|f| f.seq == seq)).is_some_and(|f| f.take().is_some())
+    }
+
+    /// Asks for more of every file whose window is half used.
+    fn ask_files(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.connected() || !self.hello_rx {
+            return Ok(());
+        }
+        let window = if self.tor { FILE_WINDOW_TOR } else { FILE_WINDOW };
+        for i in 0..MAX_FETCHES {
+            let Some(f) = &mut self.fetches[i] else { continue };
+            let done = f.next == f.size;
+            let len = (window - (f.asked - f.next)).min(f.size - f.asked);
+            if !done && (len == 0 || f.asked - f.next > window / 2) {
+                continue;
+            }
+            let (seq, off) = (f.seq, f.asked);
+            f.asked += len;
+            if done {
+                self.fetches[i] = None; // told with a request for nothing
+            }
+            self.send_records(now_ms, sink, |b| {
+                b.u8(rtype::FILE_GET)?;
+                b.u8(0)?;
+                b.u16(16)?;
+                b.u64(seq)?;
+                b.u32(off)?;
+                b.u32(len)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Answers [`Event::FileGet`]: `n` bytes (at most [`FILE_CHUNK`]) of our file `seq` from
+    /// `off`. `fill` writes them straight into the frame, where they are encrypted in place.
+    pub fn send_file_data(&mut self, now_ms: u64, seq: u64, off: u32, n: usize, fill: impl FnOnce(&mut [u8]), sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if n == 0 || n > FILE_CHUNK {
+            return Err(ErrorCode::MessageTooLarge);
+        }
+        if !self.connected() {
+            return Err(ErrorCode::PeerOffline);
+        }
+        self.send_records(now_ms, sink, |b| {
+            b.u8(rtype::FILE_DATA)?;
+            b.u8(0)?;
+            b.u16((12 + n) as u16)?;
+            b.u64(seq)?;
+            b.u32(off)?;
+            fill(b.space(n)?);
+            Ok(())
+        })
+    }
+
+    /// Answers [`Event::FileGet`]: our file `seq` is not there any more.
+    pub fn send_file_gone(&mut self, now_ms: u64, seq: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.connected() {
+            return Err(ErrorCode::PeerOffline);
+        }
+        self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::FILE_GONE, 0, &seq.to_le_bytes()))
+    }
+
+    /// The content of the peer's file `seq` is on screen, or will never come: its self-destruct
+    /// countdown starts now.
+    pub fn file_shown(&mut self, now_ms: u64, seq: u64) {
+        self.peer_timers.release(seq, now_ms);
     }
 
     /// Reacts to a message (ours or the peer's); an empty `emoji` removes our reaction.
@@ -2510,6 +2717,7 @@ impl Session {
         self.xfer.clear();
         self.pending.clear();
         self.ops.clear();
+        self.fetches = [None; MAX_FETCHES];
         self.tx.fill(0);
     }
 

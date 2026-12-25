@@ -33,14 +33,20 @@ impl<'a> Buf<'a> {
 
     #[inline]
     pub fn put(&mut self, src: &[u8]) -> Result<(), ()> {
-        let end = self.len + src.len();
+        self.space(src.len())?.copy_from_slice(src);
+        Ok(())
+    }
+
+    /// The next `n` bytes, for the caller to fill.
+    #[inline]
+    pub fn space(&mut self, n: usize) -> Result<&mut [u8], ()> {
+        let (at, end) = (self.len, self.len + n);
         if end > self.buf.len() {
             debug_assert!(false, "Buf overflow: need {end}, have {}", self.buf.len());
             return Err(());
         }
-        self.buf[self.len..end].copy_from_slice(src);
         self.len = end;
-        Ok(())
+        Ok(&mut self.buf[at..end])
     }
 
     #[inline(always)]

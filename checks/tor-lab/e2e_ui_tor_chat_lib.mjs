@@ -227,7 +227,8 @@ export async function clear(...ps) {
     for (let i = 0; i < 20 && await p.locator('#chats li').count(); i++) {
       await p.locator('#chats li').first().click();
       const b = p.locator('#chat-slot').locator('#b-leave:visible, #b-again:visible, #b-cancel:visible, #b-card-decline:visible').first();
-      await b.click();
+      // Short: a chat that opens at this moment hides the button, and the click would wait for it.
+      await b.click({ timeout: 3000 }).catch((e) => { if (i === 19) throw e; });
       if (await p.locator('#b-again:visible').count()) await p.locator('#b-again:visible').click();
     }
   }

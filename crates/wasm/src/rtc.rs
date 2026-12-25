@@ -94,6 +94,11 @@ impl Rtc {
         let _ = self.dc.send_with_u8_array(frame);
     }
 
+    /// Bytes handed over and not sent yet.
+    pub fn queued(&self) -> usize {
+        self.dc.buffered_amount() as usize
+    }
+
     /// The peer's in-band re-offer / re-answer (§13 T1). Runs after the current core call returns.
     pub fn on_signal(&self, offer: bool, ice: IceParams) {
         let (weak, id) = (self.weak.clone(), self.id);

@@ -30,6 +30,11 @@ impl TorWire {
         emit(ev::TUNNEL, self.sid as f64, frame);
     }
 
+    /// What waits in the Tor part is not known here. The windows (§11.8) keep it small.
+    pub(crate) fn queued(&self) -> usize {
+        0
+    }
+
     /// An empty frame: the page closes the stream.
     pub(crate) fn close(&self) {
         emit(ev::TUNNEL, self.sid as f64, &[]);

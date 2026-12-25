@@ -70,11 +70,18 @@ try {
   // online here: the tab then reaches itself, which must neither list it twice nor reopen it.
   await o.waitForFunction(() => globalThis.ephemChannel);
   await o.evaluate(() => {
-    const ch = globalThis.ephemChannel, read = ch.read.bind(ch);
+    const ch = globalThis.ephemChannel, read = ch.read.bind(ch), fetch = ch.vault_fetch.bind(ch);
+    ch.vault_fetch = async (...a) => {
+      if (globalThis.fetchFailed) return fetch(...a);
+      globalThis.fetchFailed = true;
+      throw new Error('no path yet');
+    };
     ch.read = async (...a) => {
-      // (Its address is published by then: an earlier read may fail.)
-      while (!globalThis.formOpen || !/^online through Tor/.test(document.querySelector('#owns li .sub')?.textContent)) await new Promise((r) => setTimeout(r, 100));
-      const r = await read(...a).catch((e) => { globalThis.readFailed = String(e?.message || e); throw e; });
+      globalThis.readAsked = true;
+      while (!globalThis.formOpen) await new Promise((r) => setTimeout(r, 100));
+      // (Its address may not be published yet: an early read can fail.)
+      let r;
+      for (let n = 0; !r; n++) r = await read(...a).catch((e) => { globalThis.readFailed = String(e?.message || e); if (n === 5) throw e; });
       globalThis.readItself = true;
       return r;
     };
@@ -83,6 +90,9 @@ try {
   await tab(o, 'own');
   await o.waitForSelector('#v-own-new:not([hidden]) #ch-new:not([hidden])', { timeout: 30_000 });
   check('My channels: owned by the chat identity, no second sign-in', /Owned by your identity “Channels”/.test(await o.textContent('#ch-identity')) && await o.isHidden('#signin'));
+  // The first look at the list fails, as it may while Tor starts: the search starts over by itself.
+  check('the list of channels could not be read: said so, then looked for again', await o.waitForFunction(() => /Could not read.*trying again soon/.test(document.querySelector('#own-sync')?.textContent), null, { timeout: T }).then(() => o.waitForFunction(() => globalThis.readAsked, null, { timeout: 90_000 })).then(() => true, () => false),
+    await o.textContent('#own-sync'));
   await o.fill('#i-title', 'Lab news');
   await o.fill('#i-about', 'Posts from the offline Tor lab');
   await o.click('#b-create');

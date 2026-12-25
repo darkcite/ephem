@@ -433,6 +433,20 @@ function sawOwner(f, up) {
   });
 }
 
+/** Whether channel `n` is what the user looks at (not another tab or a phone's list). */
+const readerOnScreen = (n) => current?.read === n && ctx.paneOnScreen('v-read');
+
+/** What channel `n` shows now has been seen. */
+function markSeen(n) {
+  const f = follows.find((x) => x.n === n);
+  const r = readings.get(n);
+  if (!f || !r) return;
+  const live = JSON.parse(r.json).posts.filter((p) => !p.deleted);
+  f.seen = live.length ? Math.max(...live.map((p) => p.seq)) : 0;
+  f.fresh = 0;
+  renderFollows();
+}
+
 /** A verified reading of followed channel `f`: its title, sequence and new posts. */
 function take(f, r) {
   readings.set(f.n, r);
@@ -446,7 +460,7 @@ function take(f, r) {
   const live = v.posts.filter((p) => !p.deleted);
   const newest = live.length ? Math.max(...live.map((p) => p.seq)) : 0;
   f.last = live.length ? live[live.length - 1].body.slice(0, 60) : 'no posts yet';
-  const onScreen = current?.read === f.n && !$('v-read').hidden;
+  const onScreen = readerOnScreen(f.n);
   if (onScreen) f.seen = newest;
   f.fresh = onScreen ? 0 : live.filter((p) => p.seq > (f.seen || 0)).length;
   if (f.fresh && r.sequence > before) {
@@ -489,8 +503,14 @@ async function showReader(n, onions) {
   return read(n, onions);
 }
 
+const READING_STATUS = 'reading through Tor';
+/** How the read of channel `n` went; not over the status of what the user went on to. */
+function readStatus(n, label, cls) {
+  if (readerOnScreen(n) || $('status').textContent === READING_STATUS) ctx.setStatus(label, cls);
+}
+
 async function read(n, onions) {
-  ctx.setStatus('reading through Tor');
+  ctx.setStatus(READING_STATUS);
   if (!onions.length) {
     ctx.error('This channel link names no onion address to read from.');
     ctx.setStatus('no address', 'bad');
@@ -513,9 +533,9 @@ async function read(n, onions) {
     readings.set(n, r);
     if (current?.read === n) showReading(n, r, 'through Tor');
   } catch (e) {
-    ctx.setStatus('unreachable', 'bad');
+    readStatus(n, 'unreachable', 'bad');
     if (current?.read === n) {
-      ctx.error(`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
+      if (readerOnScreen(n)) ctx.error(`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
       if (!readings.has(n)) $('r-source').textContent = 'Not read: nobody serving this channel answered.';
       $('gateway-warn').hidden = false;
     }
@@ -529,14 +549,9 @@ function showReading(n, r, how) {
   $('r-about').textContent = v.about;
   $('r-source').textContent = `Verified ${how}: signed by the channel key, version ${v.sequence}, updated ${new Date(v.updated * 1000).toLocaleString()}.`;
   renderPosts($('r-posts'), v, null);
-  const f = follows.find((x) => x.n === n);
-  if (f) {
-    const live = v.posts.filter((p) => !p.deleted);
-    f.seen = live.length ? Math.max(...live.map((p) => p.seq)) : 0;
-    f.fresh = 0;
-    renderFollows();
-  }
-  ctx.setStatus('read', 'ok');
+  readStatus(n, 'read', 'ok');
+  if (!readerOnScreen(n)) return;
+  markSeen(n);
   $('error').hidden = true;
 }
 
@@ -906,6 +921,7 @@ async function importBackup() {
 // onion or mirrors, else continued without their older posts (which join later).
 const LEASE_S = globalThis.ephemTorLab?.leaseS || 15 * 60;
 const RENEW_MS = (LEASE_S * 1000) / 3;
+const RETRY_MS = 20_000;             // after a failed first look at the vault; doubles up to RENEW_MS
 const RESTORE_MS = globalThis.ephemTorLab?.restoreMs || 90_000;
 let vault = null;                    // { seq, device, until, channels: [{ index, title, count, mirrors }] }
 let writer = true;                   // this device writes the identity's channels
@@ -913,6 +929,7 @@ let syncing = false;
 let renewTimer = 0;
 let publishTimer = 0;
 let claimedAt = 0;                   // when this device last took over (ms)
+let retryMs = 0;                     // the wait before the next look at a vault that could not be read
 let leaseCheckedAt = 0;              // when the vault (and so the lease) was last read (ms)
 /** Before a change, the lease is read again if it is older than this (§D.11.3 step 5, M-2). */
 const LEASE_FRESH_MS = 60_000;
@@ -997,6 +1014,7 @@ async function syncVault(takeover = false) {
   if (!ch || !signedIn() || syncing) return;
   syncing = true;
   let found = null;                  // null: the vault could not be read
+  let failed = false;
   try {
     if (torResolve) syncState('Starting Tor to look for this identity\'s channels on your other devices…');
     await torUp;
@@ -1015,8 +1033,9 @@ async function syncVault(takeover = false) {
       diag.read = `failed: ${e?.message || e}`;
       // Offline, or the routing service is down: keep going as we are (this device writes).
       console.info('vault:', e?.message || e);
-      syncState(`Could not read the list of your channels (${e?.message || e}); trying again in a few minutes.`);
-      if (!takeover) return;
+      syncState(`Could not read the list of your channels (${e?.message || e}); trying again soon.`);
+      failed = !takeover;
+      if (failed) return;
     }
     if (leasedElsewhere(vault) && !takeover) {
       syncState('');
@@ -1053,7 +1072,10 @@ async function syncVault(takeover = false) {
     clearTimeout(renewTimer);
     // Right after a takeover, look again soon: the other device may have renewed at the same
     // moment with the same sequence number, and the routing service keeps only one of them.
-    renewTimer = setTimeout(renew, takeover ? Math.min(RENEW_MS, 15_000) : RENEW_MS);
+    // A list that could not be read is looked for again as a whole: channels of another device may
+    // be on it, and `renew` restores nothing.
+    retryMs = failed ? Math.min(retryMs ? retryMs * 2 : RETRY_MS, RENEW_MS) : 0;
+    renewTimer = failed ? setTimeout(syncVault, retryMs) : setTimeout(renew, takeover ? Math.min(RENEW_MS, 15_000) : RENEW_MS);
   }
 }
 

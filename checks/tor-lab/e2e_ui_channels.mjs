@@ -261,10 +261,46 @@ try {
     await r.click('#tab-chats');
     await post(o, 'news three');
     await posted(o, 'news three');
-    await r.evaluate(() => globalThis.ephemChannelsRefresh());
+    // A refresh asked for while one runs (opening the tab started one) does nothing: ask again.
+    await until(r, () => { globalThis.ephemChannelsRefresh(); return document.querySelector('#notices .notice'); });
     await r.locator('#notices .notice').click({ timeout: T });
     await sees(r, 'news three');
     return [await r.isVisible('#v-read'), '', (await rBodies(r))[0]];
+  });
+  await step(A, 'Unread badge', 'left while the channel was still loading, a post arrives', 'it counts as unread', async () => {
+    await r.evaluate(() => {
+      const ch = globalThis.ephemChannel, real = ch.read.bind(ch);
+      const gate = new Promise((ok) => { globalThis.letRead = ok; });
+      ch.read = async (...a) => { await gate; return real(...a); };
+    });
+    await r.click('#tab-follow');
+    await r.click('#tab-chats');
+    await post(o, 'news four');
+    await posted(o, 'news four');
+    await r.evaluate(() => globalThis.letRead());
+    await until(r, () => /news four/.test(document.querySelector('#r-posts').textContent), null, T);
+    await sleep(500);
+    return [(await text(r, '#badge-follow')) === '1' && await r.isVisible('#v-start'), '', `badge ${await text(r, '#badge-follow')}; ${await text(r, '#status')}`];
+  });
+  await step(A, 'Unread badge (phone)', 'Back from the channel, a post arrives, tap the row', 'badge 1, then none', async () => {
+    const size = r.viewportSize();
+    await r.setViewportSize({ width: 390, height: 800 });
+    try {
+      if (await r.isVisible('#b-back')) await r.click('#b-back');
+      await r.click('#tab-follow');
+      await r.locator('#follows li').first().click();
+      await until(r, () => document.querySelector('#badge-follow').hidden);
+      await r.click('#b-back');
+      await post(o, 'news five');
+      await posted(o, 'news five');
+      await until(r, () => { globalThis.ephemChannelsRefresh(); return /1/.test(document.querySelector('#badge-follow').textContent) && !document.querySelector('#badge-follow').hidden; }, null, 60_000);
+      await r.locator('#follows li').first().click();
+      await sees(r, 'news five');
+      await until(r, () => document.querySelector('#badge-follow').hidden);
+      return [true, '', ''];
+    } finally {
+      await r.setViewportSize(size);
+    }
   });
   await step(A, 'Unfollow', 'tap, then Cancel', 'asked first, still followed', async () => {
     r.answer = false;

@@ -154,6 +154,11 @@ impl Room {
         self.orphans.iter_mut().filter(|t| t.msg == m).for_each(|t| t.start(now));
     }
 
+    /// The content of file `m` was on screen, or will never come (its link may have ended).
+    pub(crate) fn release_timer(&mut self, m: MsgRef, now: u64) {
+        self.orphans.iter_mut().filter(|t| t.msg == m && t.held).for_each(|t| t.release(now));
+    }
+
     #[inline]
     fn version(&self) -> u32 {
         self.state.as_ref().map_or(0, |s| s.version)

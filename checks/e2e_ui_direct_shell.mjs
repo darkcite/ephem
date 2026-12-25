@@ -24,6 +24,7 @@ const COVER = new Map([
   ...by('id', `b-undo b-share-card t-card i-card-name b-add-card s-card-ttl p-name b-p-go b-p-verify b-p-remove b-backup i-nick b-id-save b-id-load
     b-id-receive b-id-temp b-card-reset i-label i-pass i-pass2 c-remember b-id-do-save t-keytext i-file t-keyin i-pass-in c-remember-in b-id-do-load
     b-save-contact b-xfer-ok b-xfer-bad i-xfer-pass c-xfer-remember b-xfer-unlock b-xfer-keep b-xfer-remove`),
+  ...by('files', `b-attach i-files c-original c-photos b-viewer-x`),
   ...by('room', `b-room-invite b-room-observer t-room-answer b-room-answer b-scan-room b-room-connect b-room-decline`),
   // Shown only in Tor mode, or only once a channel or board was reached through Tor.
   ...by('tor', `a:mode-back a:tor.html c-reach b-continue-tor b-slow-tor b-resume-tor r-br-auto r-br-custom t-bridges c-br-fallback b-br-apply b-br-share br-link b-redial b-card-accept b-card-decline

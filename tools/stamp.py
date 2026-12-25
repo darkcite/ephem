@@ -25,9 +25,9 @@ import os
 import re
 
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
-MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_tor.js"]
-TOR_MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "ui.js", "perf.js", "pkg/ephem_tor.js"]
-HASHED = ["app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "pow-worker.js", "store-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest"]
+MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_tor.js"]
+TOR_MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "ui.js", "perf.js", "pkg/ephem_tor.js"]
+HASHED = ["app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "pow-worker.js", "store-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest"]
 TOR_FILES = ["tor.html", "pkg/ephem_tor.js", "pkg/ephem_tor_bg.wasm", "pkg/ephem_pow.wasm", "channel.html", "redirect.js"]
 # The Tor build's pages are precached with the direct app (security audit W-3: fetched on first
 # use, a tor.html of a later deploy pinned that deploy's app.js against this version's, and Tor

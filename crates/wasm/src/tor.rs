@@ -79,6 +79,11 @@ impl TorWire {
         let _ = self.kick.unbounded_send(());
     }
 
+    /// Bytes handed over and not sent yet.
+    pub(crate) fn queued(&self) -> usize {
+        self.tx.borrow().len()
+    }
+
     /// Like [`Self::send`], from another module's memory: the one copy goes straight into the
     /// write buffer. False if the buffer is full.
     pub(crate) fn send_js(&self, frame: &js_sys::Uint8Array) -> bool {

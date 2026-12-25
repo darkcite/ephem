@@ -14,7 +14,9 @@ pub mod candidate;
 pub mod card;
 pub mod code;
 pub mod error;
+pub mod file;
 pub mod frame;
+pub mod image;
 pub mod sdp;
 pub mod text;
 

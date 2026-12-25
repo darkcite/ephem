@@ -48,7 +48,9 @@ use ephem_proto::b64url;
 use ephem_proto::buf::Buf;
 use ephem_proto::card::{Card, MAX_CARD_LEN};
 use ephem_proto::code::{Code, Kind, MAX_CODE_LEN, flags};
+use ephem_proto::file::{FileKind, FileMeta, MAX_META};
 use ephem_proto::frame::{MAX_FRAME, MAX_TEXT, rtype};
+use ephem_proto::image;
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -135,6 +137,17 @@ pub mod ev {
     /// Direct mode, a chat that went on through Tor: a frame for stream num of its `Tunnel`;
     /// empty = close that stream.
     pub const TUNNEL: u32 = 32;
+    /// A member announced a file (§11.8). num = chat_seq; text = its name; meta as for CHAT, and
+    /// size u32 @20, width u16 @24, height u16 @26, kind u8 @28 (0 file, 1 photo).
+    pub const FILE: u32 = 33;
+    /// A member asks for a piece of our file num: meta: length u32 @20, offset u32 @24. Answer
+    /// with `App::file_data` or `App::file_gone`.
+    pub const FILE_GET: u32 = 34;
+    /// The next piece of a member's file num; meta: offset u32 @24. `bytes` is a view of the frame
+    /// it came in: valid during the call only.
+    pub const FILE_DATA: u32 = 35;
+    /// A member's file num that we were loading is not available any more.
+    pub const FILE_GONE: u32 = 36;
 }
 
 /// Byte offsets inside the meta block.
@@ -149,7 +162,13 @@ pub mod meta {
     pub const MEMBER: usize = 16;
     /// Id of the chat the event belongs to (Appendix F.3.2).
     pub const CHAT: usize = 17;
-    pub const LEN: usize = 24;
+    /// Size of a file, or length of a piece.
+    pub const SIZE: usize = 20;
+    pub const OFFSET: usize = 24;
+    pub const WIDTH: usize = 24;
+    pub const HEIGHT: usize = 26;
+    pub const KIND: usize = 28;
+    pub const LEN: usize = 32;
 }
 
 #[inline(always)]
@@ -201,6 +220,10 @@ struct Saved {
 /// The member index of a link whose peer the owner has not admitted yet.
 pub(crate) const PENDING: u8 = NO_INDEX;
 
+/// File content is not added to a link with more than this waiting to be sent. Below the Tor
+/// stream's limit, past which the path counts as lost.
+const FILE_QUEUE: usize = 512 * 1024;
+
 /// One pairwise link: a session and its RTCPeerConnection.
 pub(crate) struct Link {
     /// Unique for every path; late callbacks of an older RTCPeerConnection are ignored.
@@ -220,6 +243,13 @@ pub(crate) struct Link {
     /// Our room messages this member's full ring did not take since it last took one (C-11).
     pub(crate) missed: u32,
     pub(crate) peer: PeerInfo,
+}
+
+impl Link {
+    /// Bytes waiting for the network.
+    fn queued(&self) -> usize {
+        self.rtc.as_ref().map_or(0, rtc::Rtc::queued) + self.tor.as_ref().map_or(0, TorWire::queued)
+    }
 }
 
 /// What the peer of a link told us: its nickname (HELLO) and the link's SAS digits. For a chat
@@ -539,12 +569,22 @@ pub(crate) struct Out<'a> {
     pub(crate) member: u8,
 }
 
+/// What CHAT and FILE tell besides their text.
+fn message_meta(m: &mut [u8; meta::LEN], ttl_s: u32, reply: Option<MsgRef>) {
+    m[meta::TTL..meta::TTL + 4].copy_from_slice(&ttl_s.to_le_bytes());
+    m[meta::HAS_REPLY] = reply.is_some() as u8;
+    let r = reply.unwrap_or(MsgRef::NONE);
+    m[meta::SENDER] = r.sender;
+    m[meta::REPLY_SEQ..meta::REPLY_SEQ + 8].copy_from_slice(&(r.seq as f64).to_le_bytes());
+}
+
 pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
     o.meta[meta::MEMBER] = o.member;
     // A dial that ended before it was confirmed is not worth a line in the page.
     if o.peer.unseen && matches!(e, Event::Suspended | Event::Closed(_)) {
         return;
     }
+    let mut set_u32 = |at: usize, v: u32| o.meta[at..at + 4].copy_from_slice(&v.to_le_bytes());
     match e {
         Event::Send(frame) => {
             if let Some(t) = o.tor {
@@ -577,13 +617,26 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
             emit(ev::HELLO, sas_optional as u8 as f64, nick);
         }
         Event::Chat { msg, text, ttl_s, reply } => {
-            o.meta[meta::TTL..meta::TTL + 4].copy_from_slice(&ttl_s.to_le_bytes());
-            o.meta[meta::HAS_REPLY] = reply.is_some() as u8;
-            let r = reply.unwrap_or(MsgRef::NONE);
-            o.meta[meta::SENDER] = r.sender;
-            o.meta[meta::REPLY_SEQ..meta::REPLY_SEQ + 8].copy_from_slice(&(r.seq as f64).to_le_bytes());
+            message_meta(o.meta, ttl_s, reply);
             emit(ev::CHAT, msg.seq as f64, text);
         }
+        Event::File { msg, meta: f, ttl_s, reply } => {
+            set_u32(meta::SIZE, f.size);
+            set_u32(meta::WIDTH, u32::from(f.width) | u32::from(f.height) << 16);
+            o.meta[meta::KIND] = f.kind as u8;
+            message_meta(o.meta, ttl_s, reply);
+            emit(ev::FILE, msg.seq as f64, f.name.as_bytes());
+        }
+        Event::FileGet { seq, off, len } => {
+            set_u32(meta::SIZE, len);
+            set_u32(meta::OFFSET, off);
+            emit(ev::FILE_GET, seq as f64, &[]);
+        }
+        Event::FileData { seq, off, bytes } => {
+            set_u32(meta::OFFSET, off);
+            emit(ev::FILE_DATA, seq as f64, bytes);
+        }
+        Event::FileGone { seq } => emit(ev::FILE_GONE, seq as f64, &[]),
         Event::Setting { ttl_s, .. } => emit(ev::SETTING, ttl_s as f64, &[]),
         Event::Edited { msg, text } => emit(ev::EDITED, msg.seq as f64, text),
         Event::Deleted(m) => {
@@ -682,6 +735,26 @@ fn status(r: Result<(), ErrorCode>) -> u32 {
             e.code() as u32
         }
     }
+}
+
+impl App {
+    /// A file action on the link of `member`: 0 or -error code.
+    fn file_link(&self, member: u8, f: impl FnOnce(&mut Session, u64, &mut room::Sink<'_>) -> Result<(), ErrorCode>) -> f64 {
+        let mut g = self.inner.borrow_mut();
+        let now = now_ms();
+        let r = match g.by_member(member) {
+            Some(i) => on_link!(g, i, |s, k, _t| f(s, now, &mut k)),
+            None => Err(ErrorCode::PeerOffline),
+        };
+        result_f64(r.map(|()| 0.0))
+    }
+}
+
+/// What a received photo is, from its first bytes: format (1 JPEG, 2 PNG) << 28 | height << 14 |
+/// width, or 0 if it must not be shown.
+#[wasm_bindgen]
+pub fn photo_info(head: &[u8]) -> u32 {
+    image::sniff(head).map_or(0, |(f, w, h)| (f as u32) << 28 | h << 14 | w)
 }
 
 #[inline]
@@ -1498,6 +1571,85 @@ impl App {
         let reply = (reply_seq > 0.0).then_some(MsgRef { sender: reply_sender, seq: reply_seq as u64 });
         let len = (len as usize).min(MAX_TEXT);
         result_f64(room::fan_out(&self.inner, |s, at, now, text, mut k| s.send_chat(now, at, &text[..len], reply, &mut k)).map(|q| q as f64))
+    }
+
+    /// Announces a file of `size` bytes, or a photo (`photo` = width | height << 16 in pixels, 0 =
+    /// no photo), whose name of `len` bytes is at `text_ptr()` (§11.8). Returns its chat_seq or -error code; members ask
+    /// for the content with FILE_GET.
+    pub fn file_send(&self, len: u32, size: u32, photo: u32, reply_sender: u8, reply_seq: f64) -> f64 {
+        let reply = (reply_seq > 0.0).then_some(MsgRef { sender: reply_sender, seq: reply_seq as u64 });
+        let mut out = [0u8; MAX_META];
+        let mut b = Buf::new(&mut out);
+        let encoded = {
+            let g = self.inner.borrow();
+            let kind = if photo != 0 { FileKind::Photo } else { FileKind::File };
+            let (width, height) = (photo as u16, (photo >> 16) as u16);
+            core::str::from_utf8(&g.text[..(len as usize).min(MAX_TEXT)]).is_ok_and(|name| FileMeta { size, kind, width, height, name }.encode(&mut b).is_ok())
+        };
+        if !encoded {
+            return -(ErrorCode::MessageTooLarge.code() as f64);
+        }
+        result_f64(room::fan_out(&self.inner, |s, at, now, _t, mut k| s.send_file(now, at, b.as_slice(), reply, &mut k)).map(|q| q as f64))
+    }
+
+    /// Loads file `seq` of member `sender` from byte `off` on: FILE_DATA events until it is
+    /// complete, over reconnects too. Returns 0 or -error code.
+    pub fn file_fetch(&self, sender: u8, seq: f64, size: u32, off: u32) -> f64 {
+        self.file_link(sender, |s, now, mut k| s.fetch(now, seq as u64, size, off, &mut k))
+    }
+
+    pub fn file_cancel(&self, sender: u8, seq: f64) {
+        self.file_link(sender, |s, _, _| {
+            s.cancel_fetch(seq as u64);
+            Ok(())
+        });
+    }
+
+    /// Answers FILE_GET of `member`: at most 16,000 bytes from `off` of our file `seq`. The one
+    /// copy goes straight into the frame, which is encrypted in place (§11.6).
+    /// Refused with E_BACKPRESSURE while much is waiting for the network: try again a little later.
+    pub fn file_data(&self, member: u8, seq: f64, off: u32, data: &js_sys::Uint8Array) -> f64 {
+        {
+            let g = self.inner.borrow();
+            let queued = g.by_member(member).map_or(0, |i| g.links[i].queued());
+            if queued > FILE_QUEUE {
+                return -(ErrorCode::Backpressure.code() as f64);
+            }
+        }
+        self.file_link(member, |s, now, mut k| s.send_file_data(now, seq as u64, off, data.length() as usize, |out| data.copy_to(out), &mut k))
+    }
+
+    /// Answers FILE_GET of `member`: our file `seq` is not there any more.
+    pub fn file_gone(&self, member: u8, seq: f64) -> f64 {
+        self.file_link(member, |s, now, mut k| s.send_file_gone(now, seq as u64, &mut k))
+    }
+
+    /// Whether member `member` is somebody we know: a saved contact, or its safety code was
+    /// confirmed. Photos of others are not loaded unasked.
+    pub fn knows(&self, member: u8) -> bool {
+        let g = self.inner.borrow();
+        g.by_member(member).is_some_and(|i| {
+            let s = &g.links[i].sess;
+            s.sas_confirmed() || g.saved.as_ref().is_some_and(|v| v.contacts.get(&s.remote()).is_some())
+        })
+    }
+
+    /// 1:1 chats: whether the peer's version takes files.
+    pub fn takes_files(&self) -> bool {
+        let g = self.inner.borrow();
+        g.room.is_some() || g.links.first().is_none_or(|l| l.sess.takes_files())
+    }
+
+    /// The content of file `seq` of member `sender` is on screen, or will never come: its
+    /// self-destruct countdown starts.
+    pub fn file_shown(&self, sender: u8, seq: f64) {
+        self.file_link(sender, |s, now, _| {
+            s.file_shown(now, seq as u64);
+            Ok(())
+        });
+        if let Some(r) = self.inner.borrow_mut().room.as_mut() {
+            r.release_timer(MsgRef { sender, seq: seq as u64 }, now_ms());
+        }
     }
 
     /// Edits our message `seq` with `len` bytes at `text_ptr()`. Returns 0 or -error code.

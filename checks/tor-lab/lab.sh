@@ -99,7 +99,12 @@ up() {
   # A fresh test network needs a few voting rounds; chutney's own wait gives up early.
   local ok=0
   for _ in 1 2 3 4; do
-    if ( cd "$CHUTNEY" && CHUTNEY_START_TIME=300 ./chutney wait_for_bootstrap "$NET" >>"$LAB/chutney.log" 2>&1 ); then ok=1; break; fi
+    if ( cd "$CHUTNEY" && CHUTNEY_START_TIME=300 timeout 150 ./chutney wait_for_bootstrap "$NET" >>"$LAB/chutney.log" 2>&1 ); then ok=1; break; fi
+    # The bridge authority lists bridges in a file it writes every 30 minutes only: one that came
+    # up a moment too late is "missing" until then. Nobody here reads that list (clients get the
+    # bridge's fingerprint), so the network is up if every other node is known everywhere.
+    if ! awk '/^Node status:/ {bad=0} /^test/ && !/: +100,/ && !($1 ~ /br$/ && /Not in dir file/) {bad=1} END {exit bad}' "$LAB/chutney.log"; then continue; fi
+    ok=1; break
   done
   (( ok )) || { log "bootstrap failed, see $LAB/chutney.log"; exit 1; }
 

@@ -633,7 +633,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | `rtype` | Name | Body | Phase |
 |---|---|---|---|
 | 0x01 | HELLO | ver_min u8, ver_max u8, caps u32 bitset, max_msg u16, sign_pk [u8; 32] (Ed25519, §7.1), nick_len u8, nick, `session_id [8]` (random per session, §11.3); from the dialler of a contact dial also `r [32]` (§10.4). The first record of every path, once, with exactly this length | MVP-1 |
-| 0x02 | CHAT | `chat_seq u64`; then `ttl_s u32` if `rflags.bit1`; then `reply_sender u8`, `reply_seq u64` if `rflags.bit2`; then UTF-8 text (≤ 4 096 B) | MVP-1 |
+| 0x02 | CHAT | `chat_seq u64`; then `ttl_s u32` if `rflags.bit1`; then `reply_sender u8`, `reply_seq u64` if `rflags.bit2`; then UTF-8 text (≤ 4 096 B), or with `rflags.bit4 FILE` a file's description (§11.8) | MVP-1 |
 | 0x03 | ACK | `chat_seq u64`, cumulative: **delivered**; `frames u64`: transport frames opened on this path (confirms EDIT and DELETE, §11.3) | MVP-1 |
 | 0x04 | PING / 0x05 PONG | t_ms u64; PING adds `hidden u8` (1 = the sender's page is hidden, §12) | MVP-1 |
 | 0x06 | GOODBYE | ErrorCode u16 (`E_SAS_REJECTED` is shown to the peer's user; any other reads as "your peer left") | MVP-1 |
@@ -649,6 +649,9 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x41 | IDENTITY_READY | empty: the receiving device's user confirmed the SAS (§7.6) | MVP-2 |
 | 0x10 | SIGNAL_OFFER / 0x11 SIGNAL_ANSWER | `n_cand u8` + ICE body (ufrag, pwd, DTLS fingerprint, candidates; the §8.3 layout without ids): in-band ICE restart of this link | MVP-2 (T1) |
 | 0x13 | ONION | `onion_pk [32]`, with `rflags` IGNORABLE (older peers skip it). Direct 1:1 chats, to a saved contact only (§28.7) |
+| 0x50 | FILE_GET | `chat_seq u64`, `off u32`, `len u32` (≤ 512 KiB): receiver → sender, send this part of the file. `len` 0 = I have all of it (§11.8) | Files |
+| 0x51 | FILE_DATA | `chat_seq u64`, `off u32`, then up to 16 000 B of content | Files |
+| 0x52 | FILE_GONE | `chat_seq u64`: the sender does not have it any more | Files |
 | 0x30 | ROOM_STATE | the owner-signed room state: `room_id [16]`, `version u32`, `n u8`, n × (`idx u8`, `role u8`, `peer_id [32]`, `sign_pk [32]`), `sig [64]`. Owner → member only; strict decoding (§14.2) | MVP-3 |
 | 0x31 | ROOM_SIGNAL | `from u8`, `to u8`, sealed box (§10.3) of a §8.3 code (invite, answer, resume invite, resume answer) for the `from`→`to` member link. Member → owner → member; the owner checks that `from` is the member on the link it came in on | MVP-3 |
 | 0x32 | ROOM_LEAVE | empty: the member is leaving (the owner removes it and re-signs) | MVP-3 |
@@ -676,14 +679,14 @@ Room records are accepted only on links made from a `GROUP` invite. Unknown `rty
 
 - Every code and frame carries `ver`.
 - If majors differ, the connection is closed with `E_PROTOCOL_MISMATCH`.
-- HELLO carries `ver_min..ver_max` and a capability bitset: bit0 group, bit1 resume, bit2 in-band restart, bit3 **sends read receipts**, bit4 **sends typing**, bit5 Tor, bit8 **the sender scanned the peer's code in the app** (SAS policy, §10.4), and so on. The session uses the intersection of the protocol bits. Bits 3 and 4 are the peer's privacy settings (§11.7).
+- HELLO carries `ver_min..ver_max` and a capability bitset: bit0 group, bit1 resume, bit2 in-band restart, bit3 **sends read receipts**, bit4 **sends typing**, bit5 Tor, bit8 **the sender scanned the peer's code in the app** (SAS policy, §10.4), bit9 **takes files** (§11.8), and so on. The session uses the intersection of the protocol bits. Bits 3 and 4 are the peer's privacy settings (§11.7).
 
 ### 11.5 Backpressure
 
 - Each connection has a fixed ring send queue of 64 frames × 16 KiB, preallocated in linear memory.
 - `bufferedAmountLowThreshold` = 64 KiB. Draining stops while `bufferedAmount` > 256 KiB and resumes on `bufferedamountlow`.
 - If the queue is full, `UserSend` returns `E_BACKPRESSURE`. The queue **never grows**.
-- Files are out of scope. A future transfer protocol will use its own DataChannel with chunking.
+- File content is pulled by its receiver in windows (§11.8), so it never fills this queue. A link with more than 512 KiB waiting for the network takes no further content until it drains.
 
 ### 11.6 Memory copies (zero-copy policy and documented exceptions)
 
@@ -700,6 +703,8 @@ Room records are accepted only on links made from a `GROUP` invite. Unknown `rty
 | Chat that went on through Tor (§13.5) | TX slot → the Tor part's write buffer; its reassembly buffer → RX slot | **1 copy** each way | Two WebAssembly modules have two memories. The frame goes from one to the other directly, through no JS buffer |
 | Room control (setup path) | ROOM_STATE / ROOM_SIGNAL / ROOM_LEAVE body → room inbox | **1 copy** | The room layer handles a record after the core call that produced it returns (it touches other links); these are admissions, introductions and reconnects, never chat |
 | Room control (setup path) | Relayed code → sealed box → ROOM_SIGNAL body | **2 copies** (≤ 400 B) | Sealing writes a new buffer; the owner forwards the body as received. Once per introduction or T2 attempt |
+| File, TX (§11.8) | JS buffer (read from the file, 256 KB at a time) → wasm TX slot | **1 copy** | WASM cannot address a JS buffer. It goes straight into the frame, which is encrypted in place; no buffer of its own in wasm |
+| File, RX (§11.8) | wasm RX slot, decrypted in place → one JS buffer of the file's size | **1 copy** | The content must leave wasm memory (up to 100 MB). A `Blob`, one more copy by the browser, is made only to show a photo or when the user saves |
 | Room chat | One message to N members | N encryptions | Inherent to pairwise links (§10.3): each link encrypts in place from the same text slot; no plaintext copy |
 
 ### 11.7 Message features: semantics
@@ -752,8 +757,40 @@ All of these exist only in RAM, reach only peers who are connected (or who come 
 
 **Rooms and observers** (§14.2)
 
+- Observers can load files (FILE_GET), not send them.
 - Observers are **strictly read-only**: every receiver drops CHAT, EDIT, DELETE, TYPING and REACT from an observer (`E_NOT_PERMITTED`).
 - An observer sends only protocol records: ACK, READ (if read receipts are on), PING/PONG and GOODBYE.
+
+### 11.8 Photos and files (chats and rooms, 2026-12-24)
+
+Owner's request. Until then files were out of scope. **Boards and channels stay text only** (BOARDS.md G.7).
+
+**Announced, then pulled.** A file is a CHAT message with `rflags.bit4 FILE` whose body is `size u32 | kind u8 (0 file, 1 photo) | width u16 | height u16 | name_len u8 | name`. So ticks, replies, reactions, delete, self-destruct, rooms and messages to someone away (§13.6) work as for text. The content stays in the sender's tab until a receiver asks for it with FILE_GET.
+
+| Topic | As built |
+|---|---|
+| Flow | The receiver keeps one window asked for ahead: 512 KiB direct, 128 KiB through Tor. It asks for more when half of it has arrived. A message written meanwhile waits behind one window at most. At most 2 files at a time per link |
+| Order | The receiver takes only the piece it expects next, and never more than it asked for. Everything else is dropped |
+| Reconnect | After the HELLO of a new path the receiver asks again from what it has: also after reconnect codes and "Continue through Tor" |
+| Finished | FILE_GET with `len` 0. The sender then shows "received" (rooms: "received by N") |
+| Who may ask | Only who was sent the announcement: a member that joined later is refused (`Pending::given`) |
+| Limits | 100 MB direct, 10 MB through Tor. Name: one line, ≤ 160 B, no path, no invisible or direction characters |
+| Older versions | HELLO bit9 says whether the peer takes files. One that does not gets a line of text naming the file. In a 1:1 chat the sender's page refuses at once |
+| First connection | A waiting file needs the peer's HELLO before it is known how to send it, so the messages around it wait for that too |
+| Self-destruct | The receiver's countdown starts when the content is there and was on screen, at the latest 10 min after the announcement was. When the sender's message expires, its content can still be loaded for 10 min |
+
+**Photos.** The page draws every photo anew and sends that picture: JPEG, or PNG if parts are see-through; longest side 2 560 pixels direct, 1 600 through Tor; named `photo.jpg`. Nothing of the original file is left, so neither are the place, the time, the camera and the file name. What the browser cannot decode, GIFs, videos, and photos sent with **Send the original files** go out unchanged, and the page says what they may contain before they are sent.
+
+**Receiving is hostile input.**
+
+- A photo is loaded unasked only from a saved contact or a peer whose safety code was confirmed, up to 10 MB, and only while **Show photos from people I know right away** is on. Anything else waits for a tap.
+- A photo is shown only if its first bytes are a JPEG or PNG header with sides of 1 to 4 096 pixels (`crates/proto/src/image.rs`): never SVG or HTML, nothing that unpacks to gigabytes. Otherwise it is offered as a file.
+- Everything saved is an `application/octet-stream` download. Received content never gets a URL of a type the browser would open as a page: such a page would have Ephem's origin.
+- Received content is held in the tab's memory and is dropped with the message or the chat. A saved file is on the device like any download.
+
+**What it reveals.** Sizes and times of the traffic show that a file is being sent, through Tor too.
+
+**Tests:** `crates/core/src/session/tests.rs` (`file_*`), `crates/proto/src/{file,image}.rs`, `checks/e2e_ui_direct_files.mjs`, `checks/tor-lab/e2e_tor_files.mjs`.
 
 ## 12. Connection state machine (per pairwise link)
 
@@ -1133,7 +1170,7 @@ Members     4 / 8  (links 5 / 6)
 | **CH-1…CH-5** | Public channels with a Tor-only owner, hosted from the owner's tab (Appendix D) | TOR-1, E8. **Built (lab)**: APP-E2E-TOR-CHANNEL 19/19 |
 | **BR-1…BR-3** | Tor bridge lines (Appendix F.2) | TOR-1. **Built (lab)**: APP-E2E-TOR-BRIDGES 9/9 |
 | **UI-1…UI-6** | Several chats per tab; one app with Chats, Following and My channels (Appendix F.3) | CH-5. **Built**: APP-E2E-MULTI 12/12, APP-E2E-TOR-MULTI 6/6 (lab) |
-| **Deferred** | Wallet authentication; peer forwarding of chat; file transfer; voice and video; rooms larger than 16 | — |
+| **Deferred** | Wallet authentication; peer forwarding of chat; voice messages, voice and video calls; rooms larger than 16 | — |
 
 ### 23.1a Release and site layout
 
@@ -1256,6 +1293,7 @@ Legend: ✅ passed · ⚠️ caveat · ❌ failed · 🔬 established from sourc
 | APP-E2E-TOR-BRIDGES | Do the user's own bridge lines work? | ✅ **Lab, 9/9** (`checks/tor-lab/e2e_tor_bridges.mjs`): a `#b=` link on the direct page opens Tor mode; with “my own bridges” chosen Tor waits for them; an obfs4 line is refused with its reason and Tor does not start; the lab Snowflake pasted as bridge lines starts Tor (onion hosted in ~6 s); “Share my bridges” gives a `#b=` link with the lines; the lines move into the key file on save, a reload waits and the sign-in starts Tor with them; a `#b=` link fills another user's setting without applying it; a chat runs through the pasted bridges | 🤖 lab | App. F.2 |
 | APP-E2E-MULTI | Several chats in one tab (direct)? | ✅ **Chromium, 12/12** (`checks/e2e_multi.mjs`): Alice holds chats with Bob and Carol at once; each keeps its own messages, receipts and draft; a message in the background chat raises its unread count (row and tab), cleared on opening; Bob leaving ends only his chat; tabs, tab panels and the live log carry ARIA roles; a 390 px phone window shows the list first, a pane full screen with Back, no horizontal scrolling | 🤖 | App. F.3 |
 | APP-E2E-TOR-REACH | Continue through Tor, messages to someone away, both calling at once, who is online? | ✅ **Lab, 30/30** (`checks/tor-lab/e2e_tor_reach.mjs`, two parts at the same time). **Contacts, 16/16:** two people meet in direct mode and save each other; in Tor mode both can Connect; one is shown online, then offline; a chat with someone away takes three messages, one edited, one deleted; 21 s after he opens Ephem and signs in he has exactly the other two; both call at the same moment, both having written: one chat, both messages. **Direct, 14/14:** no usable path: the inviter is told after 45 s, the other side is offered Tor meanwhile; both tap; same safety code, messages, a dropped stream comes back; a connected chat that lost its path goes on through Tor and delivers what was written meanwhile. **Not tested:** the public Tor network, Safari, Firefox | 🤖 lab | §13.5, §13.6, §28.7 |
+| APP-E2E-FILES | Photos and files (§11.8): sent, shown, saved, stopped, continued, refused | ✅ **Direct 35/35** (`checks/e2e_ui_direct_files.mjs`): place and time gone from photos, equal hashes, 24 MB in under a second on one machine, a cancel and a lost path in the middle, delete, self-destruct, a room, a web page and an SVG sent as photos are never shown. **Tor lab 11/11** (`checks/tor-lab/e2e_tor_files.mjs`): a dropped stream in the middle, a photo to somebody away, a direct path lost in the middle and continued through Tor. The lab has no real delays: speed on the public network is not measured | 🤖 | §11.8 |
 | APP-E2E-LATE-ANSWER | Does an answer applied late still connect? | ✅ **Chromium, 5/5** (`checks/e2e_late_answer.mjs`): the answering browser reports `failed` after 15 s, the chat keeps waiting, the answer is applied after 25 s, both chats open. The version before closed the answerer's chat | 🤖 | §12 |
 | APP-E2E-TOR-MULTI | Several chats over one onion? | ✅ **Lab, 6/6** (`checks/tor-lab/e2e_tor_multi.mjs`): two Tor invites of one onion reach their own chats; a redial in Bob's chat leaves Carol's untouched; a contact dials while Alice is in another chat: a new chat appears in her list (Bob's stays on screen) and opens on a tap | 🤖 lab | App. F.3.2 |
 | CH-INTEROP | Are our channel formats what IPFS software expects? | ✅ **6/6** (`checks/channel_interop.mjs`): the name is a libp2p-key CIDv1 (`k51…`); **the js-ipns reference validator accepts our records** (V1 + V2 fields); the record points at the CAR's root; every block hashes to its CID and decodes as strict DAG-CBOR in `cborg` | 🤖 | App. D |
@@ -1431,7 +1469,7 @@ The virtual port is fixed. There are no ICE candidates, fingerprints or answer.
   - Any other attempt aborts, because it would be a bug that leaks the IP.
 - **No fallback:** if Tor fails, the session fails with `E_TOR_UNAVAILABLE`. The app never quietly switches to direct.
 - **Network changes need no recovery ladder:** an onion address does not depend on the network. After a drop, the side that dialled simply dials again with backoff (§12). Turbotunnel also keeps the Tor session alive across a change of Snowflake proxy. The Noise session re-handshakes, and the pending queue is resent.
-- **Latency:** 0.5–2 s per message (Snowflake hop plus 6 hops onion to onion). Text only; voice and video are out of scope for Tor.
+- **Latency:** 0.5–2 s per message (Snowflake hop plus 6 hops onion to onion). Files up to 10 MB (§11.8); voice and video are out of scope for Tor.
 
 ### 28.6 CSP of `tor.html`
 

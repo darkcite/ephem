@@ -65,6 +65,11 @@ struct Seen {
     no_path: Option<ErrorCode>,
     slow: u32,
     onion: bool,
+    files: Vec<(u64, String, u32, u32)>,
+    gets: Vec<(u64, u32, u32)>,
+    data: Vec<(u64, u32, Vec<u8>)>,
+    gone: Vec<u64>,
+    told: Vec<(u64, u32)>,
 }
 
 fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + 'w {
@@ -87,6 +92,11 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::IdentitySent => seen.identity_sent = true,
         Event::IdentityReceived(b) => seen.identity = b.to_vec(),
         Event::Chat { msg, text, ttl_s, reply } => seen.chats.push((msg.seq, text.to_vec(), ttl_s, reply)),
+        Event::File { msg, meta, ttl_s, .. } => seen.files.push((msg.seq, meta.name.to_owned(), meta.size, ttl_s)),
+        Event::FileGet { seq, off, len: 0 } => seen.told.push((seq, off)),
+        Event::FileGet { seq, off, len } => seen.gets.push((seq, off, len)),
+        Event::FileData { seq, off, bytes } => seen.data.push((seq, off, bytes.to_vec())),
+        Event::FileGone { seq } => seen.gone.push(seq),
         Event::Setting { ttl_s, .. } => seen.settings.push(ttl_s),
         Event::Edited { msg, text } => seen.edited.push((msg.seq, text.to_vec())),
         Event::Deleted(m) => seen.deleted.push(m),
@@ -1303,4 +1313,198 @@ fn continue_through_tor_refused() {
     p.b.s.continue_over_tor(&p.b.id, NOW_MS).unwrap();
     act!(p.b, tick(NOW_MS + CONTINUE_WAIT_MS + 1000, false));
     assert_eq!(p.b.seen.closed, Some(ErrorCode::PeerOffline));
+}
+
+// ---- files (§11.8) ----
+
+use ephem_proto::file::{FileKind, MAX_META};
+
+fn meta(size: u32, name: &str) -> Vec<u8> {
+    let mut buf = [0u8; MAX_META];
+    let mut b = Buf::new(&mut buf);
+    FileMeta { size, kind: FileKind::File, width: 0, height: 0, name }.encode(&mut b).unwrap();
+    b.as_slice().to_vec()
+}
+
+/// Byte `i` of every test file.
+fn byte(i: usize) -> u8 {
+    (i * 7 + i / 251) as u8
+}
+
+/// `a` answers everything `b` asked for, `limit` pieces at most.
+fn serve(p: &mut Pair, limit: usize) {
+    let now = p.now;
+    let mut left = limit;
+    for (seq, off, len) in std::mem::take(&mut p.a.seen.gets) {
+        let mut at = off;
+        while at < off + len && left > 0 {
+            let n = FILE_CHUNK.min((off + len - at) as usize);
+            act!(p.a, send_file_data(now, seq, at, n, |out| out.iter_mut().enumerate().for_each(|(i, x)| *x = byte(at as usize + i)))).unwrap();
+            at += n as u32;
+            left -= 1;
+        }
+    }
+}
+
+/// The pieces `b` got, joined; panics on a gap or an overlap.
+fn joined(p: &Pair, from: u32) -> usize {
+    let mut at = from as usize;
+    for (_, off, bytes) in &p.b.seen.data {
+        assert_eq!(*off as usize, at, "in order, without gaps");
+        assert!(bytes.iter().enumerate().all(|(i, x)| *x == byte(at + i)));
+        at += bytes.len();
+    }
+    at
+}
+
+#[test]
+fn file_is_loaded_in_windows_over_a_reconnect() {
+    let mut p = connect();
+    let size = 3 * FILE_WINDOW + 12_345;
+    let seq = act!(p.a, send_file(NOW_MS, None, &meta(size, "report.pdf"), None)).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.files, vec![(seq, "report.pdf".to_owned(), size, 0)]);
+    assert_eq!(p.a.seen.delivered, seq, "the announcement is a message like any other");
+    assert!(p.a.seen.gets.is_empty() && p.b.seen.chats.is_empty(), "nothing is loaded unasked");
+    assert_eq!(act!(p.a, edit(NOW_MS, seq, b"x")), Ok(()), "(the page offers no edit of a file)");
+    p.settle();
+
+    act!(p.b, fetch(NOW_MS, seq, size, 0)).unwrap();
+    p.settle();
+    assert_eq!(p.a.seen.gets, vec![(seq, 0, FILE_WINDOW)], "one window ahead");
+    // The path breaks in the middle of a window.
+    serve(&mut p, 20);
+    p.settle();
+    let had = joined(&p, 0);
+    assert_eq!(had, 20 * FILE_CHUNK);
+    p.a.seen.gets.clear();
+    p.cut();
+    p.resume(true);
+    assert_eq!(p.a.seen.gets, vec![(seq, had as u32, FILE_WINDOW)], "goes on where it stopped");
+    // A message written meanwhile is not held up by more than the window.
+    act!(p.a, send_chat(NOW_MS, None, b"hello", None)).unwrap();
+    for _ in 0..20 {
+        serve(&mut p, usize::MAX);
+        p.settle();
+    }
+    assert_eq!(joined(&p, 0), size as usize);
+    assert_eq!(p.b.seen.chats.len(), 1);
+    assert_eq!(p.a.seen.told, vec![(seq, size)], "the sender learns that all of it arrived");
+    assert!(p.a.seen.gets.is_empty() && p.b.seen.gone.is_empty());
+}
+
+#[test]
+fn file_pieces_nobody_asked_for_are_dropped() {
+    let mut p = connect();
+    let seq = act!(p.a, send_file(NOW_MS, None, &meta(100_000, "a"), None)).unwrap();
+    p.settle();
+    let put = |p: &mut Pair, off: u32, n: usize| {
+        act!(p.a, send_file_data(NOW_MS, seq, off, n, |o| o.fill(1))).unwrap();
+        p.settle();
+        p.b.seen.data.len()
+    };
+    assert_eq!(put(&mut p, 0, 10), 0, "not loading");
+    act!(p.b, fetch(NOW_MS, seq, 100_000, 0)).unwrap();
+    p.settle();
+    assert_eq!(put(&mut p, 5, 10), 0, "not the next piece");
+    assert_eq!(put(&mut p, 0, 10), 1);
+    assert_eq!(put(&mut p, 0, 10), 1, "twice");
+    p.b.s.cancel_fetch(seq);
+    assert_eq!(put(&mut p, 10, 10), 1, "given up");
+    // More bytes than the file has.
+    act!(p.b, fetch(NOW_MS, seq, 100_000, 99_995)).unwrap();
+    p.settle();
+    assert_eq!(put(&mut p, 99_995, 10), 1);
+    assert_eq!(put(&mut p, 99_995, 5), 2);
+    // Limits and what is not ours to ask for.
+    assert_eq!(act!(p.b, fetch(NOW_MS, seq + 1, 10, 0)), Err(ErrorCode::NotPermitted));
+    assert_eq!(act!(p.b, fetch(NOW_MS, seq, 10, 10)), Err(ErrorCode::NotPermitted));
+    for i in 0..=MAX_FETCHES as u64 {
+        act!(p.a, send_file(NOW_MS, None, &meta(50, "b"), None)).unwrap();
+        p.settle();
+        let r = act!(p.b, fetch(NOW_MS, seq + 1 + i, 50, 0));
+        assert_eq!(r, if i < MAX_FETCHES as u64 { Ok(()) } else { Err(ErrorCode::Backpressure) });
+    }
+    p.settle();
+    act!(p.a, send_file_gone(NOW_MS, seq + 1)).unwrap();
+    act!(p.a, send_file_gone(NOW_MS, seq + 1)).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.gone, vec![seq + 1], "told once");
+    assert_eq!(act!(p.a, send_file(NOW_MS, None, b"junk", None)), Err(ErrorCode::MessageTooLarge));
+    assert!(p.a.seen.closed.is_none() && p.b.seen.closed.is_none());
+}
+
+#[test]
+fn file_for_a_peer_that_does_not_take_files() {
+    let mut p = connect();
+    p.a.s.peer_caps &= !caps::FILES;
+    act!(p.a, send_file(NOW_MS, None, &meta(5, "cat.jpg"), None)).unwrap();
+    p.settle();
+    let text = String::from_utf8(p.b.seen.chats[0].1.clone()).unwrap();
+    assert!(p.b.seen.files.is_empty() && text.contains("cat.jpg") && text.contains("too old"), "{text}");
+}
+
+#[test]
+fn file_written_before_the_first_connection() {
+    let mut p = callers();
+    act!(p.a, send_chat(NOW_MS, None, b"look", None)).unwrap();
+    act!(p.a, send_file(NOW_MS, None, &meta(5, "cat.jpg"), None)).unwrap();
+    act!(p.a, send_chat(NOW_MS, None, b"cute", None)).unwrap();
+    let m1 = ring(&mut p.a, NOW_MS);
+    assert!(offer(&mut p.b, NOW_MS, &m1));
+    p.settle();
+    assert_eq!(p.b.seen.files, vec![(2, "cat.jpg".to_owned(), 5, 0)], "a file, not the line for old versions");
+    assert_eq!(p.b.seen.chats.iter().map(|c| c.0).collect::<Vec<_>>(), vec![1, 3]);
+    assert_eq!((p.a.seen.delivered, p.a.s.pending_count()), (3, 0));
+}
+
+#[test]
+fn self_destruct_of_a_file_waits_for_its_content() {
+    let mut p = connect();
+    act!(p.a, set_ttl(NOW_MS, None, 5)).unwrap();
+    let (x, y) = (act!(p.a, send_file(NOW_MS, None, &meta(5, "x"), None)).unwrap(), act!(p.a, send_file(NOW_MS, None, &meta(5, "y"), None)).unwrap());
+    p.settle();
+    act!(p.b, mark_read(NOW_MS + 1000, y));
+    act!(p.b, tick(NOW_MS + 60_000, false));
+    assert!(p.b.seen.expired.is_empty(), "announced, not loaded yet");
+    p.b.s.file_shown(NOW_MS + 60_000, x);
+    act!(p.b, tick(NOW_MS + 65_000, false));
+    assert_eq!(p.b.seen.expired, vec![MsgRef { sender: 0, seq: x }]);
+    act!(p.b, tick(NOW_MS + 1000 + 5000 + crate::messages::HOLD_MS, false));
+    assert_eq!(p.b.seen.expired.len(), 2, "never loaded: not kept for ever");
+}
+
+/// A member that joined a room at message 5 cannot ask for the files of messages 1 to 4, nobody
+/// can ask for more than a window, and none of it closes the link.
+#[test]
+fn file_requests_nobody_is_entitled_to() {
+    let mut p = group_link(1, 2, 0);
+    set_link(&mut p.a, 0, 1, RoomRole::Owner, RoomRole::Observer);
+    set_link(&mut p.b, 1, 0, RoomRole::Observer, RoomRole::Owner);
+    act!(p.a, send_file(NOW_MS, Some(5), &meta(50, "a"), None)).unwrap();
+    p.settle();
+    let ask = |p: &mut Pair, seq: u64, off: u32, len: u32| {
+        act!(p.b, send_records_for_test(|b| {
+            b.u8(rtype::FILE_GET)?;
+            b.u8(0)?;
+            b.u16(16)?;
+            b.u64(seq)?;
+            b.u32(off)?;
+            b.u32(len)
+        }));
+        p.settle();
+        std::mem::take(&mut p.a.seen.gets)
+    };
+    assert_eq!(ask(&mut p, 4, 0, 50), vec![], "sent before it joined");
+    assert_eq!(ask(&mut p, 6, 0, 50), vec![], "not sent yet");
+    assert_eq!(ask(&mut p, 5, 0, 50), vec![(5, 0, 50)], "an observer may load what it was sent");
+    assert!(p.a.seen.closed.is_none());
+    ask(&mut p, 5, 0, FILE_WINDOW + 1);
+    assert_eq!(p.a.seen.closed, Some(ErrorCode::ProtocolMismatch), "more than a window is no honest request");
+}
+
+impl Session {
+    fn send_records_for_test(&mut self, fill: impl FnOnce(&mut Buf<'_>) -> Result<(), ()>, sink: &mut impl FnMut(Event<'_>)) {
+        self.send_records(NOW_MS, sink, fill).unwrap();
+    }
 }

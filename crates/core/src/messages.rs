@@ -5,7 +5,7 @@
 //!
 //! Both are fixed-capacity and allocated once per chat (setup path). Nothing here grows.
 
-use ephem_proto::frame::MAX_TEXT;
+use ephem_proto::frame::{MAX_TEXT, rflags};
 
 /// Unacknowledged CHAT records kept for resend (§11.3).
 pub const PENDING_CAP: usize = 256;
@@ -71,11 +71,14 @@ pub struct Pending {
     slots: Box<[Slot]>,
     acked: u64,
     last: u64,
+    /// The first message this link was given: a member that joined later cannot ask for the files
+    /// of earlier ones.
+    first: u64,
 }
 
 impl Pending {
     pub fn new() -> Self {
-        Self { slots: vec![Slot::EMPTY; PENDING_CAP].into_boxed_slice(), acked: 0, last: 0 }
+        Self { slots: vec![Slot::EMPTY; PENDING_CAP].into_boxed_slice(), acked: 0, last: 0, first: 0 }
     }
 
     #[inline(always)]
@@ -86,6 +89,12 @@ impl Pending {
     #[inline(always)]
     pub fn last(&self) -> u64 {
         self.last
+    }
+
+    /// Whether the peer was ever sent (or is waiting for) message `seq`.
+    #[inline]
+    pub fn given(&self, seq: u64) -> bool {
+        self.first != 0 && (self.first..=self.last).contains(&seq)
     }
 
     #[inline(always)]
@@ -161,6 +170,9 @@ impl Pending {
     pub fn push(&mut self, rflags: u8, ttl_s: u32, reply: MsgRef, text: &[u8]) -> &Slot {
         debug_assert!(!self.is_full() && text.len() <= MAX_TEXT);
         self.last += 1;
+        if self.first == 0 {
+            self.first = self.last;
+        }
         let s = &mut self.slots[Self::idx(self.last)];
         s.seq = self.last;
         s.rflags = rflags;
@@ -180,6 +192,14 @@ impl Pending {
 
     pub fn get(&self, seq: u64) -> Option<&Slot> {
         (seq > self.acked && seq <= self.last).then(|| &self.slots[Self::idx(seq)])
+    }
+
+    /// Whether a file is waiting.
+    pub fn has_files(&self) -> bool {
+        (self.acked + 1..=self.last).any(|seq| {
+            let s = &self.slots[Self::idx(seq)];
+            !s.deleted && s.rflags & rflags::FILE != 0
+        })
     }
 
     /// Cumulative ACK: frees and wipes every slot up to `seq`. Returns false for a bogus ACK.
@@ -389,15 +409,28 @@ pub struct Timer {
     pub ttl_ms: u64,
     /// 0 = not started.
     pub deadline_ms: u64,
+    /// A file whose content has not been shown yet: its countdown allows [`HOLD_MS`] more, until
+    /// [`Timers::release`].
+    pub held: bool,
 }
+
+/// Time to load a file with a self-destruct timer, after it was announced on screen (§11.8).
+pub const HOLD_MS: u64 = 600_000;
 
 impl Timer {
     /// Starts the countdown, once.
     #[inline]
     pub fn start(&mut self, now_ms: u64) {
         if self.deadline_ms == 0 {
-            self.deadline_ms = now_ms.saturating_add(self.ttl_ms);
+            self.deadline_ms = now_ms.saturating_add(self.ttl_ms + if self.held { HOLD_MS } else { 0 });
         }
+    }
+
+    /// See [`Timers::release`].
+    #[inline]
+    pub fn release(&mut self, now_ms: u64) {
+        (self.held, self.deadline_ms) = (false, 0);
+        self.start(now_ms);
     }
 }
 
@@ -409,19 +442,19 @@ pub struct Timers {
 
 impl Timers {
     pub const fn new() -> Self {
-        Self { t: [Timer { msg: MsgRef::NONE, ttl_ms: 0, deadline_ms: 0 }; TTL_CAP], n: 0 }
+        Self { t: [Timer { msg: MsgRef::NONE, ttl_ms: 0, deadline_ms: 0, held: false }; TTL_CAP], n: 0 }
     }
 
     /// Registers a message with a TTL (countdown not started). If full, the oldest entry is
     /// returned so the caller expires it now.
-    pub fn add(&mut self, msg: MsgRef, ttl_s: u32) -> Option<MsgRef> {
+    pub fn add(&mut self, msg: MsgRef, ttl_s: u32, held: bool) -> Option<MsgRef> {
         let mut evicted = None;
         if self.n == TTL_CAP {
             evicted = Some(self.t[0].msg);
             self.t.copy_within(1.., 0);
             self.n -= 1;
         }
-        self.t[self.n] = Timer { msg, ttl_ms: ttl_s as u64 * 1000, deadline_ms: 0 };
+        self.t[self.n] = Timer { msg, ttl_ms: ttl_s as u64 * 1000, deadline_ms: 0, held };
         self.n += 1;
         evicted
     }
@@ -439,6 +472,13 @@ impl Timers {
     pub fn start(&mut self, seq: u64, now_ms: u64) {
         if let Some(t) = self.t[..self.n].iter_mut().find(|t| t.msg.seq == seq) {
             t.start(now_ms);
+        }
+    }
+
+    /// The content of file `seq` is on screen (or will never come): its countdown starts now.
+    pub fn release(&mut self, seq: u64, now_ms: u64) {
+        if let Some(t) = self.t[..self.n].iter_mut().find(|t| t.msg.seq == seq && t.held) {
+            t.release(now_ms);
         }
     }
 
@@ -573,8 +613,8 @@ mod tests {
     #[test]
     fn timers() {
         let mut t = Timers::new();
-        t.add(MsgRef { sender: 0, seq: 1 }, 5);
-        t.add(MsgRef { sender: 0, seq: 2 }, 30);
+        t.add(MsgRef { sender: 0, seq: 1 }, 5, false);
+        t.add(MsgRef { sender: 0, seq: 2 }, 30, false);
         t.start_upto(1, 1000);
         let mut out = [0u64; 4];
         let mut n = 0;
@@ -591,8 +631,8 @@ mod tests {
         t.expire(u64::MAX, |_| n += 1);
         assert_eq!(n, 1, "seq 2 never started");
         for s in 0..TTL_CAP as u64 {
-            assert!(t.add(MsgRef { sender: 1, seq: 10 + s }, 5).is_none() || s == TTL_CAP as u64 - 1);
+            assert!(t.add(MsgRef { sender: 1, seq: 10 + s }, 5, false).is_none() || s == TTL_CAP as u64 - 1);
         }
-        assert_eq!(t.add(MsgRef { sender: 1, seq: 999 }, 5), Some(MsgRef { sender: 1, seq: 10 }));
+        assert_eq!(t.add(MsgRef { sender: 1, seq: 999 }, 5, false), Some(MsgRef { sender: 1, seq: 10 }));
     }
 }
