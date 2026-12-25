@@ -312,6 +312,44 @@ impl Contacts {
         Ok(())
     }
 
+    /// Takes over what our other device knows (§7.7): contacts it has and we do not, if they were
+    /// added after `since` (an older one was removed here), a verification, a missing Tor address
+    /// or name, and the contact card that is valid for longer. Removes nothing. True if anything
+    /// changed.
+    pub fn merge(&mut self, other: &Self, since: u32) -> bool {
+        let mut news = false;
+        for o in &other.list {
+            let Some(c) = self.list.iter_mut().find(|c| c.peer_id == o.peer_id) else {
+                news |= o.added_at >= since && self.insert(*o).is_ok();
+                continue;
+            };
+            let before = *c;
+            c.flags |= o.flags & cflags::VERIFIED;
+            if c.flags & cflags::HAS_ONION == 0 && o.flags & cflags::HAS_ONION != 0 {
+                c.onion_pk = o.onion_pk;
+                c.flags |= cflags::HAS_ONION;
+            }
+            if c.flags & cflags::HAS_SIGN == 0 && o.flags & cflags::HAS_SIGN != 0 {
+                c.sign_pk = o.sign_pk;
+                c.flags |= cflags::HAS_SIGN;
+            }
+            // Connected from there: they know us, and the card's secret is used up.
+            if c.flags & cflags::FROM_CARD != 0 && o.flags & cflags::FROM_CARD == 0 {
+                c.flags &= !cflags::FROM_CARD;
+                c.card_secret = [0; 16];
+            }
+            if c.nick_len == 0 {
+                (c.nick, c.nick_len) = (o.nick, o.nick_len);
+            }
+            news |= before != *c;
+        }
+        if let Some(k) = other.card.filter(|k| self.card.is_none_or(|m| m.expires_at < k.expires_at)) {
+            self.card = Some(k);
+            news = true;
+        }
+        news
+    }
+
     /// The key-file TLV area: CONTACTS and CARD (if any) followed by `others` (unknown
     /// sections, kept).
     pub fn to_tlv(&self, others: &[u8]) -> Vec<u8> {
@@ -384,6 +422,36 @@ impl Contacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two devices of one person (§7.7).
+    #[test]
+    fn merge_from_our_other_device() {
+        let key = |n: u8| PeerId([n; 32]);
+        let (mut here, mut there) = (Contacts::new(), Contacts::new());
+        for c in [&mut here, &mut there] {
+            c.save(key(1), None, false, b"", 10).unwrap();
+        }
+        there.save(key(2), None, true, b"old", 20).unwrap();
+        there.save(key(3), Some([9; 32]), true, b"new", 40).unwrap();
+        there.save(key(1), None, true, b"Ann", 41).unwrap();
+        there.set_onion(&key(1), [7; 32]).unwrap();
+        assert!(here.merge(&there, 30));
+        assert!(here.get(&key(2)).is_none(), "added before the last time: it was removed here");
+        assert_eq!(here.get(&key(3)), there.get(&key(3)));
+        let ann = here.get(&key(1)).unwrap();
+        assert!(ann.verified() && ann.nick() == b"Ann" && ann.onion_pk == [7; 32]);
+        assert!(!here.merge(&there, 30), "nothing new the second time");
+        // What is known here is never taken back.
+        there = Contacts::new();
+        there.save(key(3), None, false, b"other", 40).unwrap();
+        assert!(!here.merge(&there, 0) && here.get(&key(3)).unwrap().nick() == b"new");
+        // The card that is valid for longer wins, so a card made on either device works on both.
+        here.card = Some(OwnCard { secret: [1; 16], expires_at: 100 });
+        there.card = Some(OwnCard { secret: [2; 16], expires_at: 200 });
+        there.merge(&here, 0);
+        assert!(here.merge(&there, 0));
+        assert_eq!((here.card, there.card), (there.card, Some(OwnCard { secret: [2; 16], expires_at: 200 })));
+    }
 
     /// Cards (§7.5): our card's secret and contacts added from cards survive the key file;
     /// a card contact loses its secret once it has connected.

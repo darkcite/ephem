@@ -61,6 +61,8 @@ pub const SKEW_S: u32 = 120;
 pub const READ_EVERY_MS: u64 = 1_000;
 pub const TYPING_EVERY_MS: u64 = 3_000;
 pub const TYPING_CLEAR_MS: u64 = 6_000;
+/// The most bytes [`Session::send_device`] takes at a time.
+pub const MAX_DEVICE: usize = ephem_proto::file::FILE_CHUNK;
 /// Noise prologue of a contact's Tor dial (§28.4), instead of the invite bytes.
 pub const CONTACT_PROLOGUE: &[u8] = b"p2pchat/contact";
 /// Largest plaintext that fits one frame.
@@ -299,8 +301,10 @@ pub enum Event<'a> {
     /// inviter has not applied the answer yet, so the search goes on; going on through Tor is
     /// possible as after [`Event::NoPath`].
     SlowPath,
-    /// The peer, a direct chat, told us its onion key ([`Session::contact_onion`]).
+    /// The peer told us its onion key ([`Session::contact_onion`]).
     Onion,
+    /// Our other device sent these bytes (§7.7).
+    Device(&'a [u8]),
     /// Chat closed: by the peer (GOODBYE), by an error, or by expiry.
     Closed(ErrorCode),
 }
@@ -437,6 +441,8 @@ pub struct Session {
     contact_onion: Option<[u8; 32]>,
     /// A direct chat that went on through Tor (§13.5).
     continued: bool,
+    /// A link between two devices of one person (§7.7), not a chat.
+    device: bool,
     /// Direct mode: the channel of the first path opened, so the key our code committed to may
     /// have been used and must not serve a second handshake (F-01).
     opened: bool,
@@ -578,6 +584,7 @@ impl Session {
             peer_onion: [0; 32],
             contact_onion: None,
             continued: false,
+            device: false,
             opened: false,
             yielded: None,
             yields: 0,
@@ -824,6 +831,42 @@ impl Session {
         s
     }
 
+    /// A link between two devices of one person (§7.7), the side that dials: `id` is a key made for
+    /// this link, `home` and `onion` belong to the other device, `secret` proves that we have the
+    /// identity (all three derive from its seed). A contact dial in all but what it carries.
+    pub fn device_dialer(id: &Identity, home: PeerId, onion: [u8; 32], secret: [u8; 16]) -> Self {
+        let mut s = Self::tor_contact_dialer(id, home, onion, Settings::default(), secret);
+        s.device = true;
+        s
+    }
+
+    /// The side of a device link that waits: `id` is the home device's key.
+    pub fn device_host(id: &Identity, secret: [u8; 16]) -> Self {
+        let mut s = Self::tor_contact_host(id, Settings::default(), secret);
+        s.device = true;
+        s
+    }
+
+    /// Sends `bytes` to our other device (§7.7); `kind` tells the page there what they are.
+    pub fn send_device(&mut self, now_ms: u64, kind: u8, bytes: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.device {
+            return Err(ErrorCode::NotPermitted);
+        }
+        if bytes.len() > MAX_DEVICE {
+            return Err(ErrorCode::MessageTooLarge);
+        }
+        if !self.connected() {
+            return Err(ErrorCode::PeerOffline);
+        }
+        self.send_records(now_ms, sink, |b| {
+            b.u8(rtype::DEVICE)?;
+            b.u8(0)?;
+            b.u16(bytes.len() as u16 + 1)?;
+            b.u8(kind)?;
+            b.put(bytes)
+        })
+    }
+
     fn contact_blank(role: Role, id: &Identity, settings: Settings) -> Self {
         let mut s = Self::blank(role, id, Privacy::Default, false, settings);
         s.tor = true;
@@ -832,6 +875,13 @@ impl Session {
         s.invite[..CONTACT_PROLOGUE.len()].copy_from_slice(CONTACT_PROLOGUE);
         s.invite_len = CONTACT_PROLOGUE.len() as u16;
         s
+    }
+
+    /// An invite that leads to another onion service of ours than the identity's (§7.7: our other
+    /// device holds that one). The peer is told the identity's once it is a contact.
+    pub fn set_onion(&mut self, onion_pk: [u8; 32]) {
+        self.onion_pk = onion_pk;
+        self.encode_tor_invite();
     }
 
     /// Re-encodes the host's Tor invite after a flag change. Not once it was used (its key is
@@ -914,9 +964,11 @@ impl Session {
 
     /// Direct chat (also one that went on through Tor): tells the peer our onion key, so that it
     /// can call us through Tor without a code (§7.5). Only for a peer saved as a contact: nobody
-    /// else's calls are taken. In a Tor chat the handshake has done it.
+    /// else's calls are taken. In a Tor chat the handshake has done it, unless the chat came
+    /// through another onion service of ours ([`Self::set_onion`]).
     pub fn send_onion(&mut self, now_ms: u64, onion: &[u8; 32], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        if !self.connected() || (self.tor && !self.continued) || self.transfer || self.code_flags & flags::GROUP != 0 {
+        let told = self.tor && !self.continued && self.onion_pk == *onion;
+        if !self.connected() || told || self.transfer || self.code_flags & flags::GROUP != 0 {
             return Ok(());
         }
         self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::ONION, rflags::IGNORABLE, onion))
@@ -1979,6 +2031,7 @@ impl Session {
                     }
                     sink(Event::Room { rtype: rec.rtype, body: rec.body });
                 }
+                rtype::DEVICE if self.device => sink(Event::Device(rec.body)),
                 rtype::ONION if !self.transfer && self.code_flags & flags::GROUP == 0 => {
                     self.contact_onion = Some(rec.body.try_into().map_err(|_| Bad)?);
                     sink(Event::Onion);

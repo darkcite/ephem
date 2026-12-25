@@ -120,6 +120,20 @@
       <li><b>Use a saved identity…</b> signs in with the file (or its text) and passphrase. <b>Remember on this device</b> keeps an encrypted copy so you only type the passphrase next time (its label and your handle are readable on the device).</li>
       <li><b>Receive identity from another device</b> moves an identity between your devices (direct mode). Both devices show a safety code: never skip comparing it, because the whole identity is at stake.</li>
     </ul>
+    <h3 id="devices">Let your computer answer for you</h3>
+    <p>A phone cannot take calls while it sleeps. A computer that stays on can do it for you, in Tor mode:</p>
+    <ol>
+      <li>Sign in with the same identity on both: move it with <b>Receive identity from another device</b>, or use your key file.</li>
+      <li>On the computer, open Ephem in Tor mode, go to <b>Settings → Your other devices</b> and tick <b>This device answers for me</b>. Leave the tab open and keep the computer awake.</li>
+      <li>On the phone, open Ephem in Tor mode as usual. After a few seconds the computer's chats are in your list, marked 💻. You read, write, react, send photos and voice messages, and call contacts from the phone; the people you talk to notice no difference.</li>
+    </ol>
+    <ul>
+      <li>While the phone sleeps, the computer takes the messages. They count as read only when you read them, on either device.</li>
+      <li>If the computer cannot be reached, the phone starts answering by itself after a minute or two, and hands over when the computer is back. What you wrote in a 💻 chat meanwhile waits (🕓) until then.</li>
+      <li>New contacts are passed on between the two. Rooms, invites, channels and boards stay on the device where you started them.</li>
+      <li>Nothing is stored: chats exist only in the memory of your two open tabs. Reloading Ephem on the computer ends its chats.</li>
+      <li>Anyone with your key file <em>and</em> its passphrase could connect in the same way and read those chats, as they could already speak as you.</li>
+    </ul>
     <h3>Contacts and contact cards</h3>
     <ul>
       <li>A <strong>contact card</strong> (a link with <code>#k=</code> or its QR code) lets someone add you without chatting first. Share yours from <b>Chats → ＋ New → Add a contact</b>. Cards last 30 days or never expire (<b>Validity of a new card</b>). Whoever connects with your card for the first time waits until you tap <b>Accept and add as contact</b>; you see none of their messages before that.</li>
@@ -183,6 +197,7 @@
       <dt>Tor connection</dt><dd><b>Automatic</b> uses the Tor Project's Snowflake. <b>My own bridges</b> takes Snowflake bridge lines (from bridges.torproject.org, choose snowflake, or from whoever runs the bridge). Only Snowflake works in a web page. <b>Share my bridges</b> gives friends a link with them.</dd>
       <dt>Show which contacts are online</dt><dd>Tor mode. Looking contacts up tells their Ephem that somebody who knows their address is there, not who. Switch it off if you do not want that.</dd>
       <dt>Load photos and voice messages from people I know right away</dt><dd>Saved contacts, and people whose safety code you confirmed. Off: every photo and voice message waits for a tap.</dd>
+      <dt>Your other devices</dt><dd>Tor mode, saved identity. Lets <a href="#devices">a computer answer for you</a>.</dd>
       <dt>Code lifetime</dt><dd>5, 15 or 30 minutes.</dd>
     </dl>
   </section>

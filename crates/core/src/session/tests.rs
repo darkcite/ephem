@@ -61,6 +61,7 @@ struct Seen {
     peer_ready: bool,
     identity_sent: bool,
     identity: Vec<u8>,
+    device: Vec<Vec<u8>>,
     room: Vec<(u8, Vec<u8>)>,
     no_path: Option<ErrorCode>,
     slow: u32,
@@ -90,6 +91,7 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::SignalOffer(ice) => seen.signals.push((true, ice)),
         Event::SignalAnswer(ice) => seen.signals.push((false, ice)),
         Event::PeerReady => seen.peer_ready = true,
+        Event::Device(b) => seen.device.push(b.to_vec()),
         Event::IdentitySent => seen.identity_sent = true,
         Event::IdentityReceived(b) => seen.identity = b.to_vec(),
         Event::Chat { msg, text, ttl_s, reply } => seen.chats.push((msg.seq, text.to_vec(), ttl_s, reply)),
@@ -1526,5 +1528,40 @@ fn file_requests_nobody_is_entitled_to() {
 impl Session {
     fn send_records_for_test(&mut self, fill: impl FnOnce(&mut Buf<'_>) -> Result<(), ()>, sink: &mut impl FnMut(Event<'_>)) {
         self.send_records(NOW_MS, sink, fill).unwrap();
+    }
+}
+
+/// Two devices of one person (§7.7): the link takes any key with the secret, carries the page's
+/// bytes both ways and over a redial, and nothing of it works on a chat.
+#[test]
+fn device_link() {
+    let (home, away) = (Identity::from_seed(&[8; 32]), Identity::generate());
+    let secret = [0x3d; 16];
+    let host = Session::device_host(&home, secret);
+    let dialer = Session::device_dialer(&away, home.peer_id(), [9; 32], secret);
+    let mut p = Pair { a: Side { id: home, s: Box::new(host), out: Wire { frames: vec![] }, seen: Seen::default() }, b: Side { id: away, s: Box::new(dialer), out: Wire { frames: vec![] }, seen: Seen::default() }, now: NOW_MS };
+    assert_eq!(act!(p.b, send_device(NOW_MS, 1, b"early")), Err(ErrorCode::PeerOffline));
+    for round in 0..2u8 {
+        p.b.s.tor_dial(&p.b.id).unwrap();
+        act!(p.b, on_open(NOW_MS));
+        let msg1 = p.b.out.frames.remove(0);
+        let id = Identity::from_seed(&[8; 32]);
+        if round == 0 {
+            let (mut w, mut s) = (Wire { frames: vec![] }, Seen::default());
+            let mut other = Session::device_host(&id, [0; 16]);
+            assert_eq!(other.tor_accept(&id, NOW_MS, &msg1, |_| true, &mut sink(&mut w, &mut s)), Ok(false), "another secret");
+        }
+        assert_eq!(act!(p.a, tor_accept(&id, NOW_MS, &msg1, |_| true)), Ok(true));
+        p.settle();
+        assert_eq!((p.a.s.state(), p.b.s.state()), (State::Connected, State::Connected));
+        act!(p.b, send_device(NOW_MS, 2, &[round; crate::session::MAX_DEVICE])).unwrap();
+        act!(p.a, send_device(NOW_MS, 3, &[round])).unwrap();
+        assert_eq!(act!(p.a, send_device(NOW_MS, 3, &[0; crate::session::MAX_DEVICE + 1])), Err(ErrorCode::MessageTooLarge));
+        p.settle();
+        let got = p.a.seen.device.pop().unwrap();
+        assert_eq!((got[0], got.len(), got[1]), (2, 1 + crate::session::MAX_DEVICE, round));
+        assert_eq!(p.b.seen.device.pop().unwrap(), [3, round]);
+        act!(p.a, path_lost(NOW_MS, ErrorCode::IceFailed));
+        act!(p.b, path_lost(NOW_MS, ErrorCode::IceFailed));
     }
 }

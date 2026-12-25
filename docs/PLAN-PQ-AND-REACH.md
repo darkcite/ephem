@@ -71,7 +71,7 @@ What stops people from reaching each other today, in order of how often it bites
 | R-2 | ✅ **Built (2026-12-24).** When no direct path is found or it is lost, offer "Continue through Tor" in the same chat (asked, never automatic) | Ends the "No direct path" dead end (§13.5) |
 | R-3 | ✅ **Built (2026-12-24), with an off switch.** Show in the contact list who is reachable now (the probe that followed channels already have) | You see whether calling makes sense (§28.7) |
 | R-5 | ✅ **Built (2026-12-24).** Write to a contact who is away: messages wait in the open tab and go out once both are online | No server and nothing stored; both tabs must be open at the same time at some point (§13.6) |
-| R-4 | Your own second device answers for you: a desktop tab signed in as you takes messages while the phone sleeps, and hands them over | An offline mailbox that is your own computer |
+| R-4 | ✅ **Built (2026-12-25).** Your own second device answers for you: a desktop tab signed in as you takes messages while the phone sleeps, and hands them over | An offline mailbox that is your own computer (`P2P-CHAT.md` §7.7) |
 
 ### New protocols, ranked
 

@@ -368,8 +368,38 @@ This is Telegram's "log in with a QR code", done without a server:
 5. The new device asks for the passphrase. It decrypts the blob and offers to remember it in a slot, and to download a backup.
 6. The old device then offers "Keep this identity here" (**the default**) or "Remove it from this device".
 
-- There is **no sync afterwards**: each device holds its own copy.
+- There is **no sync afterwards**, except between devices that are linked in Tor mode (§7.7): each device holds its own copy.
 - Two devices using the same identity **at the same time** in the same 1:1 or room are refused. The second session gets `E_DUPLICATE_SESSION` from the peer or the room owner, who sees two live sessions with one `PeerId`.
+
+### 7.7 One device answers for the others (Tor mode)
+
+A person's *home* device (a computer that stays on, switched on in Settings) takes every call. Their other devices (*away*: the phone) link to it, show its 1:1 chats and act in them through it. It is a mailbox that is the user's own computer: no server, no stored message, only the memory of two open tabs.
+
+**The link.**
+
+- From the identity seed, HKDF derives three separate keys: an onion service seed, the home side's identity on this link and a 32-byte secret (`Identity::device_seeds`). Only a holder of the key file can derive them, and nothing public ties this service to the identity.
+- The home device hosts that onion service. The away device dials it. The session on the stream is a contact dial (§28.7: the hybrid handshake with the secret in message 1, the ratchet, PING), so the link has the protection of a chat.
+- Its payload is record `DEVICE` (0x60): `kind u8`, then up to 16 000 B. Kinds: 0 the end of a JSON message, 1 an earlier part of one, 2 a piece of a file for the away device, 3 a piece from it. Only a device link accepts this record; on any other session it is `E_PROTO`.
+
+**Who has the identity's address.** Contacts call the identity's onion address (§28.4), and only one device should publish it.
+
+| Situation | Who answers |
+|---|---|
+| No home device was ever seen | Each device itself, as before. It looks for one when it signs in |
+| Linked to the home device | The home device. The away device withdraws its service; its own invites and room links lead to a random address of that tab, and it tells the contact the identity's address in the chat (ONION) |
+| Home device not reachable for 45 s of being awake | The away device publishes the address again and answers |
+| Home device back | The away device withdraws and says so; the home device publishes again, so that the newest descriptor is its own |
+
+A device looks for another home device before it becomes one, and refuses if it finds one.
+
+**What is mirrored.** The home device describes each 1:1 chat as it is on its screen: a head (names, state, timer, safety code, verification) and items (messages and system lines). An item that changes is sent again whole. After a reconnect everything is described once more (the last 300 items per chat), so nothing depends on having seen every change. Actions on the away device (write, edit, delete, react, timer, read, accept, leave, call a contact, files) travel as numbered commands; they are kept until the home device has carried them out, and it carries out each number once.
+
+- Messages that arrive while nobody touched the home device for 2 minutes stay unread until the user reads them on either device.
+- Files go through the home device: it fetches from the peer and passes on, and the other way round. Type and size of what comes from an away device are checked like a peer's (§11.8).
+- Contacts are merged both ways: new ones, verifications, missing Tor addresses. Removals are not passed on.
+- Not mirrored: rooms, pending invites, channels, boards, direct mode.
+
+**What it costs.** Whoever has the key file **and** the passphrase could already speak as the user; now they can also attach to a home device and read its open chats. The home device shows how many devices are connected. The 2-minute rule and the home switch are per device and are not secret.
 
 ## 8. Rendezvous
 
@@ -652,6 +682,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x50 | FILE_GET | `chat_seq u64`, `off u32`, `len u32` (≤ 512 KiB): receiver → sender, send this part of the file. `len` 0 = I have all of it (§11.8) | Files |
 | 0x51 | FILE_DATA | `chat_seq u64`, `off u32`, then up to 16 000 B of content | Files |
 | 0x52 | FILE_GONE | `chat_seq u64`: the sender does not have it any more | Files |
+| 0x60 | DEVICE | `kind u8`, then up to 16 000 B. Only on the link between two devices of one person (§7.7) | Second device |
 | 0x30 | ROOM_STATE | the owner-signed room state: `room_id [16]`, `version u32`, `n u8`, n × (`idx u8`, `role u8`, `peer_id [32]`, `sign_pk [32]`), `sig [64]`. Owner → member only; strict decoding (§14.2) | MVP-3 |
 | 0x31 | ROOM_SIGNAL | `from u8`, `to u8`, sealed box (§10.3) of a §8.3 code (invite, answer, resume invite, resume answer) for the `from`→`to` member link. Member → owner → member; the owner checks that `from` is the member on the link it came in on | MVP-3 |
 | 0x32 | ROOM_LEAVE | empty: the member is leaving (the owner removes it and re-signs) | MVP-3 |

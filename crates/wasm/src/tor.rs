@@ -17,15 +17,15 @@
 use crate::{Inner, Link, Out, Shared, emit, ev, now_ms, on_event, room};
 use ephem_core::room::OWNER_IDX;
 use ephem_core::{Role, Session, State};
-use ephem_crypto::PeerId;
+use ephem_crypto::{Identity, PeerId};
 use ephem_crypto::contacts::cflags;
 use ephem_proto::ErrorCode;
 use ephem_proto::code::{Code, TOR_CODE_LEN, flags};
 use ephem_proto::frame::{Header, MAX_FRAME};
-use ephem_tor::web::{Circuits, DataReader, DataStream, DataWriter, Snowflake, Tor, TorSlot, onion_address, sleep_ms};
+use ephem_tor::web::{Circuits, DataReader, DataStream, DataWriter, Place, Snowflake, Tor, TorSlot, onion_address, sleep_ms};
 use futures::channel::mpsc;
 use futures::{AsyncReadExt, AsyncWriteExt, StreamExt};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The virtual port of Ephem onion services (fixed, §28.4).
@@ -37,8 +37,8 @@ pub(crate) const REDIAL_FIRST_MS: u32 = 1_000;
 pub(crate) const REDIAL_MAX_MS: u32 = 16_000;
 /// A contact may be away for hours while messages wait for it (§13.6): after this many attempts
 /// the pauses grow up to [`REDIAL_LONG_MS`].
-const REDIAL_PATIENT: u32 = 8;
-const REDIAL_LONG_MS: u32 = 120_000;
+pub(crate) const REDIAL_PATIENT: u32 = 8;
+pub(crate) const REDIAL_LONG_MS: u32 = 120_000;
 /// A look whether a contact is reachable ends after this long (`Tor::dial` tries twice in it).
 const PROBE_MS: u32 = 45_000;
 /// A connected Tor link that hears nothing for this long is treated as lost (the peer PINGs
@@ -61,7 +61,7 @@ pub(crate) struct TorWire {
     tx: Rc<RefCell<Vec<u8>>>,
     kick: mpsc::UnboundedSender<()>,
     /// The buffer overflowed: `tick` drops the path.
-    full: core::cell::Cell<bool>,
+    full: Cell<bool>,
 }
 
 impl TorWire {
@@ -118,6 +118,12 @@ pub(crate) struct TorState {
     hosted: u32,
     /// The circuits of this identity's dials; new ones with every identity.
     circuits: Circuits,
+    /// Another device of this person answers at the identity's address (§7.7): it is not hosted here.
+    away: bool,
+    /// Meanwhile invites from here lead to an onion service of this tab: its random seed, and
+    /// whether it is up.
+    own: Cell<Option<[u8; 32]>>,
+    own_up: Cell<bool>,
 }
 
 impl TorState {
@@ -156,6 +162,7 @@ pub(crate) fn start(inner: &Shared, sf: Snowflake, network_toml: &str, cache: &[
         if host(&inner, &tor).is_err() {
             return;
         }
+        host_own(&inner.borrow(), &tor);
         loop {
             let s = tor.accept().await;
             wasm_bindgen_futures::spawn_local(incoming(inner.clone(), s));
@@ -174,7 +181,8 @@ pub(crate) fn invite(inner: &Shared, ttl_s: u32) -> Result<(), ErrorCode> {
             return Err(ErrorCode::TorUnavailable);
         }
         g.fresh()?;
-        let s = Session::tor_host(g.identity(), inv, room, now_s + ttl_s.clamp(60, 1800), g.settings());
+        let mut s = Session::tor_host(g.identity(), inv, room, now_s + ttl_s.clamp(60, 1800), g.settings());
+        lead_here(&g, &mut s);
         g.add_link(1, s, false)
     };
     offer(inner, id);
@@ -312,21 +320,84 @@ pub(crate) fn sync_identity(inner: &Shared) -> Result<(), ErrorCode> {
         (!t.onion.is_empty() && t.onion != onion_address(&g.identity().onion_pk())).then(|| t.get()).flatten()
     };
     match rehost {
-        Some(tor) => host(inner, &tor),
+        Some(tor) => {
+            let mut g = inner.borrow_mut();
+            g.tor.away = false;
+            g.tor.own.set(None);
+            g.tor.own_up.set(false);
+            drop(g);
+            tor.unhost(Place::Own);
+            host(inner, &tor)
+        }
         None => Ok(()),
+    }
+}
+
+/// Whether this tab answers at its identity's address. `false`: another device of this person does
+/// (§7.7). `true` again, also when it did already: the address leads here from now on (the newest
+/// descriptor counts). Chats that are open stay open.
+pub(crate) fn answer(inner: &Shared, on: bool) -> Result<(), ErrorCode> {
+    let tor = {
+        let mut g = inner.borrow_mut();
+        g.tor.away = !on;
+        // Not up yet: `start` looks at `away` when it is.
+        g.tor.get().filter(|_| !g.tor.onion.is_empty())
+    };
+    match tor {
+        Some(t) if on => host(inner, &t),
+        Some(t) => {
+            t.unhost(Place::Identity);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+/// New invites and room links of this tab: while another device answers at the identity's
+/// address, they lead to a service of this tab.
+pub(crate) fn lead_here(g: &Inner, s: &mut Session) {
+    if !g.tor.away {
+        return;
+    }
+    let seed = g.tor.own.get().unwrap_or_else(|| {
+        let mut b = [0u8; 32];
+        ephem_crypto::random(&mut b);
+        b
+    });
+    g.tor.own.set(Some(seed));
+    s.set_onion(Identity::onion_pk_of(&seed));
+    if let Some(tor) = g.tor.get().filter(|_| !g.tor.onion.is_empty()) {
+        host_own(g, &tor);
+    }
+}
+
+/// Hosts this tab's own service, once there is an invite for it.
+fn host_own(g: &Inner, tor: &Tor) {
+    let Some(seed) = g.tor.own.get().filter(|_| !g.tor.own_up.get()) else { return };
+    match tor.host(Place::Own, &format!("{NICK}-own{}", g.tor.hosted), &seed) {
+        Ok(_) => g.tor.own_up.set(true),
+        Err(e) => progress(3.0, &e),
     }
 }
 
 /// Hosts the onion service of the tab's current identity (replacing the previous one).
 fn host(inner: &Shared, tor: &Tor) -> Result<(), ErrorCode> {
-    let (mut secret, n) = {
+    let (mut secret, n, away) = {
         let mut g = inner.borrow_mut();
         g.tor.hosted += 1;
         g.tor.circuits = Circuits::fresh();
-        (g.identity().onion_secret(), g.tor.hosted)
+        (g.identity().onion_secret(), g.tor.hosted, g.tor.away)
     };
+    if away {
+        secret.fill(0);
+        tor.unhost(Place::Identity);
+        let onion = onion_address(&inner.borrow().identity().onion_pk());
+        progress(2.0, &onion);
+        inner.borrow_mut().tor.onion = onion;
+        return Ok(());
+    }
     // arti names every service; a replacement needs a new name.
-    let hosted = tor.host(&format!("{NICK}{n}"), &secret);
+    let hosted = tor.host(Place::Identity, &format!("{NICK}{n}"), &secret);
     secret.fill(0);
     match hosted {
         Ok(onion) => {
@@ -370,7 +441,7 @@ pub(crate) fn writer(mut w: DataWriter) -> TorWire {
         }
         let _ = w.close().await;
     });
-    TorWire { tx, kick, full: core::cell::Cell::new(false) }
+    TorWire { tx, kick, full: Cell::new(false) }
 }
 
 /// The read half of link path `lid`: frames into the session until the stream ends, then the

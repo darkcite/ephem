@@ -110,6 +110,8 @@ pub mod rtype {
     pub const FILE_DATA: u8 = 0x51;
     /// Sender → receiver: not available any more.
     pub const FILE_GONE: u8 = 0x52;
+    /// Between two devices of one person (§7.7): opaque bytes of the page. Only on a device link.
+    pub const DEVICE: u8 = 0x60;
     /// Rooms (§14): owner-signed room state (owner → member).
     pub const ROOM_STATE: u8 = 0x30;
     /// Rooms: `from u8, to u8, sealed box`, forwarded by the owner (§14.4).

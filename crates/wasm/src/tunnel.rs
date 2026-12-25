@@ -4,10 +4,12 @@
 //! session lives in the direct build's module (crates/wasm/src/continued.rs). Only frames pass
 //! here, all of them encrypted by that session; the page (`app/tunnel.js`) carries them.
 //!
+//! The link between two devices of one person (§7.7, crates/wasm/src/device.rs) uses it too.
+//!
 //! One side hosts the chat's own onion service (its seed is derived from both people's keys, so
 //! nobody else knows the address), the other side dials it and dials again after every loss.
 
-use crate::tor::{DIAL_TIMEOUT_MS, FIRST_FRAME_MS, PORT, REDIAL_FIRST_MS, REDIAL_MAX_MS, RX_CAP, TorWire, writer};
+use crate::tor::{DIAL_TIMEOUT_MS, FIRST_FRAME_MS, PORT, REDIAL_FIRST_MS, REDIAL_LONG_MS, REDIAL_MAX_MS, REDIAL_PATIENT, RX_CAP, TorWire, writer};
 use crate::now_ms;
 use ephem_channel_web::ChannelApp;
 use ephem_crypto::Identity;
@@ -39,19 +41,28 @@ struct Stream {
     _gone: oneshot::Sender<()>,
 }
 
-struct State {
+pub(crate) struct State {
     on: Function,
     streams: RefCell<Vec<Stream>>,
     next: Cell<u32>,
     closed: Cell<bool>,
     /// "Reconnect now": no more waiting before the next dial.
     hurry: Cell<bool>,
+    /// The other side may be away for hours: after some attempts the pauses grow.
+    patient: Cell<bool>,
 }
 
 impl State {
     fn tell(&self, kind: u32, sid: u32, data: &JsValue) {
         // The handler is ours (app/tunnel.js); what it throws is on the console already.
         let _ = self.on.call3(&JsValue::NULL, &kind.into(), &sid.into(), data);
+    }
+
+    /// One frame of this module out on stream `sid` (the link between two devices).
+    pub(crate) fn send(&self, sid: u32, frame: &[u8]) {
+        if let Some(s) = self.streams.borrow().iter().find(|s| s.sid == sid) {
+            s.wire.send(frame);
+        }
     }
 
     fn drop_stream(&self, sid: u32) -> bool {
@@ -180,14 +191,14 @@ async fn dial(st: Rc<State>, tor: Rc<Tor>, seed: [u8; 32]) {
             futures::future::Either::Right(_) => last = "timed out".to_owned(),
         }
         st.pause(backoff).await;
-        backoff = (backoff * 2).min(REDIAL_MAX_MS);
+        backoff = (backoff * 2).min(if st.patient.get() && attempt > REDIAL_PATIENT { REDIAL_LONG_MS } else { REDIAL_MAX_MS });
     }
 }
 
 /// The Tor streams of one direct chat.
 #[wasm_bindgen]
 pub struct Tunnel {
-    st: Rc<State>,
+    pub(crate) st: Rc<State>,
 }
 
 #[wasm_bindgen]
@@ -200,7 +211,7 @@ impl Tunnel {
     pub fn new(ch: &ChannelApp, seed: &[u8], host_it: bool, first_sid: u32, on: Function) -> Result<Tunnel, JsValue> {
         let seed: [u8; 32] = seed.try_into().map_err(|_| JsValue::from_str("seed"))?;
         let tor = ch.tor_client().ok_or_else(|| JsValue::from_str("Tor is not started"))?;
-        let st = Rc::new(State { on, streams: RefCell::default(), next: Cell::new(first_sid), closed: Cell::new(false), hurry: Cell::new(false) });
+        let st = Rc::new(State { on, streams: RefCell::default(), next: Cell::new(first_sid), closed: Cell::new(false), hurry: Cell::new(false), patient: Cell::new(false) });
         if host_it {
             wasm_bindgen_futures::spawn_local(host(st.clone(), tor, seed));
         } else {
@@ -223,6 +234,21 @@ impl Tunnel {
         if full {
             self.st.drop_stream(sid);
         }
+    }
+
+    /// A stream that ends: its reader stops and its last frames still get out.
+    pub fn end(&self, sid: u32) {
+        self.st.drop_stream(sid);
+    }
+
+    /// Bytes given to stream `sid` and not sent yet (0 if it is gone).
+    pub fn queued(&self, sid: u32) -> u32 {
+        self.st.streams.borrow().iter().find(|s| s.sid == sid).map_or(0, |s| s.wire.queued() as u32)
+    }
+
+    /// Dials less often after a while (the link to our other device, §7.7).
+    pub fn be_patient(&self) {
+        self.st.patient.set(true);
     }
 
     /// Dials again now instead of waiting.

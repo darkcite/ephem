@@ -96,13 +96,21 @@ impl Default for Circuits {
 /// ones answer in ≤ 10 s, rarely in a minute). arti itself gives up only after minutes.
 const HEDGE_MS: u32 = 20_000;
 
+/// Which of the tab's chat onion services ([`Tor::host`]).
+#[derive(Copy, Clone)]
+pub enum Place {
+    Identity,
+    Own,
+}
+
 /// arti in the page (single-threaded; share it with `Rc`).
 pub struct Tor {
     client: Arc<TorClient<Runtime>>,
     /// One pool of warm Snowflake proxies per bridge.
     pools: Vec<WarmPool>,
-    /// The chat's onion service (replaced when the identity changes).
-    chat: RefCell<Option<Rc<Service>>>,
+    /// The chat's onion services: the identity's (replaced when that changes; none while another
+    /// device of this person answers), and one of this tab for its own invites meanwhile (§7.7).
+    chat: RefCell<[Option<Rc<Service>>; 2]>,
     /// Circuits that led nowhere, per onion, and what replaced them (newest last).
     renewed: RefCell<VecDeque<(Circuits, String, Circuits)>>,
 }
@@ -271,28 +279,33 @@ impl Tor {
     }
 
     /// The chat's onion service (§28.4): like [`Self::launch`], but it replaces the service
-    /// hosted before (the tab's identity changed). Returns `"<56 chars>.onion"`; take its
-    /// streams with [`Self::accept`].
-    pub fn host(&self, nickname: &str, secret: &[u8; 32]) -> Result<String, String> {
+    /// hosted at `place` before (the tab's identity changed). Returns `"<56 chars>.onion"`; take
+    /// its streams with [`Self::accept`].
+    pub fn host(&self, place: Place, nickname: &str, secret: &[u8; 32]) -> Result<String, String> {
         let s = self.launch(nickname, secret, false)?;
         let onion = s.onion.clone();
         // Dropping the previous service shuts it down (and ends its stream of requests).
-        *self.chat.borrow_mut() = Some(Rc::new(s));
+        self.chat.borrow_mut()[place as usize] = Some(Rc::new(s));
         Ok(onion)
+    }
+
+    /// Stops hosting at `place`. Streams that are open stay.
+    pub fn unhost(&self, place: Place) {
+        self.chat.borrow_mut()[place as usize] = None;
     }
 
     /// Whether clients can reach the chat's onion service yet (`Service::reach`); empty before
     /// it is hosted.
     pub fn chat_reach(&self) -> &'static str {
-        self.chat.borrow().as_ref().map_or("", |s| s.reach())
+        self.chat.borrow()[Place::Identity as usize].as_ref().map_or("", |s| s.reach())
     }
 
-    /// The next incoming stream of the chat's onion service. The current service is looked up
+    /// The next incoming stream of the chat's onion services. The current ones are looked up
     /// on every poll: after [`Self::host`] replaced it, streams of the new one are taken (and
     /// no reference keeps the old one alive).
     pub async fn accept(&self) -> DataStream {
         loop {
-            let next = self.chat.borrow().as_ref().and_then(|s| s.try_accept());
+            let next = self.chat.borrow().iter().flatten().find_map(|s| s.try_accept());
             if let Some(s) = next {
                 return s;
             }

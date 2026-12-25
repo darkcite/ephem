@@ -284,6 +284,36 @@ export class App {
         return ret;
     }
     /**
+     * A link to another device of this person: `home` = we wait, else we dial.
+     * @param {boolean} home
+     * @param {Tunnel} streams
+     * @param {Function} on
+     * @returns {DeviceLink}
+     */
+    device_link(home, streams, on) {
+        _assertClass(streams, Tunnel);
+        const ret = wasm.app_device_link(this.__wbg_ptr, home, streams.__wbg_ptr, addHeapObject(on));
+        return DeviceLink.__wrap(ret);
+    }
+    /**
+     * The seed of the onion service where this person's home device waits (for `Tunnel`; the page
+     * wipes it).
+     * @returns {Uint8Array}
+     */
+    device_seed() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.app_device_seed(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Diagnostics (§18) of the 1:1 chat or of the link to the room owner (else the first link).
      * @returns {string}
      */
@@ -320,6 +350,23 @@ export class App {
     edit(seq, len) {
         const ret = wasm.app_edit(this.__wbg_ptr, seq, len);
         return ret;
+    }
+    /**
+     * The contacts and the contact card, for our other device.
+     * @returns {Uint8Array}
+     */
+    export_contacts() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.app_export_contacts(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
     /**
      * Our public addresses as the peers see them (srflx candidates of our codes), one per
@@ -545,6 +592,19 @@ export class App {
      */
     mark_read(seq) {
         wasm.app_mark_read(this.__wbg_ptr, seq);
+    }
+    /**
+     * Takes over what the other device knows (`Contacts::merge`). True if anything changed: the
+     * page saves it.
+     * @param {Uint8Array} tlv
+     * @param {number} since
+     * @returns {boolean}
+     */
+    merge_contacts(tlv, since) {
+        const ptr0 = passArray8ToWasm0(tlv, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.app_merge_contacts(this.__wbg_ptr, ptr0, len0, since);
+        return ret !== 0;
     }
     /**
      * Event side-channel block (layout in [`meta`]).
@@ -1021,6 +1081,16 @@ export class App {
      */
     tick(hidden) {
         wasm.app_tick(this.__wbg_ptr, hidden);
+    }
+    /**
+     * Whether this tab answers at its identity's address (§7.7), or another device of this person
+     * does. `true` again: the address leads here from now on.
+     * @param {boolean} on
+     * @returns {number}
+     */
+    tor_answer(on) {
+        const ret = wasm.app_tor_answer(this.__wbg_ptr, on);
+        return ret >>> 0;
     }
     /**
      * The Tor directory as a gzip snapshot for IndexedDB (public data; empty until
@@ -3129,6 +3199,90 @@ export class ChannelApp {
 if (Symbol.dispose) ChannelApp.prototype[Symbol.dispose] = ChannelApp.prototype.free;
 
 /**
+ * One link to another device.
+ */
+export class DeviceLink {
+    static __wrap(ptr) {
+        const obj = Object.create(DeviceLink.prototype);
+        obj.__wbg_ptr = ptr;
+        DeviceLinkFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        DeviceLinkFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_devicelink_free(ptr, 0);
+    }
+    close() {
+        wasm.devicelink_close(this.__wbg_ptr);
+    }
+    /**
+     * A frame of stream `sid`. False: not one of this link's (another device's, or no device of
+     * ours at all).
+     * @param {number} sid
+     * @param {Uint8Array} frame
+     * @returns {boolean}
+     */
+    frame(sid, frame) {
+        try {
+            const ret = wasm.devicelink_frame(this.__wbg_ptr, sid, addBorrowedObject(frame));
+            return ret !== 0;
+        } finally {
+            heap[stack_pointer++] = undefined;
+        }
+    }
+    /**
+     * Stream `sid` ended.
+     * @param {number} sid
+     */
+    lost(sid) {
+        wasm.devicelink_lost(this.__wbg_ptr, sid);
+    }
+    /**
+     * The dialled stream `sid` is up.
+     * @param {number} sid
+     */
+    open(sid) {
+        wasm.devicelink_open(this.__wbg_ptr, sid);
+    }
+    /**
+     * Sends `bytes` (at most `device_chunk()`), of the page's `kind`. 0, or an error code.
+     * @param {number} kind
+     * @param {Uint8Array} bytes
+     * @returns {number}
+     */
+    send(kind, bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.devicelink_send(this.__wbg_ptr, kind, ptr0, len0);
+        return ret >>> 0;
+    }
+    /**
+     * The stream this link runs on; 0 = none.
+     * @returns {number}
+     */
+    sid() {
+        const ret = wasm.devicelink_sid(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Every second. False: the stream went silent and counts as lost (the page closes it).
+     * @param {boolean} hidden
+     * @returns {boolean}
+     */
+    tick(hidden) {
+        const ret = wasm.devicelink_tick(this.__wbg_ptr, hidden);
+        return ret !== 0;
+    }
+}
+if (Symbol.dispose) DeviceLink.prototype[Symbol.dispose] = DeviceLink.prototype.free;
+
+/**
  * An open reply box: the board, its `/pow` answer and a fresh poster key (RAM only).
  */
 export class Draft {
@@ -3328,10 +3482,23 @@ export class Tunnel {
         wasm.__wbg_tunnel_free(ptr, 0);
     }
     /**
+     * Dials less often after a while (the link to our other device, §7.7).
+     */
+    be_patient() {
+        wasm.tunnel_be_patient(this.__wbg_ptr);
+    }
+    /**
      * The chat is over: every stream closes, then the service.
      */
     close() {
         wasm.tunnel_close(this.__wbg_ptr);
+    }
+    /**
+     * A stream that ends: its reader stops and its last frames still get out.
+     * @param {number} sid
+     */
+    end(sid) {
+        wasm.tunnel_end(this.__wbg_ptr, sid);
     }
     /**
      * Dials again now instead of waiting.
@@ -3371,6 +3538,15 @@ export class Tunnel {
         }
     }
     /**
+     * Bytes given to stream `sid` and not sent yet (0 if it is gone).
+     * @param {number} sid
+     * @returns {number}
+     */
+    queued(sid) {
+        const ret = wasm.tunnel_queued(this.__wbg_ptr, sid);
+        return ret >>> 0;
+    }
+    /**
      * One frame out on stream `sid`; an empty one closes it. One copy, from the other module's
      * memory into the stream's write buffer.
      * @param {number} sid
@@ -3396,6 +3572,14 @@ export function audio_info(head) {
     const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_export);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.audio_info(ptr0, len0);
+    return ret >>> 0;
+}
+
+/**
+ * @returns {number}
+ */
+export function device_chunk() {
+    const ret = wasm.device_chunk();
     return ret >>> 0;
 }
 
@@ -3565,7 +3749,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_6960(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7019(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3666,7 +3850,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_6960_194(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7019_210(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3696,7 +3880,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_6960_195(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7019_211(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3900,17 +4084,17 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 843, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_6931);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_6990);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 670, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5631);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5690);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 376, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3345);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3404);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -3942,30 +4126,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_3345(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3345(arg0, arg1);
+function __wasm_bindgen_func_elem_3404(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_3404(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_5631(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_5631(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_5690(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_5690(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_6960(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_6960(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7019(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7019(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6960_194(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_6960_194(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7019_210(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7019_210(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6960_195(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_6960_195(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7019_211(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7019_211(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6931(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_6990(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_6931(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_6990(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -4002,6 +4186,9 @@ const BoardAppFinalization = (typeof FinalizationRegistry === 'undefined')
 const ChannelAppFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_channelapp_free(ptr, 1));
+const DeviceLinkFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_devicelink_free(ptr, 1));
 const DraftFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_draft_free(ptr, 1));

@@ -193,6 +193,7 @@ button:disabled { opacity: .5; cursor: default; }
 .log li { max-width: 85%; padding: 6px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line);
   white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
 .log li.me { align-self: flex-end; background: var(--acc-bg); border-color: rgba(91, 156, 245, .35); }
+.log li.waiting { opacity: .7; }
 .log li.sys { align-self: center; background: transparent; border: 0; color: var(--dim); font-size: 12px; cursor: default; }
 .log li.sys::before { content: "— "; } .log li.sys::after { content: " —"; }
 .log li .tick { font-size: 11px; color: var(--dim); margin-left: 6px; }

@@ -16,6 +16,7 @@ import * as channels from './channels.js';
 import * as boards from './boards.js';
 import * as tunnel from './tunnel.js';
 import * as files from './files.js';
+import * as device from './device.js';
 import * as voice from './voice.js';
 import * as perf from './perf.js';
 import { avatar, rowButton } from './ui.js';
@@ -145,6 +146,8 @@ class Chat {
     this.shelf = new Map();       // our files by message seq, given out by files.js
     this.tray = [];               // files chosen and not sent yet (files.js)
     this.visibleTheirs = new Set(); // messages of others on screen, not reported to Rust yet
+    this.remote = null;           // a chat of our other device (device.js): what `A(c)` is for it
+    this.lines = 0;               // lines of ours in the log so far (each has a number)
     wire(this);
   }
 
@@ -161,6 +164,7 @@ class Chat {
     this.label = label;
     this.cls = cls;
     if (this === shown) setStatus(label, cls);
+    device.touch(this);
     renderList();
   }
 
@@ -171,9 +175,14 @@ class Chat {
 
 /** `app` with chat `c` selected (for the call that follows, in the same task). */
 function A(c) {
+  device.touch(c);
+  if (c.remote) return c.remote;
   app.select(c.id);
   return app;
 }
+
+/** The same, or null if Rust does not hold the chat any more. */
+const held = (c) => c.remote || (app.select(c.id) ? app : null);
 
 /** The Chat of `id`, created for a chat Rust just started (by the user, or an incoming dial). */
 function ensureChat(id) {
@@ -228,10 +237,11 @@ function home() {
 
 /** Closes chat `c` for good (Rust wipes it) and drops its view. */
 function closeChat(c) {
+  device.over(c, 'The chat was closed on your other device.');
   files.clear(c);
   gone.set(c.id, Date.now());
   chats.delete(c.id);
-  later(() => { if (app.select(c.id)) app.close(); tunnel.close(c.id); });
+  if (!c.over || !c.remote) later(() => { held(c)?.close(); tunnel.close(c.id); });
   if (shown === c) home();
   else renderList();
 }
@@ -303,7 +313,8 @@ function renderList() {
     li.dataset.chat = c.id;
     li.className = (c === shown ? 'active ' : '') + (c.cls || '');
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
-    li.querySelector('b').textContent = c.title + (c.verified ? ' ✔' : '');
+    li.querySelector('b').textContent = c.title + (c.verified ? ' ✔' : '') + (c.remote ? ' 💻' : '');
+    if (c.remote) li.title = 'On your other device';
     li.querySelector('.sub').textContent = c.preview || c.label;
     avatar(li, c.title);
     if (c.unread) {
@@ -464,8 +475,11 @@ function sysLine(c, t) {
   const li = document.createElement('li');
   li.className = 'sys';
   li.textContent = t;
+  li.dataset.sys = `s${++c.lines}`;
   c.$('log').append(li);
   if (follow) toBottom();
+  device.touch(c, li.dataset.sys);
+  return li;
 }
 
 function quoteText(c, sender, seq) {
@@ -524,15 +538,31 @@ function addMessage(c, sender, seq, body, ttl, reply) {
   if (!mine && (!c.room || ttl)) io.observe(li);
   if (mine && c.room) roomTick(c, m);
   c.at = Date.now();
-  if (!mine && (!onScreen(c) || document.hidden)) {
+  if (!mine && !c.remote && (!onScreen(c) || document.hidden)) {
     if (!onScreen(c)) {
       c.unread++;
-      notice(`chat:${c.id}`, c.room ? `${c.nameOf(sender)} in ${c.title}` : c.title, (n) => (n === 1 ? 'New message' : `${n} new messages`), () => display(c));
+      noticeMessage(c, c.room ? `${c.nameOf(sender)} in ${c.title}` : c.title);
     }
     notify(`New message in Ephem${c.room ? ' (room)' : ''}`);
   }
+  device.touch(c, li.dataset.key);
   renderPreview(c);
   return m;
+}
+
+const noticeMessage = (c, title) => notice(`chat:${c.id}`, title, (n) => (n === 1 ? 'New message' : `${n} new messages`), () => display(c));
+
+/** A chat of our other device: what was read neither there nor here is unread. `quiet`: it was
+ *  only described to us, so nobody has to be told of each message. */
+function countUnread(c, quiet) {
+  const was = c.unread;
+  c.readSent = Math.max(c.readSent, c.head.read);
+  c.unread = onScreen(c) ? 0 : [...c.msgs.values()].filter((m) => !m.mine && !m.old && !m.deleted && m.seq > c.readSent).length;
+  if (c.unread > was) {
+    if (!quiet) noticeMessage(c, c.title);
+    notify('New message in Ephem');
+  }
+  renderPreview(c);
 }
 
 // Room delivery: "✓ k/N", N = the other members now in the room (§14.3).
@@ -548,11 +578,16 @@ function setTick(c, upto, level) {
   for (const m of c.msgs.values()) {
     if (!m.mine || m.seq > upto || m.level >= level || m.deleted) continue;
     if (level === 1 && m.level === 0 && m.sentAt) perf.delivered(c, performance.now() - m.sentAt);
-    m.level = level;
-    m.tick.textContent = level === 1 ? '✓' : '✓✓';
-    m.tick.title = level === 1 ? 'Delivered' : 'Read';
-    m.tick.classList.add('ok');
+    setLevel(m, level);
+    device.touch(c, m.li.dataset.key);
   }
+}
+
+function setLevel(m, level) {
+  m.level = level;
+  m.tick.textContent = level === 1 ? '✓' : '✓✓';
+  m.tick.title = level === 1 ? 'Delivered' : 'Read';
+  m.tick.classList.add('ok');
 }
 
 // Re-renders every quote of message `key` (after an edit, a delete or an expiry).
@@ -578,14 +613,17 @@ function forgetText(c, m) {
   for (const x of m.li.querySelectorAll('.acts, .picker')) x.remove();
   if (c.composing?.sender === m.sender && c.composing.seq === m.seq) stopComposing(c);
   refreshQuotes(c, m.li.dataset.key);
+  device.touch(c, m.li.dataset.key);
   renderPreview(c);
 }
 
 /** Message `m` was edited, by us or by its sender. */
 function setEdited(c, m, t) {
   m.text = m.body.textContent = t;
+  m.edited = true;
   m.meta.textContent = `${ttlLabel(m.ttl)} edited`.trim();
   refreshQuotes(c, m.li.dataset.key);
+  device.touch(c, m.li.dataset.key);
   renderPreview(c);
 }
 
@@ -598,6 +636,7 @@ function removeMessage(c, key) {
   m.li.remove();
   c.msgs.delete(key);
   forgetText(c, m);
+  device.touch(c, key);
 }
 
 function toggleActions(c, m) {
@@ -637,6 +676,7 @@ function renderReactions(c, m) {
     t.textContent = `${e} ${by === c.myIdx ? 'you' : c.room ? c.nameOf(by) : 'peer'}`;
     m.reacts.append(t);
   }
+  device.touch(c, m.li.dataset.key);
 }
 
 function showPicker(c, m) {
@@ -650,17 +690,20 @@ function showPicker(c, m) {
     b.onclick = (ev) => {
       ev.stopPropagation();
       picker.remove();
-      const emoji = e === '✕' ? '' : e;
-      const n = writeText(emoji);
-      const r = A(c).react(m.sender, m.seq, n);
-      if (r < 0) return refused(r);
-      m.reactions.set(c.myIdx, emoji);
-      renderReactions(c, m);
+      react(c, m, e === '✕' ? '' : e);
     };
     picker.append(b);
   }
   m.li.append(picker);
   picker.firstChild.focus({ preventScroll: true });
+}
+
+function react(c, m, emoji) {
+  const n = writeText(emoji);
+  const r = A(c).react(m.sender, m.seq, n);
+  if (r < 0) return refused(r);
+  m.reactions.set(c.myIdx, emoji);
+  renderReactions(c, m);
 }
 
 // "Anything that renders as more than one grapheme is rejected" (§11.7).
@@ -696,7 +739,7 @@ function deleteMessage(c, m, moderate) {
 
 // Read receipts: a message counts as read when it is on screen and the page is visible (§11.7).
 function flushRead(c) {
-  if (!c || c !== shown || document.hidden || !c.visibleTheirs.size) return;
+  if (!c || c !== shown || document.hidden || !c.visibleTheirs.size || device.unattended()) return;
   let max = 0;
   for (const m of c.visibleTheirs) {
     if (c.room || m.old) {
@@ -707,13 +750,19 @@ function flushRead(c) {
       max = Math.max(max, m.seq);
     }
   }
+  readUpTo(c, max);
+  for (const m of c.visibleTheirs) files.seen(c, m);
+  c.visibleTheirs.clear();
+}
+
+/** The user has seen the peer's messages up to `max`, here or on another device of theirs. */
+function readUpTo(c, max) {
   if (max > c.readSent) {
     c.readSent = max;
     A(c).mark_read(max);
   }
   // A receipt covers the messages before it, so their timers run too.
-  for (const m of c.msgs.values()) if (c.visibleTheirs.has(m) || (!m.mine && !m.old && m.seq <= max)) files.seen(c, m);
-  c.visibleTheirs.clear();
+  for (const m of c.msgs.values()) if (!m.mine && !m.old && m.seq <= max) files.seen(c, m);
 }
 
 // The peer behind member index `from` reloaded its tab (same key, a new session): it lost the
@@ -734,6 +783,7 @@ function peerRestarted(c, from, shift) {
   for (const m of old) files.lost(c, m);
   if (c.composing?.sender === from) stopComposing(c);
   if (!c.room) c.readSent = 0;
+  device.again(c);
   let line = `${c.room ? c.nameOf(from) : 'Your peer'} restarted Ephem: the messages above are gone on their side.`;
   // Their new tab shows a new safety code; ours stays that of the first connection. Comparing
   // the two would look like an attack.
@@ -767,6 +817,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     return later(persist);
   }
   if (!c) return;
+  device.touch(c);
   // A chat that started without the user (a contact or card dial): on screen if nothing else
   // is (the Chats home, or a chat that ended).
   const free = () => (!shown && !$('v-start').hidden) || (shown?.over && !$('chat-slot').hidden);
@@ -904,14 +955,14 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       c.xferDone = true;
       c.$('xfer-state').textContent = '';
       c.$('xfer-sent').hidden = false;
-      later(() => { if (app.select(c.id)) app.close(); });
+      later(() => held(c)?.close());
       break;
     case EV.IDENTITY_RECEIVED:
       c.xferDone = true;
       c.receivedBlob = mem(ptr, len).slice(); // documented copy: the key file leaves wasm to be kept by JS until unlocked
       c.$('xfer-state').textContent = '';
       c.$('xfer-unlock').hidden = false;
-      later(() => { if (app.select(c.id)) app.close(); c.$('i-xfer-pass').focus(); });
+      later(() => { held(c)?.close(); c.$('i-xfer-pass').focus(); });
       break;
     case EV.CHAT: {
       addMessage(c, from, num, text(ptr, len), mv.getUint32(META.TTL, true), replyOf(mv));
@@ -1073,6 +1124,7 @@ function setMyIdx(c, idx) {
   }
   for (const q of c.root.querySelectorAll(`.quote[data-ref^="${was}:"]`)) q.dataset.ref = keyOf(idx, q.dataset.ref.split(':')[1]);
   if (c.composing) c.composing.sender = idx;
+  device.again(c);
 }
 
 // ---- a direct chat without a path goes on through Tor (§13.5) ----------------------------------
@@ -1216,7 +1268,7 @@ function openChat(c, line) {
   c.$('f-send').hidden = c.room?.role === 2;
   c.$('room').hidden = !c.room;
   c.open = true;
-  sysLine(c, line);
+  if (line) sysLine(c, line);
   c.show('v-chat');
   renderList();
   later(() => { renderPeer(c); if (c.room) renderRoom(c); if (c === shown) c.$('t-msg').focus(); });
@@ -1322,6 +1374,8 @@ function renderPeer(c) {
     c.$('verified').className = 'pill ok';
   }
   const imp = c.peerNick ? A(c).impersonates(c.peerNick) : '';
+  c.imp = imp;
+  device.touch(c);
   c.$('imp-warn').hidden = !imp;
   c.$('imp-warn').textContent = imp ? `This is not the “${imp}” you verified: the name matches but the key is different. Compare the safety code.` : '';
   renderList();
@@ -1351,12 +1405,13 @@ function endTransfer(c) {
 /** “They differ”: the peer is told why, and the chat ends on both sides. */
 function rejectCodes(c) {
   c.rejected = true;
-  later(() => { if (app.select(c.id)) app.reject_sas(); });
+  later(() => held(c)?.reject_sas());
   ended(c, 'E_SAS_REJECTED');
 }
 
 function ended(c, name) {
   if (!chats.has(c.id)) return;
+  device.over(c, explain(name));
   c.transferring = null;
   c.cardRequest = false;
   c.over = true;
@@ -1390,6 +1445,17 @@ function renderPath(c) {
     : c.pathText.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '•••').replace(/\[[^\]]+\]/g, '[•••]'); // incl. zone ids: [fe80::1%en0] (W-10)
 }
 
+function leave(c) {
+  later(() => held(c)?.close());
+  ended(c, 'E_PEER_OFFLINE');
+}
+
+/** The peer becomes a contact, under the name they gave themselves; it can be changed in the
+ *  contact's pane (Chats → Contacts). */
+function saveContact(c) {
+  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => renderPeer(c));
+}
+
 // ---- the controls of one chat (its copy of #t-chat) -------------------------------------------
 function wire(c) {
   if (TOR) c.$('diag-path').textContent = 'through Tor';
@@ -1408,8 +1474,7 @@ function wire(c) {
     if (waiting && !confirm(`${waiting === 1 ? 'A message is' : `${waiting} messages are`} not delivered yet. Leave and delete ${waiting === 1 ? 'it' : 'them'}?`)) return;
     if (files.active(c) && !confirm('A file is still being sent or received. Leave and stop it?')) return;
     const note = c.room ? (c.room.owner ? 'You closed the room. Nothing was stored.' : 'You left the room. Nothing was stored.') : 'You left the chat. Nothing was stored.';
-    later(() => { if (app.select(c.id)) app.close(); });
-    ended(c, 'E_PEER_OFFLINE');
+    leave(c);
     c.$('note-text').textContent = note;
   });
   on('b-attach', () => c.$('i-files').click());
@@ -1440,10 +1505,7 @@ function wire(c) {
     if (A(c).peer_contact()) persist().then(() => renderPeer(c));
   });
   on('b-sas-bad', () => rejectCodes(c));
-  // Saved under the name they gave themselves; rename it in the contact's pane (Chats → Contacts).
-  on('b-save-contact', () => {
-    if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => renderPeer(c));
-  });
+  on('b-save-contact', () => saveContact(c));
   on('b-card-accept', () => answerCardRequest(c, true));
   on('b-card-decline', () => answerCardRequest(c, false));
   on('b-xfer-ok', () => {
@@ -1468,7 +1530,7 @@ function wire(c) {
   on('b-continue-tor', () => continueTor(c));
   on('b-slow-tor', () => continueTor(c));
   on('b-resume-tor', () => continueTor(c));
-  on('b-redial', () => { if (TOR) app.tor_redial_now(); else tunnel.hurry(c.id); c.$('peer-state').textContent = 'reconnecting now…'; });
+  on('b-redial', () => { if (c.remote) c.remote.redial(); else if (TOR) app.tor_redial_now(); else tunnel.hurry(c.id); c.$('peer-state').textContent = 'reconnecting now…'; });
   c.$('c-addr').onchange = () => renderPath(c);
   on('b-resume', () => A(c).create_resume(Number($('s-ttl').value)));
   on('b-scan-resume', () => scan((t) => applyCode(t, true)));
@@ -1535,6 +1597,7 @@ function renderIdentity() {
   renderSlots();
   bridgesOnIdentity();
   channels.onIdentity();
+  if (TOR) device.onIdentity();
 }
 
 // ---- remembered identities (§7.2) and contacts (§7.5) ---------------------------------------
@@ -1778,6 +1841,7 @@ function showAdd(text = '') {
 let backupStale = false; // this identity changed since its key file was downloaded
 async function persist(matters = true) {
   backupStale ||= matters && !!app.identity_label();
+  device.contactsChanged();
   if (matters) renderIdentity();
   const blob = app.resave_identity();
   if (!blob.length) return;
@@ -1950,6 +2014,9 @@ async function copyField(field, btn) {
   }
 }
 
+/** The `n` bytes of text that `writeText` put into the slot. */
+const typed = (n) => text(app.text_ptr(), n);
+
 function writeText(msg) {
   // Zero-copy on our side: UTF-8 goes straight into the wasm text slot (§11.6).
   const { read, written } = enc.encodeInto(msg, mem(app.text_ptr(), app.text_cap()));
@@ -1977,10 +2044,13 @@ function send(ev, c) {
     if (m) setEdited(c, m, msg);
     stopComposing(c); // brings back the draft
   } else {
-    const reply = c.composing?.mode === 'reply' ? c.composing : null;
-    const seq = A(c).send(n, reply?.sender ?? 0, reply?.seq ?? 0);
-    if (seq < 0) return refused(seq);
-    addMessage(c, c.myIdx, seq, msg, A(c).chat_ttl(), reply && { sender: reply.sender, seq: reply.seq });
+    const reply = replying(c);
+    if (c.remote) c.remote.say(msg, reply);
+    else {
+      const seq = A(c).send(n, reply?.sender ?? 0, reply?.seq ?? 0);
+      if (seq < 0) return refused(seq);
+      addMessage(c, c.myIdx, seq, msg, A(c).chat_ttl(), reply);
+    }
     stopComposing(c);
     box.value = '';
   }
@@ -1988,16 +2058,17 @@ function send(ev, c) {
   clearTimeout(c.typingTimer);
 }
 
-/** Announces file `f` in chat `c`, as an answer if one is being written. Its message, or null. */
-function announce(c, f) {
-  const reply = c.composing?.mode === 'reply' ? { sender: c.composing.sender, seq: c.composing.seq } : null;
+/** The message that is being answered in chat `c`, or null. */
+const replying = (c) => (c.composing?.mode === 'reply' ? { sender: c.composing.sender, seq: c.composing.seq } : null);
+
+/** Announces file `f` in chat `c`, as an answer to `reply` (or null). Its message, or null. */
+function announce(c, f, reply) {
   A(c);
   const seq = app.file_send(writeText(f.name), f.size, f.photo ? 1 : f.voice ? 2 : 0, f.photo ? f.w | (f.h << 16) : f.voice, reply?.sender ?? 0, reply?.seq ?? 0);
   if (seq < 0) {
     refused(seq);
     return null;
   }
-  if (reply) stopComposing(c);
   return addMessage(c, c.myIdx, seq, files.label(f), A(c).chat_ttl(), reply);
 }
 
@@ -2015,7 +2086,8 @@ function setChatTtl(c) {
     c.$('s-chat-ttl').value = String(A(c).chat_ttl());
     return error(errName(r));
   }
-  sysLine(c, v ? `You set messages to disappear after ${TTL_LABEL[v]}.` : 'You turned off disappearing messages.');
+  // The other device says so itself.
+  if (!c.remote) sysLine(c, v ? `You set messages to disappear after ${TTL_LABEL[v]}.` : 'You turned off disappearing messages.');
 }
 
 // ---- identity (§7.2, §7.3) -----------------------------------------------------------------
@@ -2323,11 +2395,13 @@ function answerCardRequest(c, accept) {
   renderPreview(c);
   // Their nickname may not have arrived yet (the request can come before HELLO over a slow
   // Tor path): saved without one, it is filled in when HELLO comes (fillContactNick).
-  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => renderPeer(c));
+  saveContact(c);
 }
 
 // ---- Tor mode (§28) --------------------------------------------------------------------------
 function connectContact(hex, name) {
+  const r = contactRows().find((x) => x.hex === hex);
+  if (r && device.call(r)) return;
   if (app.contact_connect(hex) !== 0) return;
   const c = started();
   if (!c) return;
@@ -2335,7 +2409,7 @@ function connectContact(hex, name) {
   c.calling = true;
   c.myIdx = 1;
   c.title = name;
-  c.$('peer').dataset.handle = contactRows().find((r) => r.hex === hex)?.handle || '';
+  c.$('peer').dataset.handle = r?.handle || '';
   c.$('sas').hidden = true;
   openChat(c, `Calling ${name} through Tor: usually 10–60 seconds, if their Ephem is open in Tor mode and signed in. You can write already: it is sent when they are reached, today or later, as long as this tab stays open. Nothing is stored.`);
   c.$('s-chat-ttl').disabled = true;
@@ -2376,6 +2450,7 @@ async function startTor(lines, custom) {
   app.tor_start(lines, lab?.nat || '', lab?.network || '', await torCache());
   setInterval(saveTorCache, 30 * 60 * 1000);
   renderBridges();
+  device.begin();
 }
 
 // ---- Tor bridges (Appendix F.2) ----
@@ -2531,6 +2606,58 @@ async function main() {
   });
   channels.init({ TOR, phone, app, copyField, mod: TOR ? mod : null, showPane, paneOnScreen, setTab, setStatus, torFailed: tunnelTorFailed, error, persist, scan, download, notify, notice, ramSections: () => !app.identity_label() });
   boards.init({ TOR, app, copyField, mod: TOR ? mod : null, ch: channels.channelApp(), showPane, paneOnScreen, setTab, error, persist });
+  device.init({
+    app, mod, ch: channels.channelApp, A, chats: () => chats, error, b64u, unb64u, persist, contactRows, setStatus, display, typed, react, saveContact, leave, ended,
+    torReady: () => torReady, torStarted: () => torStarted,
+    flushRead: () => flushRead(shown),
+    contactsNew: () => { for (const c of chats.values()) renderPeer(c); },
+    // The home device: its chats as they are, and what the user does in them from elsewhere.
+    itemKeys: (c) => [...c.$('log').children].map((li) => li.dataset.key || li.dataset.sys).filter(Boolean),
+    knows: (c) => !!held(c)?.knows(1 - c.myIdx),
+    call: (hex) => {
+      const r = contactRows().find((x) => x.hex === hex);
+      if (!r?.onion) return 'Your other device does not have this contact, or no Tor address for them.';
+      const open = [...chats.values()].find((c) => !c.over && !c.room && c.$('peer').dataset.handle === r.handle);
+      if (!open) connectContact(hex, r.name);
+      return '';
+    },
+    say: (c, msg, reply, cid) => {
+      const n = writeText(msg);
+      const seq = A(c).send(n, reply?.sender ?? 0, reply?.seq ?? 0);
+      if (seq < 0) return explain(errName(seq));
+      addMessage(c, c.myIdx, seq, msg, A(c).chat_ttl(), reply).cid = cid;
+      return '';
+    },
+    edit: (c, m, msg) => { const n = writeText(msg); if (A(c).edit(m.seq, n) >= 0) setEdited(c, m, msg); },
+    remove: (c, m) => deleteMessage(c, m, false),
+    ttl: (c, v) => { c.$('s-chat-ttl').value = String(v); setChatTtl(c); },
+    read: (c, seq) => { readUpTo(c, seq); c.unread = 0; renderList(); },
+    // The other devices: a chat of the home device on this screen.
+    create: ensureChat,
+    drop: (c) => { c.over = true; closeChat(c); },
+    opened: (c) => { openChat(c, ''); c.pathText = 'through Tor, by your other device'; renderPath(c); c.$('b-drop').hidden = true; },
+    status: (c, label, cls) => { if (c.label !== label || c.cls !== cls) c.status(label, cls); renderPeer(c); },
+    asked: (c, on) => {
+      if (on === c.cardRequest) return;
+      c.cardRequest = on;
+      if (on) return showCardRequest(c);
+      c.$('card-req').hidden = true;
+      c.$('f-send').hidden = c.$('log').hidden = false;
+    },
+    line: sysLine, expire: removeMessage, add: addMessage, deleted: markDeleted, edited: setEdited, level: setLevel, unread: countUnread,
+    reacted: (c, m, list) => { m.reactions = new Map(list); renderReactions(c, m); },
+    waiting: (c, cid, t) => {
+      const li = document.createElement('li');
+      li.className = 'me waiting';
+      li.dataset.cid = cid;
+      li.textContent = `${t} 🕓`;
+      li.title = 'On its way to your other device';
+      c.$('log').append(li);
+      if (c === shown) toBottom();
+    },
+  });
+  $('c-home').onchange = () => device.setHome($('c-home').checked);
+  $('c-other').onchange = () => device.setAlone(!$('c-other').checked);
   renderIdentity();
   if (TOR) torBegun = beginTor();
 
@@ -2584,7 +2711,7 @@ async function main() {
   $('b-scan').onclick = () => { closeCodeSheet(); scan((t) => applyCode(t, true)); };
   $('b-scan-cancel').onclick = () => scanStop?.();
   files.init({
-    select: (c) => (chats.has(c.id) && app.select(c.id) ? app : null),
+    select: (c) => (chats.has(c.id) ? held(c) : null), changed: (c, m) => device.touch(c, m.li.dataset.key), replying, stopComposing,
     enc, photoInfo: photo_info, audioInfo: audio_info, overTor, error, announce, toBottom, save: saveBlob,
     autoShow: () => $('c-photos').checked,
     atBottom: (c) => c === shown && atBottom(),
@@ -2666,7 +2793,7 @@ async function main() {
   // Tor: lost links we dialled are dialled again at once (a phone coming back from the
   // background, a new network), instead of waiting out the backoff.
   const netChanged = () => {
-    if (TOR) app.tor_redial_now();
+    if (TOR) { app.tor_redial_now(); device.hurry(); }
     else if ([...chats.values()].some((c) => c.open)) { app.restart_ice(); tunnel.hurry(); }
   };
   addEventListener('online', netChanged);
@@ -2674,14 +2801,14 @@ async function main() {
   // Switching mode loads the other page: open chats end (§28.2). Ask only when one is live.
   for (const a of document.querySelectorAll('a.mode-switch')) {
     a.onclick = (e) => {
-      if (![...chats.values()].some((c) => c.open)) return;
+      if (![...chats.values()].some((c) => c.open && !c.remote)) return;
       if (confirm('Switching mode reloads Ephem and ends your open chats. Switch now?')) leaving = true;
       else e.preventDefault();
     };
   }
   // Leaving or reloading the page ends every chat for good: the browser asks first.
   addEventListener('beforeunload', (e) => {
-    if (!leaving && [...chats.values()].some((c) => c.open)) e.preventDefault();
+    if (!leaving && [...chats.values()].some((c) => c.open && !c.remote)) e.preventDefault();
   });
   $('b-id-save').onclick = () => {
     // After a save the form still shows the key file's text: the next tap starts anew.
@@ -2719,7 +2846,7 @@ async function main() {
   };
   document.addEventListener('visibilitychange', () => {
     flushRead(shown);
-    if (TOR && !document.hidden) { app.tor_redial_now(); lookAtContacts(false); }
+    if (TOR && !document.hidden) { app.tor_redial_now(); device.hurry(); lookAtContacts(false); }
   });
   // Keyboard: Alt+1/2/3 the tabs, Alt+↑/↓ the previous/next chat, Escape back to the list (phone).
   document.addEventListener('keydown', (e) => {
@@ -2749,6 +2876,7 @@ async function main() {
 
   setInterval(() => {
     app.tick(document.hidden);
+    if (TOR) device.tick();
     lookAtContacts(false);
     const c = shown;
     if (c && !c.$('diag').hidden) c.$('diag-core').textContent = A(c).diag();

@@ -26,6 +26,8 @@ mod rtc;
 mod tor;
 
 #[cfg(feature = "tor")]
+mod device;
+#[cfg(feature = "tor")]
 mod tunnel;
 #[cfg(not(feature = "tor"))]
 mod continued;
@@ -671,6 +673,7 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
         Event::NoPath(e) => emit_err(ev::NO_PATH, e),
         Event::SlowPath => emit(ev::NO_PATH, 0.0, &[]),
         // Handled once the borrow ends (`swap_onions`).
+        Event::Device(_) => {}
         Event::Onion => o.inbox.push((o.link, rtype::ONION, Vec::new())),
         Event::Closed(e) => emit_err(ev::CLOSED, e),
     }
@@ -845,6 +848,12 @@ impl App {
     /// Our `.onion` address (empty until the service is up).
     pub fn onion(&self) -> String {
         self.inner.borrow().tor.onion.clone()
+    }
+
+    /// Whether this tab answers at its identity's address (§7.7), or another device of this person
+    /// does. `true` again: the address leads here from now on.
+    pub fn tor_answer(&self, on: bool) -> u32 {
+        status(tor::answer(&self.inner, on))
     }
 
     /// Dials a contact's onion (§28.7): the chat opens when the contact's Tor tab accepts.

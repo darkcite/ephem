@@ -171,7 +171,11 @@ fn host_session(g: &Inner, inv: [u8; 16], room_id: [u8; 16], expires: u32, priva
     #[cfg(feature = "tor")]
     let _ = (privacy, drop_ipv6);
     #[cfg(feature = "tor")]
-    return Session::tor_host(g.identity(), inv, room_id, expires, room_settings(g));
+    {
+        let mut s = Session::tor_host(g.identity(), inv, room_id, expires, room_settings(g));
+        crate::tor::lead_here(g, &mut s);
+        s
+    }
     #[cfg(not(feature = "tor"))]
     Session::offerer(g.identity(), inv, room_id, expires, privacy, drop_ipv6, room_settings(g))
 }

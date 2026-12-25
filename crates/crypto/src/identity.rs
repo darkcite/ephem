@@ -130,6 +130,14 @@ impl Identity {
         derive(&self.seed, b"p2pchat/onion-ed25519")
     }
 
+    /// The link between two devices of this person (§7.7): the seed of its onion service, the seed
+    /// of the home device's identity on it, and the secret that opens it. Only who has the key file
+    /// can derive them, and nothing on the network ties that service to the identity. The caller
+    /// wipes them.
+    pub fn device_seeds(&self) -> ([u8; 32], [u8; 32], [u8; 32]) {
+        (derive(&self.seed, b"p2pchat/device-onion"), derive(&self.seed, b"p2pchat/device-home"), derive(&self.seed, b"p2pchat/device-secret"))
+    }
+
     /// The vault (§D.11): the Ed25519 seed of its IPNS name and its XChaCha20-Poly1305 key.
     /// One-way from the identity seed, from each other and from every channel key, so the
     /// vault cannot be linked to the chat identity or to any channel. The caller wipes both.
@@ -244,6 +252,18 @@ mod tests {
         assert_eq!(a.fingerprint(&b), b.fingerprint(&a));
         assert_ne!(a.fingerprint(&b), a.fingerprint(&c));
         assert!(a.fingerprint(&b) < 1_000_000_000_000);
+    }
+
+    #[test]
+    fn device_link_keys_are_separate() {
+        let id = Identity::from_seed(&[1; 32]);
+        let (onion, home, secret) = id.device_seeds();
+        let all = [onion, home, secret, id.onion_secret(), *id.seed(), id.vault_seeds().0, id.vault_seeds().1];
+        for (i, a) in all.iter().enumerate() {
+            assert!(!all[..i].contains(a));
+        }
+        assert_eq!(id.device_seeds(), Identity::from_seed(&[1; 32]).device_seeds());
+        assert_ne!(onion, Identity::from_seed(&[2; 32]).device_seeds().0);
     }
 
     #[test]

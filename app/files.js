@@ -18,6 +18,7 @@ const MAX_TRAY = 10;
 const SIDE = 2560, SIDE_TOR = 1600; // longest side of a photo we send, pixels
 const AUTO_MAX = 10 * MB;      // larger photos wait for a tap
 const HEAD = 64 * 1024;        // what a photo or a voice message is, is read from its first bytes
+const PHOTO = [null, 'image/jpeg', 'image/png']; // crates/proto/src/image.rs
 const AUDIO = [null, 'audio/webm', 'audio/mp4', 'audio/ogg']; // crates/proto/src/audio.rs
 const LINGER_MS = 600_000;     // crates/core/src/messages.rs HOLD_MS
 const BACKPRESSURE = -0x42;
@@ -206,14 +207,65 @@ function sendOne(c, it, original) {
     return false;
   }
   const f = { name: p ? p.name : cleanName(it.file.name), size: blob.size, photo: !!p, w: p?.w || 0, h: p?.h || 0, voice: it.voice || 0 };
-  const m = h.announce(c, f);
-  if (!m) return false;
-  c.shelf.set(m.seq, { blob, size: blob.size, to: new Map() });
-  m.file = { ...f, state: 'mine', url: '', got: 0 };
-  if (p || f.voice) m.file.url = URL.createObjectURL(blob);
-  render(c, m);
+  const reply = h.replying(c);
+  if (c.remote) c.remote.upload(f, blob, reply);
+  else {
+    const m = h.announce(c, f, reply);
+    if (!m) return false;
+    kept(c, m, f, blob);
+  }
+  if (reply) h.stopComposing(c);
   dropItem(it);
   return true;
+}
+
+/** Message `m` announces our file `f`: its content `blob` stays here for whoever asks. */
+export function kept(c, m, f, blob) {
+  c.shelf.set(m.seq, { blob, size: blob.size, to: new Map() });
+  m.file = { ...f, state: 'mine', url: '', got: 0 };
+  if (f.photo || f.voice) m.file.url = URL.createObjectURL(blob);
+  render(c, m);
+}
+
+/** A file that came whole from another device of the user (device.js). False if it was refused. */
+export function sendFor(c, f, data, reply, cid) {
+  // What it says about itself is checked like anybody else's.
+  const info = f.photo ? h.photoInfo(data.subarray(0, HEAD)) : 0;
+  const type = info ? PHOTO[info >>> 28] : f.voice ? AUDIO[h.audioInfo(data.subarray(0, HEAD))] : 'application/octet-stream';
+  const clean = { name: cleanName(f.name), size: data.length, photo: !!info, w: info & 0x3fff, h: (info >>> 14) & 0x3fff, voice: type && !info && f.voice ? f.voice : 0 };
+  const m = h.announce(c, clean, reply);
+  if (!m) return false;
+  m.cid = cid;
+  kept(c, m, clean, new Blob([data], { type }));
+  return true;
+}
+
+/** The content of `m`, loaded first if it is not here; null if it is not to be had. */
+export function content(c, m) {
+  const f = m.file;
+  if (f?.state === 'mine') return c.shelf.get(m.seq)?.blob || null;
+  if (f?.state === 'here') return new Blob([f.data]);
+  if (!f || f.state === 'gone') return null;
+  return new Promise((ok) => {
+    (f.waits ||= []).push(ok);
+    load(c, m, false);
+  });
+}
+
+/** Tells who waits for the content of `f` (see `content`). */
+function settle(f, got = f.state === 'here') {
+  for (const ok of f.waits || []) ok(got ? new Blob([f.data]) : null);
+  f.waits = null;
+}
+
+/** How the file of our message `m` fares, and what the other device says of it. */
+export const note = (c, m) => (m.file?.note ?? mineState(c, m));
+export function told(c, m, d) {
+  const f = m.file;
+  if (d.lost && f.state !== 'mine') lost(c, m);
+  if (f.note === d.note) return;
+  f.note = d.note;
+  render(c, m);
 }
 
 // ---- giving out ------------------------------------------------------------------------------
@@ -297,7 +349,7 @@ function load(c, m, asked) {
 }
 
 function next(c, sender) {
-  const of = [...c.msgs.values()].filter((m) => m.sender === sender && !m.mine && !m.deleted && m.file);
+  const of = [...c.msgs.values()].filter((m) => m.sender === sender && !m.deleted && m.file);
   let n = of.filter((m) => m.file.state === 'loading').length;
   for (const m of of) {
     if (n >= LOADS) return;
@@ -307,12 +359,14 @@ function next(c, sender) {
       f.data ||= new Uint8Array(f.size);
     } catch {
       f.state = 'offered';
+      settle(f, false);
       render(c, m);
       h.error('This device does not have enough free memory for that file.');
       continue;
     }
     if (h.select(c)?.file_fetch(sender, m.seq, f.size, f.got) !== 0) {
       f.state = 'offered';
+      settle(f, false);
       render(c, m);
       continue;
     }
@@ -333,6 +387,7 @@ export function piece(c, m, off, bytes) {
   const voice = f.voice;
   if (f.photo) show(f);
   else if (voice) playable(f);
+  settle(f);
   queueMicrotask(() => {
     if (!f.photo && !voice && f.asked) save(f);
     tellShown(c, m);
@@ -356,7 +411,7 @@ function show(f) {
   }
   f.w = info & 0x3fff;
   f.h = (info >>> 14) & 0x3fff;
-  f.url = URL.createObjectURL(new Blob([f.data], { type: info >>> 28 === 1 ? 'image/jpeg' : 'image/png' }));
+  f.url = URL.createObjectURL(new Blob([f.data], { type: PHOTO[info >>> 28] }));
 }
 
 /** A voice message is played only if its first bytes are of a container browsers record into. */
@@ -384,9 +439,10 @@ function tellShown(c, m) {
 /** The sender does not have the file of `m` any more, or is gone. */
 export function lost(c, m) {
   const f = m?.file;
-  if (!f || m.mine || f.state === 'here') return;
+  if (!f || f.state === 'mine' || f.state === 'here') return;
   f.data = null;
   f.state = 'gone';
+  settle(f);
   render(c, m);
   queueMicrotask(() => {
     h.select(c)?.file_shown(m.sender, m.seq); // its countdown must not wait for the content
@@ -427,6 +483,7 @@ export function forget(c, m, expired) {
   if (!f) return;
   m.file = null;
   dropShown(f);
+  settle(f, false);
   if (!m.mine) {
     if (f.state === 'loading') queueMicrotask(() => { h.select(c)?.file_cancel(m.sender, m.seq); next(c, m.sender); });
     return;
@@ -482,6 +539,7 @@ function mineState(c, m) {
 }
 
 function render(c, m) {
+  h.changed(c, m);
   const f = m.file;
   const b = m.body;
   const follow = h.atBottom(c);
@@ -517,7 +575,7 @@ function render(c, m) {
   s.className = 'fstate';
   const say = (t) => { s.textContent = t; if (t) b.append(s); };
   if (f.state === 'mine') {
-    say([f.photo || f.voice ? '' : sizeText(f.size), mineState(c, m)].filter(Boolean).join(', '));
+    say([f.photo || f.voice ? '' : sizeText(f.size), note(c, m)].filter(Boolean).join(', '));
   } else if (f.state === 'offered') {
     say(sizeText(f.size));
     b.append(button(f.photo ? 'Show photo' : f.voice ? 'Load' : f.got ? 'Continue download' : 'Download', () => load(c, m, true)));

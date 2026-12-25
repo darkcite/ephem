@@ -28,7 +28,7 @@ const COVER = new Map([
   ...by('voice', `b-voice b-rec-send b-rec-keep b-rec-drop`),
   ...by('room', `b-room-invite b-room-observer t-room-answer b-room-answer b-scan-room b-room-connect b-room-decline`),
   // Shown only in Tor mode, or only once a channel or board was reached through Tor.
-  ...by('tor', `a:mode-back a:tor.html c-reach b-continue-tor b-slow-tor b-resume-tor r-br-auto r-br-custom t-bridges c-br-fallback b-br-apply b-br-share br-link b-redial b-card-accept b-card-decline
+  ...by('tor', `go:devices c-home c-other a:mode-back a:tor.html c-reach b-continue-tor b-slow-tor b-resume-tor r-br-auto r-br-custom t-bridges c-br-fallback b-br-apply b-br-share br-link b-redial b-card-accept b-card-decline
     b-follow b-unfollow b-refresh b-mirror b-unmirror b-kubo b-gateway b-gateway-go b-dl-car b-dl-record
     i-ch-file i-ch-pass b-signin i-title i-about c-understood b-create i-import bn-title bn-about bn-rules bn-understood b-board-create
     b-ba-host b-ba-continue bo-link b-bo-copy b-bo-open b-bo-undo bo-from b-bo-from summary:modlog bo-sub bo-body b-bo-post b-bo-new summary:bo-settings
