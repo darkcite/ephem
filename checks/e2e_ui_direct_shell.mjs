@@ -16,7 +16,7 @@ import { clean, copied, errText, film, holds, row, setup, skew, step, textIs } f
 const by = (where, ids) => ids.trim().split(/\s+/).map((id) => [id, where]);
 const COVER = new Map([
   ...by('shell', `b-update b-update-later b-back a:brand a:b-tor b-code t-code b-apply b-scan b-code-close b-scan-cancel
-    tab-chats tab-follow tab-own tab-settings b-new i-people b-invite b-go-add b-room b-scan-card a:bigmode go:identity-card go:settings go:about
+    tab-chats tab-follow tab-own tab-settings b-new i-people b-invite b-go-add b-room b-scan-card a:bigmode go:identity-card go:settings go:about go:erase b-erase
     t-stun s-ttl c-notify c-online c-hud b-disp-copy summary:perf summary:disp a:guide a:license a:source
     b-follow-new b-own-new b-board-new t-channel b-channel-open b-channel-scan b-card-save b-ch-separate b-cancel`),
   ...by('chat', `b-sas-ok b-sas-bad s-chat-ttl b-info b-leave c-addr b-restart b-composing-x t-msg b-send c-read c-typing b-again`),

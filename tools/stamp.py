@@ -10,6 +10,7 @@
 - app/tor.html (§28.2), generated from app/index.html: the same page with `data-mode="tor"`
   and the Tor build (pkg/ephem_tor*). Both pages pin the Tor build: the direct page loads it
   only for its channel tabs (Appendix F.3.3).
+- app/wipe.html, generated: the page that erases Ephem from the device (app/wipe.js).
 - app/channel.html, generated: old channel links (`channel.html#c=…`) move to the app.
 - app/sw.js: VERSION (= build id), FILES (the precache: the direct app) and TOR_FILES (cached on
   first use, so direct users who never open a channel never download the Tor build), each path
@@ -33,7 +34,7 @@ TOR_FILES = ["tor.html", "pkg/ephem_tor.js", "pkg/ephem_tor_bg.wasm", "pkg/ephem
 # use, a tor.html of a later deploy pinned that deploy's app.js against this version's, and Tor
 # mode stayed broken). Only the large, integrity-pinned Tor build itself is fetched on first use.
 LAZY = [f for f in TOR_FILES if f.startswith("pkg/")]
-PRECACHE = ["./", "index.html", "tor.html", "channel.html", "redirect.js"] + HASHED + [
+PRECACHE = ["./", "index.html", "tor.html", "channel.html", "redirect.js", "wipe.html", "wipe.js"] + HASHED + [
     "icons/icon.svg",
     "icons/icon-192.png",
     "icons/icon-512.png",
@@ -62,6 +63,36 @@ REDIRECT = """<!doctype html>
 <script type="module" src="redirect.js" integrity="{sri}"></script>
 </head>
 <body><p>Channels are part of Ephem now: <a href="tor.html#tab=own">open Ephem</a>.</p></body>
+</html>
+"""
+# wipe.html: runs nothing but wipe.js.
+WIPE = """<!doctype html>
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<!-- Copyright 2026 Anton (darkcite) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Ephem · Erase</title>
+<link rel="stylesheet" href="app.css" integrity="{css}">
+<script type="module" src="wipe.js" integrity="{js}"></script>
+</head>
+<body class="wipe">
+<main class="card">
+<h1>Erase Ephem from this device</h1>
+<p id="state" role="status"></p>
+<div id="ask" hidden>
+<p>This deletes the identities remembered here with their contacts, your channels and boards on this device, everything you follow, and all settings. Without a downloaded key file they are gone for good.</p>
+<button id="b-erase" class="danger">Erase everything</button>
+</div>
+<div id="after" hidden>
+<p class="note">Not erased, because a web page cannot: key files and other files you downloaded, your browser's history, an icon you added to the home screen, and what your other devices and the people you talked to have.</p>
+<p><a href="./">Open Ephem again</a> (as if for the first time)</p>
+</div>
+</main>
+</body>
 </html>
 """
 
@@ -110,7 +141,7 @@ def write(rel, text):
 
 def main():
     tor_pkg = [f for f in TOR_FILES if f.startswith("pkg/")]
-    hashes = {rel: sri(read(rel)) for rel in HASHED + tor_pkg + ["redirect.js"]}
+    hashes = {rel: sri(read(rel)) for rel in HASHED + tor_pkg + ["redirect.js", "wipe.js"]}
     with open(os.path.join(APP, "index.html"), encoding="utf-8") as f:
         index = f.read()
     tor = restamp(index, stamp_block(hashes, TOR_MODULES, "pkg/ephem_tor_bg.wasm", CONNECT))
@@ -118,6 +149,8 @@ def main():
     tor = tor.replace("<title>Ephem</title>", "<title>Ephem · Tor</title>", 1)
     if n != 1:
         raise SystemExit("app/index.html: <html lang=\"en\"> not found")
+    write("channel.html", REDIRECT.replace("{sri}", hashes["redirect.js"]))
+    write("wipe.html", WIPE.replace("{css}", hashes["app.css"]).replace("{js}", hashes["wipe.js"]))
     # Every file feeds the build id (icons and the Tor build too), so any change makes a new SW
     # version. tor.html is derived from the others (and would contain the id itself).
     cached = [f for f in PRECACHE if f not in ("./", "index.html", "tor.html", "channel.html")] + tor_pkg
@@ -128,7 +161,6 @@ def main():
     meta = f'<meta name="ephem-build" content="{build}">'
     write("index.html", direct.replace("{build}", meta, 1))
     write("tor.html", tor.replace("{build}", meta, 1))
-    write("channel.html", REDIRECT.replace("{sri}", hashes["redirect.js"]))
 
     path = os.path.join(APP, "sw.js")
     with open(path, encoding="utf-8") as f:

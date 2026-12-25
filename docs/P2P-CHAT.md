@@ -1040,6 +1040,23 @@ manifest-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'
 | Storage | IndexedDB may be deleted after 7 days in a Safari tab (§7.3). Key files are the backup |
 | WASM | `simd128` is supported from Safari 16.4. The target is the current and previous major iOS versions |
 
+### 17.6 Erasing Ephem from a device
+
+**Settings → Erase Ephem from this device**, one button and one confirmation. The app closes its chats (the peers see them end), tells the other tabs over a `BroadcastChannel`, and replaces itself with `wipe.html`. That page runs only `wipe.js`, so no app code can hold a database open or write again. It deletes:
+
+| Store | What |
+|---|---|
+| `localStorage`, `sessionStorage` | every key that starts with `ephem-` (settings, mirror seeds, the devices of §7.7, drafts, cached catalogs) |
+| IndexedDB | `ephem` (remembered identities), `ephem-tor` (Tor directory cache), `ephem-channels` (own and followed channels) |
+| Origin private file system | `channels`, `mirrors`, `boards`, `bmirrors` |
+| Service worker | its registration and the caches `ephem-*` |
+
+- Everything is deleted **by name**, because other sites may share the origin (`github.io`). A new store must be added to `wipe.js`.
+- A link to `wipe.html` erases nothing: without the mark that the app leaves in `sessionStorage` the page asks first.
+- It says what could not be deleted, and offers to try again.
+- It cannot erase key files and other downloads, browser history, a home-screen icon, or what other devices and other people have. The browser and the disk may keep remains of deleted data for a while (no secure deletion from a web page); remembered identities are encrypted with the passphrase in any case.
+- Chats of the user's home device (§7.7) go on there.
+
 ## 18. Diagnostics UI
 
 All of the following come from `getStats()` (selected candidate pair, local and remote candidate, transport) and from core state:
@@ -1338,6 +1355,8 @@ Legend: ✅ passed · ⚠️ caveat · ❌ failed · 🔬 established from sourc
 | APP-E2E-TOR-REACH | Continue through Tor, messages to someone away, both calling at once, who is online? | ✅ **Lab, 30/30** (`checks/tor-lab/e2e_tor_reach.mjs`, two parts at the same time). **Contacts, 16/16:** two people meet in direct mode and save each other; in Tor mode both can Connect; one is shown online, then offline; a chat with someone away takes three messages, one edited, one deleted; 21 s after he opens Ephem and signs in he has exactly the other two; both call at the same moment, both having written: one chat, both messages. **Direct, 14/14:** no usable path: the inviter is told after 45 s, the other side is offered Tor meanwhile; both tap; same safety code, messages, a dropped stream comes back; a connected chat that lost its path goes on through Tor and delivers what was written meanwhile. **Not tested:** the public Tor network, Safari, Firefox | 🤖 lab | §13.5, §13.6, §28.7 |
 | APP-E2E-FILES | Photos and files (§11.8): sent, shown, saved, stopped, continued, refused | ✅ **Direct 35/35** (`checks/e2e_ui_direct_files.mjs`): place and time gone from photos, equal hashes, 24 MB in under a second on one machine, a cancel and a lost path in the middle, delete, self-destruct, a room, a web page and an SVG sent as photos are never shown. **Tor lab 14/14, with voice messages** (`checks/tor-lab/e2e_tor_files.mjs`): a dropped stream in the middle, a photo to somebody away, a direct path lost in the middle and continued through Tor. The lab has no real delays: speed on the public network is not measured | 🤖 | §11.8 |
 | APP-E2E-VOICE | Voice messages (§11.8): recorded from the browser's test microphone, sent, heard, saved, refused | ✅ **Direct 33/33** (`checks/e2e_ui_direct_voice.mjs`): the microphone goes off on every way out, one player at a time, nothing plays by itself, self-destruct after it was heard, a web page and damaged sound sent as voice messages are not played, no local address in a Snowflake offer (the page's real one replaced by 192.168.1.23). The previous version gets an ordinary file and the chat goes on. **Tor lab:** see APP-E2E-FILES. Not tested: Safari, Firefox, a phone's microphone | 🤖 | §11.8 |
+| APP-E2E-DEVICE | Does a computer answer for a sleeping phone (§7.7)? | ✅ **Lab, 33/33** (`checks/tor-lab/e2e_tor_device.mjs`): a computer, a phone and two contacts. Messages, edits, reactions, replies, deletion, timers, photos, voice messages and files both ways; messages while the phone's tab is closed; a contact called from the phone; the phone's own invites; the computer gone (the phone answers after 90 s) and back; a second home device refused; the computer reloaded. Not run on the public Tor network or on a real phone |
+| APP-E2E-WIPE | Is Ephem gone from the device after erasing (§17.6)? | ✅ **10/10** (`checks/e2e_wipe.mjs`): every store checked, another site's data on the same origin kept, other tabs leave, a link alone only asks, works offline |
 | APP-E2E-LATE-ANSWER | Does an answer applied late still connect? | ✅ **Chromium, 5/5** (`checks/e2e_late_answer.mjs`): the answering browser reports `failed` after 15 s, the chat keeps waiting, the answer is applied after 25 s, both chats open. The version before closed the answerer's chat | 🤖 | §12 |
 | APP-E2E-TOR-MULTI | Several chats over one onion? | ✅ **Lab, 6/6** (`checks/tor-lab/e2e_tor_multi.mjs`): two Tor invites of one onion reach their own chats; a redial in Bob's chat leaves Carol's untouched; a contact dials while Alice is in another chat: a new chat appears in her list (Bob's stays on screen) and opens on a tap | 🤖 lab | App. F.3.2 |
 | CH-INTEROP | Are our channel formats what IPFS software expects? | ✅ **6/6** (`checks/channel_interop.mjs`): the name is a libp2p-key CIDv1 (`k51…`); **the js-ipns reference validator accepts our records** (V1 + V2 fields); the record points at the CAR's root; every block hashes to its CID and decodes as strict DAG-CBOR in `cborg` | 🤖 | App. D |

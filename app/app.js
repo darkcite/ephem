@@ -1995,6 +1995,24 @@ function otherMode(v, kind) {
   location.href = (TOR ? './' : 'tor.html') + frag;
 }
 
+// ---- erasing Ephem from this device (wipe.html, §17.6) ----------------------------------------
+const wiping = globalThis.BroadcastChannel ? new BroadcastChannel('ephem-wipe') : null;
+
+/** Leaves the app for the page that erases; `mark`: 'all' = it does, 'tab' = another tab does. */
+function toWipe(mark) {
+  leaving = true;
+  try { sessionStorage.setItem('ephem-wipe', mark); } catch { /* it asks again there */ }
+  location.replace('wipe.html'); // no way back into this page with the Back button
+}
+
+function wipe() {
+  if (!confirm('Erase Ephem from this device? Every chat ends, and your identities, contacts, channels and boards stored here are deleted. This cannot be undone.')) return;
+  wiping?.postMessage('all');
+  // The people in the chats see them end. Chats of our other device go on there.
+  for (const c of chats.values()) if (!c.remote) held(c)?.close();
+  setTimeout(toWipe, 300, 'all');
+}
+
 async function copyLink(box) {
   // Best-effort clipboard clear after 60 s (§8.7).
   if (await copyField(box.querySelector('.link'), box.querySelector('.copy'))) setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 60000);
@@ -2656,6 +2674,8 @@ async function main() {
       if (c === shown) toBottom();
     },
   });
+  $('b-erase').onclick = wipe;
+  if (wiping) wiping.onmessage = () => toWipe('tab');
   $('c-home').onchange = () => device.setHome($('c-home').checked);
   $('c-other').onchange = () => device.setAlone(!$('c-other').checked);
   renderIdentity();

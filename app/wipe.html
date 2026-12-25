@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<!-- Copyright 2026 Anton (darkcite) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Ephem · Erase</title>
+<link rel="stylesheet" href="app.css" integrity="sha384-5TRvPZsodfBfs8wqq4ceLk45TiNzLJ+3hCQ2+uo7jG1oyuWXhqqVlRvm7kkG9r7C">
+<script type="module" src="wipe.js" integrity="sha384-k95AkfpvYu7qo9uQIrjwmlr/JyTLhdT0Ff2xu5HuCuZkIy6O6aPo5Fkz7BUBJHL+"></script>
+</head>
+<body class="wipe">
+<main class="card">
+<h1>Erase Ephem from this device</h1>
+<p id="state" role="status"></p>
+<div id="ask" hidden>
+<p>This deletes the identities remembered here with their contacts, your channels and boards on this device, everything you follow, and all settings. Without a downloaded key file they are gone for good.</p>
+<button id="b-erase" class="danger">Erase everything</button>
+</div>
+<div id="after" hidden>
+<p class="note">Not erased, because a web page cannot: key files and other files you downloaded, your browser's history, an icon you added to the home screen, and what your other devices and the people you talked to have.</p>
+<p><a href="./">Open Ephem again</a> (as if for the first time)</p>
+</div>
+</main>
+</body>
+</html>
