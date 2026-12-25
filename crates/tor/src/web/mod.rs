@@ -275,7 +275,7 @@ impl Tor {
             .ok_or("onion services are disabled")?;
         let incoming: Rc<RefCell<VecDeque<(u32, DataStream)>>> = Rc::new(RefCell::new(VecDeque::with_capacity(QUEUE)));
         wasm_bindgen_futures::spawn_local(accept_loop(rend, incoming.clone(), requests));
-        Ok(Service { onion: safelog::DisplayRedacted::display_unredacted(&hsid).to_string(), incoming, _running: svc })
+        Ok(Service { onion: safelog::DisplayRedacted::display_unredacted(&hsid).to_string(), incoming, _running: svc, launched: js_sys::Date::now() })
     }
 
     /// The chat's onion service (§28.4): like [`Self::launch`], but it replaces the service
@@ -314,6 +314,8 @@ impl Tor {
     }
 }
 
+/// A service is usually reachable this long after its launch.
+pub const SETTLE_MS: f64 = 60_000.0;
 /// Rendezvous circuits being built at once, per service; more requests are dropped (the client
 /// sees a timeout and may retry).
 pub const REND_IN_FLIGHT: u32 = 16;
@@ -469,6 +471,8 @@ pub struct Service {
     onion: String,
     incoming: Rc<RefCell<VecDeque<(u32, DataStream)>>>,
     _running: Arc<RunningOnionService>,
+    /// When it was launched (ms).
+    launched: f64,
 }
 
 impl Service {
@@ -496,6 +500,13 @@ impl Service {
     /// for every stream of one circuit, while the service lives).
     pub fn try_accept_from(&self) -> Option<(u32, DataStream)> {
         self.incoming.borrow_mut().pop_front()
+    }
+
+    /// Whether clients should be able to reach the service by now, so that silence means a fault:
+    /// arti says so, or it had [`SETTLE_MS`]. (Its status can stay "recovering" for minutes over
+    /// one directory that did not take the descriptor.)
+    pub fn settled(&self) -> bool {
+        self.reach() == "reachable" || js_sys::Date::now() - self.launched > SETTLE_MS
     }
 
     /// Whether clients can reach the service yet, from arti's status: `"publishing"` (building

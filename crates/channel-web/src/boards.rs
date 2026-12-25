@@ -64,6 +64,20 @@ const PER_CIRCUIT: u8 = 2;
 const SUBMIT_EVERY_MS: f64 = 10_000.0;
 /// One source's answer to a fencing read.
 const FENCE_FETCH_MS: u32 = 20_000;
+/// The same for a host's own onion, whose silence means something ([`fence_loop`]).
+const OWN_FETCH_MS: u32 = 45_000;
+/// Rounds without an answer from its own onion before a host publishes it again; doubled each
+/// time it did not help, up to `MAX_SILENT_ROUNDS`. One round is enough in the first
+/// `CONTESTED_MS` after the board moved here (a lease: the device it left has stopped by then),
+/// checked every `CONTESTED_CHECK_MS`.
+const SILENT_ROUNDS: u32 = 4;
+const MAX_SILENT_ROUNDS: u32 = 32;
+const CONTESTED_MS: f64 = 900_000.0;
+const CONTESTED_CHECK_MS: u32 = 15_000;
+/// How often a board that moved here is published above a newer version of the device it left.
+/// Bounded: when it moves on to a third device within `CONTESTED_MS`, both would outbid; the one
+/// that took over later has the last word.
+const OUTBIDS: u32 = 3;
 /// Bytes one pull may fetch (BW-5): twice the board's own budget.
 const PULL_BYTES: usize = 2 * ephem_board::limits::BYTES as usize;
 /// A submitter waits this long for the publish that answers it.
@@ -295,7 +309,7 @@ impl BoardApp {
     }
 
     fn start(&self, index: u32, board: Board, pow_secret: &[u8; 32], own_key: [u8; 32]) {
-        start_host(&self.st, index, board, pow_secret, own_key);
+        start_host(&self.st, index, board, pow_secret, own_key, false);
     }
 
     /// Indices of the boards open here.
@@ -312,21 +326,9 @@ impl BoardApp {
             return Ok(b.onion.clone());
         }
         let mut s = self.seeds(index)?;
-        let nick = {
-            let mut st = self.st.borrow_mut();
-            st.launched += 1;
-            format!("board{}", st.launched)
-        };
-        let svc = tor.launch(&nick, &s[1], true);
+        let onion = launch_host(&self.st, &tor, &host, index, &s[1]);
         s.iter_mut().for_each(|x| x.fill(0));
-        let svc = Rc::new(svc.map_err(err)?);
-        let onion = svc.onion().to_owned();
-        wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), Target::Host(Rc::downgrade(&host))));
-        let mut st = self.st.borrow_mut();
-        if let Some(b) = st.boards.hosted.iter_mut().find(|b| b.index == index) {
-            (b.onion, b.svc) = (onion.clone(), Some(svc));
-        }
-        Ok(onion)
+        onion.map_err(err)
     }
 
     /// Whether readers can reach board `index`'s onion yet (as channels' `reach`).
@@ -680,7 +682,7 @@ impl BoardApp {
                             view.sequence = p.seq;
                             let mut board = Board::load(&seeds[0], view, p.blocks).map_err(|e| e.to_string())?;
                             board.next_no = board.next_no.max(next_no_floor as u64);
-                            start_host(&st, index, board, &seeds[2], seeds[3]);
+                            start_host(&st, index, board, &seeds[2], seeds[3], true);
                             return Ok(());
                         }
                         Err(e) => last = e,
@@ -704,7 +706,7 @@ impl BoardApp {
             b.next_no = (next_no as u64).max(1);
             b.seq = seq as u64;
             let _ = b.set_mirrors(list(mirrors));
-            start_host(&self.st, index, b, &s[2], s[3]);
+            start_host(&self.st, index, b, &s[2], s[3], true);
         });
         s.iter_mut().for_each(|x| x.fill(0));
         r.map_err(err)
@@ -1315,7 +1317,8 @@ pub fn view_json(v: &View) -> String {
     o
 }
 
-fn start_host(st_rc: &Rc<RefCell<State>>, index: u32, board: Board, pow_secret: &[u8; 32], mut own_key: [u8; 32]) {
+/// `moved`: another device of the owner hosted the board until now ([`fence_loop`]).
+fn start_host(st_rc: &Rc<RefCell<State>>, index: u32, board: Board, pow_secret: &[u8; 32], mut own_key: [u8; 32], moved: bool) {
     let intake = Intake::new(board.name(), *pow_secret, Efforts::DEFAULT, now_s());
     let host = Rc::new(RefCell::new(Host::new(board, intake, own_key, now_ms())));
     own_key.fill(0);
@@ -1324,7 +1327,25 @@ fn start_host(st_rc: &Rc<RefCell<State>>, index: u32, board: Board, pow_secret: 
     st.boards.hosted.push(Hosted { index, host: host.clone(), onion: String::new(), svc: None });
     drop(st);
     wasm_bindgen_futures::spawn_local(publish_loop(Rc::downgrade(&host), Rc::downgrade(st_rc), index));
-    wasm_bindgen_futures::spawn_local(fence_loop(Rc::downgrade(&host), Rc::downgrade(st_rc), index));
+    wasm_bindgen_futures::spawn_local(fence_loop(Rc::downgrade(&host), Rc::downgrade(st_rc), index, moved));
+}
+
+/// Puts board `index` on its onion (key `seed`), in place of the service it had: new
+/// introduction points and a new descriptor.
+fn launch_host(st_rc: &Rc<RefCell<State>>, tor: &Tor, host: &Rc<RefCell<Host>>, index: u32, seed: &[u8; 32]) -> Result<String, String> {
+    let nick = {
+        let mut st = st_rc.borrow_mut();
+        st.launched += 1;
+        format!("board{}", st.launched)
+    };
+    let svc = Rc::new(tor.launch(&nick, seed, true)?);
+    let onion = svc.onion().to_owned();
+    wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), Target::Host(Rc::downgrade(host))));
+    let mut st = st_rc.borrow_mut();
+    if let Some(b) = st.boards.hosted.iter_mut().find(|b| b.index == index) {
+        (b.onion, b.svc) = (onion.clone(), Some(svc));
+    }
+    Ok(onion)
 }
 
 /// How often a host checks that no other device of its owner published the board (G.13.5).
@@ -1334,9 +1355,19 @@ pub const FENCE_MS: u32 = 30_000;
 /// from its own onion (on a fresh circuit, which may reach another device serving the same
 /// address); a newer record signed by the board key means another device of the owner writes
 /// it now: this tab stops hosting at once and tells the page (`"fenced"`).
-async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: u32) {
+///
+/// The same fetches show whether anyone can reach the board at all: after [`SILENT_ROUNDS`]
+/// rounds (one, if the board just moved here: `moved`) without an answer from its own onion it goes on that onion again ([`launch_host`]).
+/// Two devices of an owner publish under one address and the later upload wins, so a device
+/// that uploads once more just before it stops leaves a descriptor whose introduction points
+/// are dead, and this device would not upload again for an hour.
+async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: u32, moved: bool) {
+    let started = js_sys::Date::now();
+    let (mut silent, mut patience) = (0, SILENT_ROUNDS);
+    let mut outbids = OUTBIDS;
     loop {
-        sleep_ms(FENCE_MS).await;
+        let contested = moved && js_sys::Date::now() - started < CONTESTED_MS;
+        sleep_ms(if contested { CONTESTED_CHECK_MS } else { FENCE_MS }).await;
         let Some(h) = host.upgrade() else { return };
         let Some(state) = st.upgrade() else { return };
         let Some(tor) = state.borrow().tor.borrow().clone() else { continue };
@@ -1344,8 +1375,10 @@ async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: 
             let h = h.borrow();
             (h.served.name.clone(), h.board.manifest.mirrors.clone())
         };
-        if let Some(onion) = state.borrow().boards.hosted.iter().find(|b| b.index == index).map(|b| b.onion.clone()).filter(|o| !o.is_empty()) {
-            sources.push(onion);
+        // Its silence counts only once its descriptor should be up.
+        let (own, up) = state.borrow().boards.hosted.iter().find(|b| b.index == index).map_or((String::new(), false), |b| (b.onion.clone(), b.svc.as_ref().is_some_and(|s| s.settled())));
+        if !own.is_empty() {
+            sources.push(own.clone());
         }
         drop(h);
         drop(state);
@@ -1354,18 +1387,33 @@ async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: 
         let mut tries: futures::stream::FuturesUnordered<_> = sources
             .iter()
             .map(|o| {
-                let (tor, path) = (tor.clone(), path.clone());
-                Box::pin(async move { with_timeout(FENCE_FETCH_MS, fetch(&tor, o, &ephem_channel::gateway::get(o, &path), Circuits::fresh(), gateway::MAX_RECORD)).await })
+                let (tor, path, own) = (tor.clone(), path.clone(), *o == own);
+                let ms = if own { OWN_FETCH_MS } else { FENCE_FETCH_MS };
+                Box::pin(async move { (own, with_timeout(ms, fetch(&tor, o, &ephem_channel::gateway::get(o, &path), Circuits::fresh(), gateway::MAX_RECORD)).await) })
             })
             .collect();
-        while let Some(r) = futures::StreamExt::next(&mut tries).await {
+        let mut answered = !up;
+        while let Some((from_own, r)) = futures::StreamExt::next(&mut tries).await {
             let Ok((resp, _)) = r else { continue };
+            answered |= from_own;
             let Ok(body) = ephem_channel::gateway::parse_response(&resp) else { continue };
             let Ok(rec) = ipns::verify(&name, body, now_s()) else { continue };
             // This tab's own sequence now, not before the fetch: a publish here meanwhile is
             // not another device.
             let Some(mine) = host.upgrade().map(|h| h.borrow().board.seq) else { return };
             if rec.sequence > mine {
+                // The device it left published once more (a post that came in) before it saw this
+                // one: the owner's choice stands, and the next version here makes that one stop.
+                if contested && outbids > 0 {
+                    outbids -= 1;
+                    tracing::info!("board {index}: the device it left published after the move: publishing above it");
+                    if let Some(h) = host.upgrade() {
+                        let mut h = h.borrow_mut();
+                        h.board.seq = rec.sequence;
+                        h.touch();
+                    }
+                    continue;
+                }
                 tracing::info!("board {index}: a newer record (sequence {} > {mine}) from another device: not hosting here any more", rec.sequence);
                 let Some(state) = st.upgrade() else { return };
                 state.borrow_mut().boards.hosted.retain(|b| b.index != index);
@@ -1375,6 +1423,27 @@ async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: 
                 }
                 return;
             }
+        }
+        if answered {
+            (silent, patience) = (0, SILENT_ROUNDS);
+            continue;
+        }
+        silent += 1;
+        if !contested && silent < patience {
+            continue;
+        }
+        // A tab without a working connection fails too: ever rarer, until it answers again.
+        if !contested {
+            patience = (patience * 2).min(MAX_SILENT_ROUNDS);
+        }
+        silent = 0;
+        let (Some(h), Some(state)) = (host.upgrade(), st.upgrade()) else { return };
+        let Some(mut seeds) = state.borrow().id.as_ref().map(|id| id.board_seeds(index)) else { return };
+        tracing::info!("board {index}: its own onion does not answer: publishing it again");
+        let r = launch_host(&state, &tor, &h, index, &seeds[1]);
+        seeds.iter_mut().for_each(|x| x.fill(0));
+        if let Err(e) = r {
+            tracing::info!("board {index}: {e}");
         }
     }
 }

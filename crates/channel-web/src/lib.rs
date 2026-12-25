@@ -616,6 +616,25 @@ impl ChannelApp {
         Ok(st.own.iter().find(|o| o.index == index).and_then(|o| o.ch.base.as_ref()).map_or(0.0, |b| b.count as f64))
     }
 
+    /// Whether channel `index` should be reachable by now (`Service::settled`).
+    pub fn settled(&self, index: u32) -> bool {
+        let st = self.st.borrow();
+        let Some(name) = st.own.iter().find(|o| o.index == index).map(|o| o.hosted.borrow().name.clone()) else { return false };
+        st.served.iter().any(|s| s.name == name && s._svc.settled())
+    }
+
+    /// Puts channel `index` on its onion again, with new introduction points and a new
+    /// descriptor: another device of this identity, on the same address until it stood down,
+    /// may have uploaded its own last (as a board's `fence_loop`).
+    pub fn republish(&self, index: u32) -> Result<String, JsValue> {
+        {
+            let mut st = self.st.borrow_mut();
+            let name = st.own.iter().find(|o| o.index == index).ok_or_else(|| err("that channel is not open"))?.hosted.borrow().name.clone();
+            st.served.retain(|s| s.name != name);
+        }
+        self.serve(index)
+    }
+
     /// Stops writing here: the open channels close and their onions go down (another device
     /// holds the lease, §D.11.3 step 5). The store keeps them for reading.
     pub fn release(&self) {
@@ -635,13 +654,14 @@ impl ChannelApp {
     /// Whether the onion service at `onion` (a followed channel's or board's owner) accepts a
     /// stream, i.e. its host is online. Nothing is sent: the stream is dropped once open. The
     /// second try runs on a fresh circuit (a host that restarted has new introduction points).
-    /// Resolves to a bool; only a malformed address rejects.
-    pub fn probe(&self, onion: &str) -> Result<js_sys::Promise, JsValue> {
+    /// `fresh`: the first one too, so the address is looked up as a newcomer would (what an
+    /// owner asks about its own channel). Resolves to a bool; only a malformed address rejects.
+    pub fn probe(&self, onion: &str, fresh: bool) -> Result<js_sys::Promise, JsValue> {
         if !ephem_tor::web::is_onion(onion) {
             return Err(err("not an onion address"));
         }
         let tor = self.tor()?;
-        let circuits = self.st.borrow().circuits;
+        let circuits = if fresh { Circuits::fresh() } else { self.st.borrow().circuits };
         let onion = onion.to_owned();
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             for c in [circuits, Circuits::fresh()] {

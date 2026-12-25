@@ -408,7 +408,7 @@ async function probeAll(all = false) {
   const worker = async () => {
     for (let f = queue.shift(); f; f = queue.shift()) {
       f.pt = Date.now();
-      sawOwner(f, await ch.probe(f.o[0]).catch(() => false));
+      sawOwner(f, await ch.probe(f.o[0], false).catch(() => false));
     }
   };
   await Promise.all(Array.from({ length: PARALLEL }, worker));
@@ -740,6 +740,26 @@ async function serveOwned(o) {
   } catch (e) {
     ctx.error(e?.message || e);
   }
+}
+
+/** A writer asks for its own channel as a newcomer would. Your devices share a channel's address
+ *  and the last upload wins: one that uploaded just before it stood down leaves readers a dead
+ *  address. Silent once right after a takeover, or 4 times otherwise: published again (then ever
+ *  rarer: a tab without a connection hears nothing either). */
+const SILENT = 4;
+async function mend(o) {
+  if (!o.onion || o.asking || !ch.settled(o.i)) return;
+  o.asking = true;
+  const ok = await ch.probe(o.onion, true).catch(() => false);
+  o.asking = false;
+  if (ok) return void Object.assign(o, { silent: 0, patience: SILENT });
+  o.silent = (o.silent || 0) + 1;
+  const moved = Date.now() - claimedAt < LEASE_S * 1000;
+  if ((!moved && o.silent < (o.patience || SILENT)) || !writer || !o.onion) return;
+  if (!moved) o.patience = Math.min((o.patience || SILENT) * 2, 32);
+  o.silent = 0;
+  console.info(`channel ${o.i}: its own address does not answer: publishing it again`);
+  ch.republish(o.i);
 }
 
 const ownerOnScreen = () => current?.own !== undefined && ctx.paneOnScreen('v-own', 'v-own-away');
@@ -1097,6 +1117,7 @@ function standDown() {
   if (lost) ctx.error(L`Your other device took over your channels (until at least ${timeOf(vault.until)}). This tab stopped hosting them; take over again from My channels.`);
   renderOwned();
   if (ownerOnScreen()) showOwner(current.own);
+  boardsHook?.();
 }
 
 /** Channel `e` of the vault on this device: the newest version from its onion or mirrors,
@@ -1215,6 +1236,7 @@ async function renew() {
     await publishVault();
     backfillOwned();
   }
+  if (writer) for (const o of owned) mend(o).catch((e) => console.info('channel:', e?.message || e));
 }
 
 function showAway(o) {
