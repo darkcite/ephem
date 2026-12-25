@@ -8,6 +8,7 @@
 // Tor mode: the chats' Tor client and identity (`App.bind_channels`). Direct mode: the Tor build
 // is loaded the first time a channel tab opens, with its own Tor client; owning a channel then
 // needs the passphrase once (the direct build cannot hand its identity across).
+import { L, Ln } from './i18n.js';
 import * as slots from './slots.js';
 import * as bridges from './bridges.js';
 import { linksIn, linkTo, textWithLinks } from './links.js';
@@ -77,7 +78,7 @@ export const torIsUp = () => torUp;
  *  chats' identity, or the separate one signed in under “New channel”. */
 export const ownerLabel = () => ch?.label() || '';
 /** What a channel or board page says while its first read runs. */
-export const READING = 'Reading through Tor…';
+export const READING = L('Reading through Tor…');
 export const followList = () => follows;
 export const saveFollowList = () => saveFollows();
 export function setBoardsHook(f, open, link) {
@@ -140,7 +141,7 @@ export function onIdentity() {
   resetVault();
   if (ch) scanOwned().then(() => {
     if (!torResolve) startAll();
-    else if (signedIn()) syncState('Starting Tor to look for this identity\'s channels on your other devices…');
+    else if (signedIn()) syncState(L('Starting Tor to look for this identity\'s channels on your other devices…'));
   });
 }
 
@@ -179,7 +180,7 @@ export async function openLink(text) {
   const frag = text.slice(text.indexOf('#') + 1);
   const p = new URLSearchParams(frag);
   const n = p.get('c');
-  if (!n) return ctx.error('This is not a channel link.');
+  if (!n) return ctx.error(L('This is not a channel link.'));
   ctx.setTab('follow');
   if (!(await ready())) return;
   showReader(n, (p.get('o') || '').split(',').filter(Boolean));
@@ -193,7 +194,7 @@ async function ready(quiet = false) {
     return true;
   } catch (e) {
     if (!quiet) ctx.showPane('v-channels-off');
-    $('ch-state').textContent = `Channels could not start: ${e?.message || e}`;
+    $('ch-state').textContent = L`Channels could not start: ${e?.message || e}`;
     return false;
   }
 }
@@ -202,7 +203,7 @@ async function ready(quiet = false) {
 async function loadEngine(quiet) {
   // The progress page, unless a phone is showing the tab's list (its page opens on a tap).
   if (!quiet && !ctx.phone()) ctx.showPane('v-channels-off');
-  $('ch-state').textContent = 'Loading the Tor part of Ephem…';
+  $('ch-state').textContent = L('Loading the Tor part of Ephem…');
   const mod = await import('./pkg/ephem_tor.js');
   torMod = mod;
   const sri = document.querySelector('meta[name="ephem-tor-wasm"]')?.content;
@@ -217,7 +218,7 @@ async function loadEngine(quiet) {
   const lines = lab?.bridges || (saved ? bridges.effective(saved) : bridges.DEFAULT_BRIDGES);
   ch.tor_start(lines, lab?.nat || '', lab?.network || '', new Uint8Array());
   connectTor();
-  $('ch-state').textContent = 'Starting Tor…';
+  $('ch-state').textContent = L('Starting Tor…');
   await scanOwned();
   return ch;
 }
@@ -226,10 +227,10 @@ async function loadEngine(quiet) {
 async function connectTor() {
   try {
     await ch.tor_connect();
-    $('ch-state').textContent = 'Tor ready.';
+    $('ch-state').textContent = L('Tor ready.');
     torReady();
   } catch (e) {
-    $('ch-state').textContent = `Tor failed: ${e?.message || e}. Ephem keeps trying while this tab is open.`;
+    $('ch-state').textContent = L`Tor failed: ${e?.message || e}. Ephem keeps trying while this tab is open.`;
     ctx.torFailed();
     torFailed();
     setTimeout(connectTor, 5_000);
@@ -239,7 +240,7 @@ async function connectTor() {
 /** Tor could not connect: a page that waits for it says so (it loads by itself once Tor is up). */
 export function torFailed() {
   for (const id of ['r-source', 'bd-source']) {
-    if ($(id).textContent === READING) $(id).textContent = 'Tor cannot connect right now. Ephem keeps trying, and this page loads by itself once it is through.';
+    if ($(id).textContent === READING) $(id).textContent = L('Tor cannot connect right now. Ephem keeps trying, and this page loads by itself once it is through.');
   }
 }
 
@@ -332,7 +333,7 @@ async function saveFollows() {
   if (ctx.app.identity_label()) {
     // A refused section (over 64 KiB) is said, not dropped (BF-3: nothing would be saved).
     if (ctx.app.set_section(TLV_FOLLOWS, JSON.stringify(list)) === 0) await ctx.persist(matters);
-    else ctx.error('The list of channels and boards you follow is too large to save in your key file: unfollow some.');
+    else ctx.error(L('The list of channels and boards you follow is too large to save in your key file: unfollow some.'));
   } else ramFollows = follows;
   renderFollows();
 }
@@ -352,7 +353,7 @@ function renderFollows() {
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
     li.querySelector('b').textContent = f.t || `${f.n.slice(0, 12)}…`;
     avatar(li, f.t || f.n);
-    li.querySelector('.sub').textContent = f.err ? 'unreachable right now' : `${f.up === false ? 'owner offline · ' : ''}${f.m ? 'mirroring' : f.last || ''}`;
+    li.querySelector('.sub').textContent = f.err ? L('unreachable right now') : `${f.up === false ? L('owner offline · ') : ''}${f.m ? L('mirroring') : f.last || ''}`;
     if (f.fresh) {
       const b = document.createElement('span');
       b.className = 'badge';
@@ -427,8 +428,8 @@ function sawOwner(f, up) {
   if (!back || !follows.includes(f)) return;
   const board = !isChannel(f);
   // The system notification names no channel (the OS keeps it): which ones are followed is private.
-  ctx.notify(`A ${board ? 'board' : 'channel'} you follow is online`);
-  ctx.notice(`online:${f.n}`, `${board ? '▦ ' : ''}${f.t || `${f.n.slice(0, 12)}…`}`, 'Online again', () => {
+  ctx.notify(board ? L('A board you follow is online') : L('A channel you follow is online'));
+  ctx.notice(`online:${f.n}`, `${board ? '▦ ' : ''}${f.t || `${f.n.slice(0, 12)}…`}`, L('Online again'), () => {
     if (board) return boardsLink?.(`#B=${f.n}&o=${f.o[0]}&m=${f.o.slice(1).join(',')}`);
     ctx.setTab('follow');
     showReader(f.n, f.o);
@@ -461,14 +462,14 @@ function take(f, r) {
   f.t = v.title;
   const live = v.posts.filter((p) => !p.deleted);
   const newest = live.length ? Math.max(...live.map((p) => p.seq)) : 0;
-  f.last = live.length ? live[live.length - 1].body.slice(0, 60) : 'no posts yet';
+  f.last = live.length ? live[live.length - 1].body.slice(0, 60) : L('no posts yet');
   const onScreen = readerOnScreen(f.n);
   if (onScreen) f.seen = newest;
   f.fresh = onScreen ? 0 : live.filter((p) => p.seq > (f.seen || 0)).length;
   if (f.fresh && r.sequence > before) {
-    if (document.hidden) ctx.notify(`New post in ${f.t}`);
+    if (document.hidden) ctx.notify(L`New post in ${f.t}`);
     const fresh = f.fresh;
-    ctx.notice(`channel:${f.n}`, f.t, fresh === 1 ? 'New post' : `${fresh} new posts`, () => { ctx.setTab('follow'); showReader(f.n, f.o); });
+    ctx.notice(`channel:${f.n}`, f.t, Ln(fresh, 'New post', '{0} new posts'), () => { ctx.setTab('follow'); showReader(f.n, f.o); });
   }
 }
 
@@ -495,9 +496,9 @@ async function showReader(n, onions) {
   $('b-mirror').onclick = () => startMirror(n, onions);
   $('b-unmirror').onclick = () => stopMirror(n);
   const cached = readings.get(n);
-  if (cached) showReading(n, cached, 'through Tor');
+  if (cached) showReading(n, cached, L('through Tor'));
   else {
-    $('r-title').textContent = f?.t || 'Channel';
+    $('r-title').textContent = f?.t || L('Channel');
     $('r-about').textContent = '';
     $('r-source').textContent = READING;
     $('r-posts').replaceChildren();
@@ -506,7 +507,7 @@ async function showReader(n, onions) {
   return read(n, onions);
 }
 
-const READING_STATUS = 'reading through Tor';
+const READING_STATUS = L('reading through Tor');
 /** How the read of channel `n` went; not over the status of what the user went on to. */
 function readStatus(n, label, cls) {
   if (readerOnScreen(n) || $('status').textContent === READING_STATUS) ctx.setStatus(label, cls);
@@ -515,9 +516,9 @@ function readStatus(n, label, cls) {
 async function read(n, onions) {
   ctx.setStatus(READING_STATUS);
   if (!onions.length) {
-    ctx.error('This channel link names no onion address to read from.');
-    ctx.setStatus('no address', 'bad');
-    $('r-source').textContent = 'Not read: the link names no onion address.';
+    ctx.error(L('This channel link names no onion address to read from.'));
+    ctx.setStatus(L('no address'), 'bad');
+    $('r-source').textContent = L('Not read: the link names no onion address.');
     $('gateway-warn').hidden = false;
     return;
   }
@@ -534,12 +535,12 @@ async function read(n, onions) {
       saveFollows();
     }
     readings.set(n, r);
-    if (current?.read === n) showReading(n, r, 'through Tor');
+    if (current?.read === n) showReading(n, r, L('through Tor'));
   } catch (e) {
-    readStatus(n, 'unreachable', 'bad');
+    readStatus(n, L('unreachable'), 'bad');
     if (current?.read === n) {
-      if (readerOnScreen(n)) ctx.error(`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
-      if (!readings.has(n)) $('r-source').textContent = 'Not read: nobody serving this channel answered.';
+      if (readerOnScreen(n)) ctx.error(L`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
+      if (!readings.has(n)) $('r-source').textContent = L('Not read: nobody serving this channel answered.');
       $('gateway-warn').hidden = false;
     }
   }
@@ -550,9 +551,9 @@ function showReading(n, r, how) {
   const v = JSON.parse(r.json);
   $('r-title').textContent = v.title;
   $('r-about').textContent = v.about;
-  $('r-source').textContent = `Verified ${how}: signed by the channel key, version ${v.sequence}, updated ${new Date(v.updated * 1000).toLocaleString()}.`;
+  $('r-source').textContent = L`Verified ${how}: signed by the channel key, version ${v.sequence}, updated ${new Date(v.updated * 1000).toLocaleString()}.`;
   renderPosts($('r-posts'), v, null);
-  readStatus(n, 'read', 'ok');
+  readStatus(n, L('read'), 'ok');
   if (!readerOnScreen(n)) return;
   markSeen(n);
   $('error').hidden = true;
@@ -561,7 +562,7 @@ function showReading(n, r, how) {
 // A public IPFS gateway (§D.6.2): the reader's IP is visible to it (never the owner's); the
 // record and every block are still verified here.
 async function readViaGateway(n) {
-  ctx.setStatus('reading through the gateway');
+  ctx.setStatus(L('reading through the gateway'));
   try {
     const gw = globalThis.ephemTorLab?.gateway || GATEWAY;
     const get = async (path, accept) => {
@@ -574,11 +575,11 @@ async function readViaGateway(n) {
     const car = await get(`/ipfs/${root}?format=car&dag-scope=all`, 'application/vnd.ipld.car');
     const r = ch.verify(n, rec, car, highWater(n));
     readings.set(n, r);
-    showReading(n, r, 'through the public gateway');
+    showReading(n, r, L('through the public gateway'));
     $('gateway-warn').hidden = true;
   } catch (e) {
-    ctx.setStatus('unreachable', 'bad');
-    ctx.error(`Not available through the gateway (is it mirrored to IPFS?): ${e?.message || e}`);
+    ctx.setStatus(L('unreachable'), 'bad');
+    ctx.error(L`Not available through the gateway (is it mirrored to IPFS?): ${e?.message || e}`);
   }
 }
 
@@ -594,7 +595,7 @@ async function follow(n, onions) {
 }
 
 async function unfollow(n) {
-  if (!confirm('Stop following this channel? A mirror of it stops too.')) return;
+  if (!confirm(L('Stop following this channel? A mirror of it stops too.'))) return;
   await stopMirror(n);
   follows = follows.filter((f) => f.n !== n);
   await saveFollows();
@@ -637,7 +638,7 @@ async function serveMirror(f, r) {
   await store('mirrors', f.n, r.car(), r.record());
   f.at = at;
   if (current?.read === f.n) {
-    $('mirror-text').textContent = `Mirroring while this tab is open, at ${at} (also readable in Tor Browser at http://${at}/). Send this address to the owner if you want to be in the signed mirror list.`;
+    $('mirror-text').textContent = L`Mirroring while this tab is open, at ${at} (also readable in Tor Browser at http://${at}/). Send this address to the owner if you want to be in the signed mirror list.`;
     $('mirror-note').hidden = false;
     $('b-mirror').hidden = true;
   }
@@ -646,7 +647,7 @@ async function serveMirror(f, r) {
 
 async function startMirror(n, onions) {
   const r = readings.get(n);
-  if (!r) return ctx.error('Read the channel first.');
+  if (!r) return ctx.error(L('Read the channel first.'));
   let f = follows.find((x) => x.n === n);
   if (!f) {
     await follow(n, onions);
@@ -670,7 +671,7 @@ async function resumeMirror(f) {
     readings.set(f.n, r);
     await serveMirror(f, r);
   } catch (e) {
-    ctx.error(`The stored mirror could not be served: ${e?.message || e}`);
+    ctx.error(L`The stored mirror could not be served: ${e?.message || e}`);
   }
 }
 
@@ -696,7 +697,7 @@ async function scanOwned() {
       // A channel already online keeps its address (serving is idempotent in Rust).
       found.push({ i, n, t: JSON.parse(ch.view(i)).title, onion: owned.find((o) => o.n === n)?.onion || '', away: !writer });
     } catch (e) {
-      ctx.error(`Your channel ${i} could not be opened: ${e?.message || e}`);
+      ctx.error(L`Your channel ${i} could not be opened: ${e?.message || e}`);
     }
   }
   owned = found;
@@ -706,7 +707,7 @@ async function scanOwned() {
 // Online means reachable: arti has published the onion's descriptor (usually under a minute
 // after launch); before that, readers' dials fail.
 const reachOf = (o) => (o.onion ? ch.reach(o.i) : '');
-const REACH = { reachable: 'online through Tor', degraded: 'online through Tor', publishing: 'online, still publishing its address', unreachable: 'online, still publishing its address' };
+const REACH = { reachable: L('online through Tor'), degraded: L('online through Tor'), publishing: L('online, still publishing its address'), unreachable: L('online, still publishing its address') };
 
 function renderOwned() {
   const ul = $('owns');
@@ -716,17 +717,17 @@ function renderOwned() {
     const r = reachOf(o);
     li.className = (current?.own === o.i ? 'active ' : '') + (o.onion ? 'ok' : '');
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
-    li.querySelector('b').textContent = o.t || `Channel ${o.i}`;
+    li.querySelector('b').textContent = o.t || L`Channel ${o.i}`;
     avatar(li, o.t || o.n);
-    li.querySelector('.sub').textContent = o.restoring ? 'restoring from your other device…' : o.away ? 'written by your other device' : REACH[r] || 'offline';
+    li.querySelector('.sub').textContent = o.restoring ? L('restoring from your other device…') : o.away ? L('written by your other device') : REACH[r] || L('offline');
     rowButton(li, () => { ctx.setTab('own'); showOwner(o.i); });
     ul.append(li);
   }
   $('owns-empty').hidden = owned.length > 0;
   // Not signed in for channels: "No channel yet." would read as "this identity has none".
-  $('owns-empty').textContent = signedIn() ? 'No channel yet.'
-    : ctx.app.identity_label() ? 'Your identity\'s channels show here after you enter its passphrase once (direct mode: the channels part signs in on its own).'
-      : 'Sign in with a saved identity to see its channels.';
+  $('owns-empty').textContent = signedIn() ? L('No channel yet.')
+    : ctx.app.identity_label() ? L('Your identity\'s channels show here after you enter its passphrase once (direct mode: the channels part signs in on its own).')
+      : L('Sign in with a saved identity to see its channels.');
   renderDiag();
 }
 
@@ -749,6 +750,7 @@ function showOwner(i) {
   current = { own: i };
   if (o.away || o.restoring) return showAway(o);
   ctx.showPane('v-own');
+  $('publish-state').textContent = '';
   renderOwn(o);
   renderOwned();
 }
@@ -759,13 +761,13 @@ function renderOwn(o) {
   $('o-title').textContent = v.title;
   $('o-about').textContent = v.about;
   renderServing(o);
-  $('i-mirrors').value = v.mirrors.join(', ');
+  // A sync in the background redraws the page: never over what is being typed.
+  if (document.activeElement !== $('i-mirrors')) $('i-mirrors').value = v.mirrors.join(', ');
   $('o-link').value = o.onion ? linkFor(o, v) : '';
   $('o-plain').hidden = !o.onion;
   $('o-plain-url').textContent = o.onion ? `http://${o.onion}/` : '';
-  $('publish-state').textContent = '';
   $('o-missing').hidden = !v.missing;
-  $('o-missing').textContent = v.missing ? `${v.missing} older post${v.missing === 1 ? ' is' : 's are'} not on this device yet: they join when your other device, a mirror or a backup has them. New posts continue the same channel.` : '';
+  $('o-missing').textContent = v.missing ? Ln(v.missing, '{0} older post is not on this device yet: it joins when your other device, a mirror or a backup has it. New posts continue the same channel.', '{0} older posts are not on this device yet: they join when your other device, a mirror or a backup has them. New posts continue the same channel.') : '';
   renderPosts($('o-posts'), v, o);
   fillPick(o);
 }
@@ -773,8 +775,8 @@ function renderOwn(o) {
 function renderServing(o) {
   const r = reachOf(o);
   const at = o.onion ? `${o.onion.slice(0, 8)}….onion` : '';
-  $('o-serving').textContent = !o.onion ? 'Not online yet: waiting for Tor.'
-    : `Online through Tor while this tab is open (${at}).${r === 'reachable' || r === 'degraded' ? '' : ' Tor is still publishing its address: some readers may not reach it for a minute or two.'}`;
+  $('o-serving').textContent = !o.onion ? L('Not online yet: waiting for Tor.')
+    : L`Online through Tor while this tab is open (${at}).${r === 'reachable' || r === 'degraded' ? '' : L(' Tor is still publishing its address: some readers may not reach it for a minute or two.')}`;
 }
 
 /** Before writing: if the lease was not read recently, read it now; another device holding it
@@ -818,13 +820,13 @@ function renderIdentityNote() {
   const separate = !!$('signin').dataset.separate;
   $('signin').hidden = !!label && !separate;
   $('ch-new').hidden = !label;
-  $('ch-identity').textContent = label ? `Owned by your identity “${label}”: the channel's keys are derived from it.` : '';
+  $('ch-identity').textContent = label ? L`Owned by your identity “${label}”: the channel's keys are derived from it.` : '';
   $('b-ch-separate').hidden = !ctx.TOR || !label || separate;
   $('signin-why').textContent = !ctx.TOR
-    ? 'In direct mode the Tor part of Ephem needs your passphrase once to own channels.'
+    ? L('In direct mode the Tor part of Ephem needs your passphrase once to own channels.')
     : chatId
-      ? 'A separate identity for channels: then its key file links nothing to your chats.'
-      : 'A channel\'s keys come from a saved identity: sign in with one (or save this one under Chats → Your identity).';
+      ? L('A separate identity for channels: then its key file links nothing to your chats.')
+      : L('A channel\'s keys come from a saved identity: sign in with one (or save this one under Chats → Your identity).');
   renderSlots();
 }
 
@@ -834,7 +836,7 @@ async function renderSlots() {
   for (const s of await slots.list()) {
     const li = document.createElement('li');
     const b = document.createElement('button');
-    b.textContent = `${s.label || '(no label)'} · ${s.handle}`;
+    b.textContent = `${s.label || L('(no label)')} · ${s.handle}`;
     b.onclick = () => { ul.dataset.pick = s.id; for (const x of ul.querySelectorAll('button')) x.classList.toggle('primary', x === b); };
     li.append(b);
     ul.append(li);
@@ -852,7 +854,7 @@ async function signIn() {
   try {
     const pick = $('ch-slots').dataset.pick;
     const blob = pick ? (await slots.list()).find((s) => s.id === pick)?.blob : new Uint8Array(await $('i-ch-file').files[0]?.arrayBuffer() ?? new ArrayBuffer(0));
-    if (!blob?.length) return ctx.error('Choose a remembered identity or a key file.');
+    if (!blob?.length) return ctx.error(L('Choose a remembered identity or a key file.'));
     const pass = enc.encode($('i-ch-pass').value);
     $('i-ch-pass').value = '';
     ch.sign_in(blob, pass);
@@ -865,18 +867,18 @@ async function signIn() {
     if (owned.length) showOwner(owned[0].i);
     else newChannel();
   } catch (e) {
-    ctx.error(e === 'E_KEYFILE_INVALID' ? 'Wrong passphrase, or the key file is damaged.' : e?.message || e);
+    ctx.error(e === 'E_KEYFILE_INVALID' ? L('Wrong passphrase, or the key file is damaged.') : e?.message || e);
   }
 }
 
 const nextIndex = () => { for (let i = 0; i < MAX_OWNED; i++) if (!owned.some((o) => o.i === i)) return i; return -1; };
 
 async function create() {
-  if (!$('c-understood').checked) return ctx.error('Please confirm that you understand the warnings.');
+  if (!$('c-understood').checked) return ctx.error(L('Please confirm that you understand the warnings.'));
   const title = $('i-title').value.trim();
-  if (!title) return ctx.error('A channel needs a title.');
+  if (!title) return ctx.error(L('A channel needs a title.'));
   const i = nextIndex();
-  if (i < 0) return ctx.error(`At most ${MAX_OWNED} channels per identity.`);
+  if (i < 0) return ctx.error(L`At most ${MAX_OWNED} channels per identity.`);
   try {
     ch.create(i, title, $('i-about').value.trim());
     const o = { i, n: ch.channel_name(i), t: '', onion: '' };
@@ -897,7 +899,7 @@ async function importBackup() {
   const files = [...$('i-import').files];
   const car = files.find((f) => f.name.endsWith('.car'));
   const rec = files.find((f) => !f.name.endsWith('.car'));
-  if (!car || !rec) return ctx.error('Choose both files of the backup: channel.car and the record.');
+  if (!car || !rec) return ctx.error(L('Choose both files of the backup: channel.car and the record.'));
   const [c, r] = [new Uint8Array(await car.arrayBuffer()), new Uint8Array(await rec.arrayBuffer())];
   // The backup is one of this identity's channels: find which.
   for (let i = 0; i < MAX_OWNED; i++) {
@@ -913,7 +915,7 @@ async function importBackup() {
     serveOwned(o);
     return;
   }
-  ctx.error('This backup is not a channel of the signed-in identity.');
+  ctx.error(L('This backup is not a channel of the signed-in identity.'));
 }
 
 // ---- one identity on several devices: the vault (§D.11) ---------------------------------------
@@ -1019,9 +1021,9 @@ async function syncVault(takeover = false) {
   let found = null;                  // null: the vault could not be read
   let failed = false;
   try {
-    if (torResolve) syncState('Starting Tor to look for this identity\'s channels on your other devices…');
+    if (torResolve) syncState(L('Starting Tor to look for this identity\'s channels on your other devices…'));
     await torUp;
-    syncState('Looking for this identity\'s channels (the list your devices share, through Tor)…');
+    syncState(L('Looking for this identity\'s channels (the list your devices share, through Tor)…'));
     const [host, root] = routing();
     try {
       const j = await ch.vault_fetch(host, root);
@@ -1036,7 +1038,7 @@ async function syncVault(takeover = false) {
       diag.read = `failed: ${e?.message || e}`;
       // Offline, or the routing service is down: keep going as we are (this device writes).
       console.info('vault:', e?.message || e);
-      syncState(`Could not read the list of your channels (${e?.message || e}); trying again soon.`);
+      syncState(L`Could not read the list of your channels (${e?.message || e}); trying again soon.`);
       failed = !takeover;
       if (failed) return;
     }
@@ -1056,12 +1058,12 @@ async function syncVault(takeover = false) {
     for (const e of todo) if (!owned.some((o) => o.i === e.index)) owned.push({ i: e.index, n: ch.channel_name(e.index), t: e.title, onion: '', restoring: true });
     owned.sort((a, b) => a.i - b.i);
     renderOwned();
-    if (todo.length) syncState(`Restoring ${todo.length} channel${todo.length === 1 ? '' : 's'} from your other device or mirrors…`);
+    if (todo.length) syncState(Ln(todo.length, 'Restoring {0} channel from your other device or mirrors…', 'Restoring {0} channels from your other device or mirrors…'));
     await Promise.all(todo.map((e) => restore(e, takeover)));
     // No list published yet (an older version, or the other device was never online since):
     // this identity's first channels may still be online at their own addresses.
     if (found === false && !owned.length) await probeOwned();
-    syncState(found === false && !owned.length ? 'No channels found for this identity. If you created one on another device, open Ephem there (with Tor) once: it then publishes the list, and this device finds it.' : '');
+    syncState(found === false && !owned.length ? L('No channels found for this identity. If you created one on another device, open Ephem there (with Tor) once: it then publishes the list, and this device finds it.') : '');
     await publishVault();
     for (const o of owned) if (!o.onion) serveOwned(o);
     renderOwned();
@@ -1092,7 +1094,7 @@ function standDown() {
     if (!owned.some((o) => o.i === e.index)) owned.push({ i: e.index, n: ch.channel_name(e.index), t: e.title, onion: '', away: true });
   }
   owned.sort((a, b) => a.i - b.i);
-  if (lost) ctx.error(`Your other device took over your channels (until at least ${timeOf(vault.until)}). This tab stopped hosting them; take over again from My channels.`);
+  if (lost) ctx.error(L`Your other device took over your channels (until at least ${timeOf(vault.until)}). This tab stopped hosting them; take over again from My channels.`);
   renderOwned();
   if (ownerOnScreen()) showOwner(current.own);
 }
@@ -1130,7 +1132,7 @@ async function restore(e, fresh) {
  *  device may be serving them). Found ones are kept here like restored ones. */
 const PROBE = 4;
 async function probeOwned() {
-  syncState('No list of your channels yet: asking your first channel addresses directly…');
+  syncState(L('No list of your channels yet: asking your first channel addresses directly…'));
   await Promise.all(Array.from({ length: PROBE }, async (_, i) => {
     const n = ch.channel_name(i);
     try {
@@ -1217,11 +1219,11 @@ async function renew() {
 
 function showAway(o) {
   ctx.showPane('v-own-away');
-  $('a-title').textContent = o.t || `Channel ${o.i}`;
+  $('a-title').textContent = o.t || L`Channel ${o.i}`;
   $('b-takeover').hidden = !!o.restoring;
   $('a-state').textContent = o.restoring
-    ? 'Restoring this channel on this device: reading it from your other device or its mirrors through Tor (up to a minute and a half). If none of them is online, it continues here without its older posts, which join later.'
-    : vault ? `Your other device writes this channel (its lease runs until at least ${timeOf(vault.until)}; it renews it while it runs).` : 'Your other device writes this channel.';
+    ? L('Restoring this channel on this device: reading it from your other device or its mirrors through Tor (up to a minute and a half). If none of them is online, it continues here without its older posts, which join later.')
+    : vault ? L`Your other device writes this channel (its lease runs until at least ${timeOf(vault.until)}; it renews it while it runs).` : L('Your other device writes this channel.');
   renderOwned();
 }
 
@@ -1264,10 +1266,10 @@ function renderFound() {
   $('found').replaceChildren(...list.map((l) => {
     const li = document.createElement('li');
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
-    const title = l.what || `${l.board ? 'Board' : 'Channel'} …${l.n.slice(-6)}`;
+    const title = l.what || `${l.board ? L('Board') : L('Channel')} …${l.n.slice(-6)}`;
     avatar(li, title);
     li.querySelector('b').textContent = `${l.board ? '▦ ' : ''}${title}`;
-    li.querySelector('.sub').textContent = `${l.board ? 'board' : 'channel'} · recommended by ${[...l.by].slice(0, 3).join(', ')}${l.by.size > 3 ? ` and ${l.by.size - 3} more` : ''}`;
+    li.querySelector('.sub').textContent = L`${l.board ? L('board') : L('channel')} · recommended by ${[...l.by].slice(0, 3).join(', ')}${l.by.size > 3 ? L` and ${l.by.size - 3} more` : ''}`;
     rowButton(li, () => openFound(l));
     return li;
   }));
@@ -1280,7 +1282,7 @@ function fillPick(o) {
     ...follows.filter((f) => f.o?.length).map((f) => ({ board: !isChannel(f), n: f.n, o: f.o, t: f.t })),
     ...owned.filter((x) => x.i !== o.i && x.onion).map((x) => ({ board: false, n: x.n, o: [x.onion], t: x.t })),
   ];
-  $('rec-pick').replaceChildren(new Option('Paste a link below', ''), ...options.map((l) => new Option(`${l.board ? '▦ ' : ''}${l.t || `…${l.n.slice(-6)}`}`, linkTo(l))));
+  $('rec-pick').replaceChildren(new Option(L('Paste a link below'), ''), ...options.map((l) => new Option(`${l.board ? '▦ ' : ''}${l.t || `…${l.n.slice(-6)}`}`, linkTo(l))));
   $('rec-pick').value = at;
   if ($('rec-pick').selectedIndex < 0) $('rec-pick').value = '';
 }
@@ -1298,28 +1300,33 @@ function renderPosts(ol, view, owner) {
     if (p.reply && bySeq.has(p.reply)) {
       const q = document.createElement('div');
       q.className = 'quote note';
-      q.textContent = `↪ #${p.reply}: ${bySeq.get(p.reply).deleted ? '(deleted)' : bySeq.get(p.reply).body.slice(0, 120)}`;
+      q.textContent = `↪ #${p.reply}: ${bySeq.get(p.reply).deleted ? L('(deleted)') : bySeq.get(p.reply).body.slice(0, 120)}`;
       li.append(q);
     }
     const body = document.createElement('div');
     body.className = 'body';
-    if (p.deleted) body.textContent = '(deleted by the owner)';
+    if (p.deleted) body.textContent = L('(deleted by the owner)');
     else textWithLinks(body, p.body, openFound);
     if (p.deleted) li.classList.add('deleted');
     li.append(body);
     if (owner && !p.deleted) {
       const del = document.createElement('button');
       del.className = 'ghost';
-      del.textContent = 'Delete';
+      del.textContent = L('Delete');
       del.onclick = () => {
-        if (!confirm('Delete this post? Followers may still have older copies.')) return;
+        if (!confirm(L('Delete this post? Followers may still have older copies.'))) return;
         change(owner, () => ch.delete(owner.i, p.seq));
       };
       li.append(del);
     }
     ol.append(li);
   }
-  if (!view.posts.length) ol.innerHTML = '<li class="note">No posts yet.</li>';
+  if (!view.posts.length) {
+    const li = document.createElement('li');
+    li.className = 'note';
+    li.textContent = L('No posts yet.');
+    ol.append(li);
+  }
 }
 
 // ---- controls ---------------------------------------------------------------------------------
@@ -1359,13 +1366,13 @@ function wire() {
   $('b-publish').onclick = async () => {
     const o = own();
     if (!o) return;
-    $('publish-state').textContent = 'publishing through Tor…';
+    $('publish-state').textContent = L('publishing through Tor…');
     try {
       await torUp;
       await ch.publish_ipfs(o.i, ...routing());
-      $('publish-state').textContent = `published (version ${JSON.parse(ch.view(o.i)).sequence})`;
+      $('publish-state').textContent = L`published (version ${JSON.parse(ch.view(o.i)).sequence})`;
     } catch (e) {
-      $('publish-state').textContent = `failed: ${e?.message || e}`;
+      $('publish-state').textContent = L`failed: ${e?.message || e}`;
     }
   };
   $('f-post').onsubmit = (e) => {
@@ -1385,7 +1392,7 @@ function wire() {
     const o = own();
     const l = linksIn($('rec-link').value)[0];
     if (!o) return;
-    if (!l) return ctx.error('Paste the link of a channel (#c=…) or board (#B=…).');
+    if (!l) return ctx.error(L('Paste the link of a channel (#c=…) or board (#B=…).'));
     const what = $('rec-what').value.trim();
     change(o, () => {
       ch.post(o.i, `${what ? `${what}\n` : ''}${linkTo(l)}`, 0);

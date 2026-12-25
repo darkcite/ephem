@@ -5,6 +5,7 @@
 // order and the windows, over reconnects too). This module holds the contents in this tab, encodes
 // photos anew (which removes camera and location data), and shows and saves what arrives.
 
+import { L } from './i18n.js';
 import { EXT, clock, drop as dropRecording, player } from './voice.js';
 
 const MB = 1024 * 1024;
@@ -32,7 +33,7 @@ export function init(host) {
   h = host;
 }
 
-const sizeText = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1000)} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
+const sizeText = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? L`${Math.round(n / 1000)} KB` : L`${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
 
 /** A name that says what it shows (crates/proto/src/text.rs `line_ok`), no path, short enough. */
 function cleanName(name) {
@@ -83,9 +84,9 @@ export async function add(c, list) {
   const max = tor ? MAX_TOR : MAX;
   for (const file of list) {
     if (!c.open || !h.select(c)) return; // the chat ended while a photo was prepared
-    if (c.tray.length >= MAX_TRAY) return h.error(`At most ${MAX_TRAY} files at a time.`);
+    if (c.tray.length >= MAX_TRAY) return h.error(L`At most ${MAX_TRAY} files at a time.`);
     if (!file.size) {
-      h.error(`“${cleanName(file.name)}” is empty, or a folder.`);
+      h.error(L`“${cleanName(file.name)}” is empty, or a folder.`);
       continue;
     }
     const media = /^(image|video)\//.test(file.type) || /\.(jpe?g|png|webp|hei[cf]|avif|gif|tiff?|dng|raw|mov|mp4|m4v|3gp)$/i.test(file.name);
@@ -123,7 +124,7 @@ export function addVoice(c, v, send) {
 export function canSend(c) {
   if (!c.open || c.$('f-send').hidden) return false;
   if (h.select(c)?.takes_files()) return true;
-  h.error('Your peer’s version of Ephem cannot receive files. Ask them to reload the page and tap Update.');
+  h.error(L('Your peer’s version of Ephem cannot receive files. Ask them to reload the page and tap Update.'));
   return false;
 }
 
@@ -132,7 +133,7 @@ function dropItem(it) {
   if (it.url) URL.revokeObjectURL(it.url);
 }
 
-const tooLarge = (file, tor) => `“${cleanName(file.name)}” is too large (${sizeText(file.size)}). The limit is ${tor ? '10 MB through Tor' : '100 MB'}.`;
+const tooLarge = (file, tor) => L`“${cleanName(file.name)}” is too large (${sizeText(file.size)}). The limit is ${tor ? L('10 MB through Tor') : L('100 MB')}.`;
 
 function clearTray(c) {
   c.tray.forEach(dropItem);
@@ -159,18 +160,18 @@ export function redraw(c) {
       li.append(img);
     }
     const t = document.createElement('span');
-    t.textContent = it.voice ? 'Voice message' : it.busy ? 'Preparing the photo…' : asPhoto ? `Photo, ${sizeText(it.photo.blob.size)}` : `${cleanName(it.file.name)}, ${sizeText(it.file.size)}`;
+    t.textContent = it.voice ? L('Voice message') : it.busy ? L('Preparing the photo…') : asPhoto ? L`Photo, ${sizeText(it.photo.blob.size)}` : `${cleanName(it.file.name)}, ${sizeText(it.file.size)}`;
     li.append(t);
     if (!it.busy && !asPhoto && it.media) {
       const w = document.createElement('em');
-      w.textContent = 'Sent as it is: it may contain where and when it was taken, and with what device.';
+      w.textContent = L('Sent as it is: it may contain where and when it was taken, and with what device.');
       li.append(w);
     }
     const x = document.createElement('button');
     x.type = 'button';
     x.className = 'ghost';
     x.textContent = '✕';
-    x.title = 'Remove';
+    x.title = L('Remove');
     x.onclick = () => {
       dropItem(it);
       c.tray.splice(c.tray.indexOf(it), 1);
@@ -185,7 +186,7 @@ export function redraw(c) {
 /** Sends what is in the tray. False if something is still being prepared or was refused. */
 export function sendTray(c) {
   if (c.tray.some((it) => it.busy)) {
-    h.error('A photo is still being prepared. Try again in a moment.');
+    h.error(L('A photo is still being prepared. Try again in a moment.'));
     return false;
   }
   const original = c.$('c-original').checked;
@@ -361,7 +362,7 @@ function next(c, sender) {
       f.state = 'offered';
       settle(f, false);
       render(c, m);
-      h.error('This device does not have enough free memory for that file.');
+      h.error(L('This device does not have enough free memory for that file.'));
       continue;
     }
     if (h.select(c)?.file_fetch(sender, m.seq, f.size, f.got) !== 0) {
@@ -399,7 +400,7 @@ export function piece(c, m, off, bytes) {
 /** Never with a type a browser would open as a page (it would be one of our own origin). */
 const save = (f) => h.save(new Blob([f.data], { type: 'application/octet-stream' }), f.name);
 
-const ODD_PHOTO = 'This is not a photo Ephem can show safely.';
+const ODD_PHOTO = L('This is not a photo Ephem can show safely.');
 
 /** A photo is shown only if its first bytes say JPEG or PNG of a sane size. */
 function show(f) {
@@ -427,7 +428,7 @@ function unplayable(f) {
   if (f.url) URL.revokeObjectURL(f.url);
   f.url = '';
   f.voice = 0;
-  f.odd = 'This is not a voice message this browser can play.';
+  f.odd = L('This is not a voice message this browser can play.');
 }
 
 /** The countdown of `m` starts once its content was on screen; a voice message was heard. */
@@ -507,7 +508,7 @@ export function clear(c) {
 // ---- on screen -------------------------------------------------------------------------------
 
 /** What lists, quotes and the reply bar say instead of the content. */
-export const label = (f) => (f.photo ? '📷 Photo' : f.voice ? `🎤 Voice message, ${clock(f.voice)}` : `📎 ${f.name}`);
+export const label = (f) => (f.photo ? L('📷 Photo') : f.voice ? L`🎤 Voice message, ${clock(f.voice)}` : `📎 ${f.name}`);
 
 function button(text, fn) {
   const b = document.createElement('button');
@@ -525,17 +526,17 @@ function progress(c, m) {
   const p = m.body.querySelector('progress');
   if (!p) return render(c, m);
   p.value = f.got;
-  m.body.querySelector('.fstate').textContent = `${sizeText(f.got)} of ${sizeText(f.size)}`;
+  m.body.querySelector('.fstate').textContent = L`${sizeText(f.got)} of ${sizeText(f.size)}`;
 }
 
 function mineState(c, m) {
   const item = c.shelf.get(m.seq);
-  if (!item) return 'not available any more';
+  if (!item) return L('not available any more');
   const jobs = [...item.to.values()];
   const done = jobs.filter((j) => j.done).length;
-  if (c.room) return done ? `received by ${done}` : jobs.length ? 'sending…' : '';
-  if (done) return 'received';
-  return jobs.length ? `sending, ${Math.floor((jobs[0].at / item.size) * 100)} %` : m.file.photo || m.file.voice ? '' : 'waiting for them to download it: keep this tab open';
+  if (c.room) return done ? L`received by ${done}` : jobs.length ? L('sending…') : '';
+  if (done) return L('received');
+  return jobs.length ? L`sending, ${Math.floor((jobs[0].at / item.size) * 100)} %` : m.file.photo || m.file.voice ? '' : L('waiting for them to download it: keep this tab open');
 }
 
 function render(c, m) {
@@ -548,7 +549,7 @@ function render(c, m) {
   if (f.photo && f.url) {
     const img = document.createElement('img');
     img.src = f.url;
-    img.alt = 'Photo';
+    img.alt = L('Photo');
     img.width = f.w;
     img.height = f.h;
     img.draggable = false;
@@ -578,19 +579,19 @@ function render(c, m) {
     say([f.photo || f.voice ? '' : sizeText(f.size), note(c, m)].filter(Boolean).join(', '));
   } else if (f.state === 'offered') {
     say(sizeText(f.size));
-    b.append(button(f.photo ? 'Show photo' : f.voice ? 'Load' : f.got ? 'Continue download' : 'Download', () => load(c, m, true)));
+    b.append(button(f.photo ? L('Show photo') : f.voice ? L('Load') : f.got ? L('Continue download') : L('Download'), () => load(c, m, true)));
   } else if (f.state === 'queued' || f.state === 'loading') {
     const p = document.createElement('progress');
     p.max = f.size;
     p.value = f.got;
     b.append(p);
-    say(f.state === 'queued' ? 'waiting…' : `${sizeText(f.got)} of ${sizeText(f.size)}`);
-    b.append(button('Cancel', () => cancel(c, m)));
+    say(f.state === 'queued' ? L('waiting…') : L`${sizeText(f.got)} of ${sizeText(f.size)}`);
+    b.append(button(L('Cancel'), () => cancel(c, m)));
   } else if (f.state === 'gone') {
-    say('not available any more');
+    say(L('not available any more'));
   } else if (!f.photo && !f.voice) {
     say(f.odd ? `${sizeText(f.size)}. ${f.odd}` : sizeText(f.size));
-    b.append(button('Save', () => save(f)));
+    b.append(button(L('Save'), () => save(f)));
   }
   if (follow) h.toBottom();
 }
@@ -599,9 +600,9 @@ function render(c, m) {
 export function actions(m, add) {
   const f = m.file;
   if (f.photo && f.url) {
-    add('View', () => view(f.url));
-    if (f.state === 'here') add('Save', () => save(f));
-  } else if (f.voice && f.state === 'here') add('Save', () => save(f));
+    add(L('View'), () => view(f.url));
+    if (f.state === 'here') add(L('Save'), () => save(f));
+  } else if (f.voice && f.state === 'here') add(L('Save'), () => save(f));
 }
 
 let viewing = '';

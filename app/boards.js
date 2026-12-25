@@ -13,6 +13,7 @@
 // Kept (BF-4, BF-5): the boards mirrored and published to IPFS in the key file (section 0x07; RAM
 // for a temporary identity), mirror onion keys derived from the identity, the last catalogs of up
 // to 8 boards in this tab's sessionStorage (32 KiB each). Nothing of boards in localStorage.
+import { L, Ln } from './i18n.js';
 import { linkTo } from './links.js';
 import * as channels from './channels.js';
 import { avatar, rowButton } from './ui.js';
@@ -75,7 +76,7 @@ function adopt(b) {
   boards = b;
   boards.set_listener((index, why) => {
     if (why === 'mirror') return persistMirror(index); // `index` is the mirrored board's name
-    if (why === 'fenced') return standDown(index, 'Another of your devices published this board: it hosts it now, and this tab stopped.');
+    if (why === 'fenced') return standDown(index, L('Another of your devices published this board: it hosts it now, and this tab stopped.'));
     persist(index);
     if (current?.own === index && !$('v-board-own').hidden) renderOwn();
   });
@@ -104,7 +105,6 @@ const kept = () => !!ctx.app.identity_label();
 // Every board name starts `k51qzi5uqu5d`: its end tells boards apart (BF-7).
 const short = (n) => `…${n.slice(-8)}`;
 const named = (title, n) => (title ? `${title} · ${short(n)}` : short(n));
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** "See also" entries from what the owner pasted: board links (their own onion, not their
  *  mirrors) and `name@onion`, in order, each once. */
@@ -126,7 +126,7 @@ const linkFor = (n, onion, mirrors = []) => linkTo({ board: true, n, o: [onion, 
 export async function openLink(text) {
   const p = new URLSearchParams(text.slice(text.indexOf('#') + 1));
   const name = p.get('B');
-  if (!name) return ctx.error('This is not a board link.');
+  if (!name) return ctx.error(L('This is not a board link.'));
   const onions = [p.get('o'), ...(p.get('m') || '').split(',')].filter(Boolean);
   ctx.setTab('follow');
   showBoard(name, onions);
@@ -177,7 +177,7 @@ async function persist(index) {
   try {
     await storeCall({ op: 'apply', name, record: d.record, added: d.added, removed: d.removed }, transfer);
   } catch (e) {
-    ctx.error?.(`The board could not be stored: ${e.message}`);
+    ctx.error?.(L`The board could not be stored: ${e.message}`);
   }
 }
 
@@ -301,9 +301,9 @@ const ownOnScreen = (i) => current?.own === i && ctx.paneOnScreen('v-board-own',
 async function takeOver(i) {
   const o = owned.find((x) => x.i === i);
   if (!o || o.taking) return;
-  if (!canHost()) return ctx.error('Hosting a board needs desktop Chrome or Firefox: phones, Safari and the installed app stop background tabs.');
+  if (!canHost()) return ctx.error(L('Hosting a board needs desktop Chrome or Firefox: phones, Safari and the installed app stop background tabs.'));
   o.taking = true;
-  $('ba-state').textContent = 'Reading the board from your other device or its mirrors through Tor (up to a few minutes)…';
+  $('ba-state').textContent = L('Reading the board from your other device or its mirrors through Tor (up to a few minutes)…');
   $('b-ba-host').disabled = true;
   try {
     const b = await net();
@@ -320,7 +320,7 @@ async function takeOver(i) {
     renderOwned();
     if (ownOnScreen(i)) showOwn(i);
   } catch (e) {
-    $('ba-state').textContent = `The board could not be read from your other device or its mirrors (${e?.message || e}). You can continue it here without its posts: numbers continue, its threads come back if a mirror still has them.`;
+    $('ba-state').textContent = L`The board could not be read from your other device or its mirrors (${e?.message || e}). You can continue it here without its posts: numbers continue, its threads come back if a mirror still has them.`;
     $('b-ba-continue').hidden = false;
   } finally {
     o.taking = false;
@@ -333,7 +333,7 @@ async function continueHere(i) {
   const e = o?.entry;
   try {
     const b = await net();
-    b.continue_board(i, e?.title || o?.title || 'Board', numberFloor(e), e?.seq || 0, (e?.mirrors || []).join(','));
+    b.continue_board(i, e?.title || o?.title || L('Board'), numberFloor(e), e?.seq || 0, (e?.mirrors || []).join(','));
     names.set(i, b.name(i));
     await persist(i);
     o.onion = b.serve(i);
@@ -344,7 +344,7 @@ async function continueHere(i) {
     renderOwned();
     if (ownOnScreen(i)) showOwn(i);
   } catch (err) {
-    ctx.error(`The board could not continue here: ${err?.message || err}`);
+    ctx.error(L`The board could not continue here: ${err?.message || err}`);
   }
 }
 
@@ -362,8 +362,8 @@ function showAway(o) {
   $('ba-title').textContent = `▦ ${named(o.title, o.name)}`;
   const e = o.entry;
   $('ba-state').textContent = o.why || (e && e.until * 1000 > Date.now()
-    ? `Your other device hosts this board (its lease runs until at least ${new Date(e.until * 1000).toLocaleTimeString()}; it renews it while it runs).`
-    : 'No device hosts this board right now.');
+    ? L`Your other device hosts this board (its lease runs until at least ${new Date(e.until * 1000).toLocaleTimeString()}; it renews it while it runs).`
+    : L('No device hosts this board right now.'));
   $('b-ba-host').disabled = !canHost();
   $('ba-host-note').hidden = canHost();
   $('b-ba-continue').hidden = true;
@@ -384,7 +384,7 @@ async function renew() {
     const e = vault?.boards?.find((x) => x.index === i);
     // A takeover within the last lease keeps its claim (a renewal of the other device raced it).
     if (leasedElsewhere(e) && Date.now() - (claimedAt.get(i) || 0) > channels.vaultApi.leaseS() * 1000) {
-      standDown(i, 'Your other device hosts this board now: this tab stopped hosting it.');
+      standDown(i, L('Your other device hosts this board now: this tab stopped hosting it.'));
     }
   }
   if (boards.open_boards().length) await channels.vaultApi.publishBoards(boards).catch((e) => console.info('vault:', e?.message || e));
@@ -394,7 +394,7 @@ function renderOwned() {
   const ul = $('board-owns');
   ul.replaceChildren();
   for (const o of owned) {
-    const li = row(named(o.title, o.name), o.onion ? 'online' : o.away ? 'hosted on your other device' : 'stored here: tap to host', current?.own === o.i);
+    const li = row(named(o.title, o.name), o.onion ? L('online') : o.away ? L('hosted on your other device') : L('stored here: tap to host'), current?.own === o.i);
     li.className += o.onion ? ' ok' : '';
     rowButton(li, () => { ctx.setTab('own'); showOwn(o.i); });
     ul.append(li);
@@ -415,32 +415,32 @@ function showNew() {
   ctx.setTab('own');
   ctx.showPane('v-board-new');
   if (!canHost()) {
-    $('bn-identity').textContent = 'Hosting a board needs desktop Chrome or Firefox: phones, Safari and the installed app stop background tabs. You can read and post on boards here.';
+    $('bn-identity').textContent = L('Hosting a board needs desktop Chrome or Firefox: phones, Safari and the installed app stop background tabs. You can read and post on boards here.');
     $('b-board-create').disabled = true;
     return;
   }
   $('bn-identity').textContent = signedIn()
-    ? `Owned by your identity “${channels.ownerLabel()}”: the board's keys are derived from it.`
-    : ctx.TOR ? 'Boards need a saved identity: save or sign in to one in Settings → Your identity first.'
-      : 'Boards need a saved identity. In direct mode the Tor part of Ephem needs its passphrase once: tap “New channel”, sign in there, then come back.';
+    ? L`Owned by your identity “${channels.ownerLabel()}”: the board's keys are derived from it.`
+    : ctx.TOR ? L('Boards need a saved identity: save or sign in to one in Settings → Your identity first.')
+      : L('Boards need a saved identity. In direct mode the Tor part of Ephem needs its passphrase once: tap “New channel”, sign in there, then come back.');
   $('b-board-create').disabled = !signedIn();
 }
 
 async function create() {
-  if (!$('bn-understood').checked) return ctx.error('Please read the warnings and tick “I understand”.');
+  if (!$('bn-understood').checked) return ctx.error(L('Please read the warnings and tick “I understand”.'));
   const title = $('bn-title').value.trim();
-  if (!title) return ctx.error('A board needs a title.');
+  if (!title) return ctx.error(L('A board needs a title.'));
   await scanOwned();
   const used = new Set(owned.map((o) => o.i));
   const i = [...Array(MAX_BOARDS).keys()].find((x) => !used.has(x));
-  if (i === undefined) return ctx.error('An identity can own at most 4 boards.');
+  if (i === undefined) return ctx.error(L('An identity can own at most 4 boards.'));
   try {
     const r = await host(i, title, $('bn-about').value, $('bn-rules').value);
     owned.push({ i, name: r.name, title, onion: r.onion });
     renderOwned();
     showOwn(i);
   } catch (e) {
-    ctx.error(`The board could not be created: ${String(e?.message || e).replace(/^E_TEXT: /, '')}`);
+    ctx.error(L`The board could not be created: ${String(e?.message || e).replace(/^E_TEXT: /, '')}`);
   }
 }
 
@@ -450,16 +450,16 @@ async function showOwn(i, thread = 0) {
   renderOwned();
   const o = owned.find((x) => x.i === i);
   if (o?.away || (o && !(await app()).open_boards().includes(i) && leasedElsewhere(o.entry))) return showAway(o);
-  if (o && !o.onion && !canHost()) return showAway(Object.assign(o, { why: 'Hosting a board needs desktop Chrome or Firefox: phones, Safari and the installed app stop background tabs.' }));
+  if (o && !o.onion && !canHost()) return showAway(Object.assign(o, { why: L('Hosting a board needs desktop Chrome or Firefox: phones, Safari and the installed app stop background tabs.') }));
   try {
     const b = await app();
     if (!b.open_boards().includes(i)) {
-      $('bo-state').textContent = 'Opening the board from this browser\'s store…';
+      $('bo-state').textContent = L('Opening the board from this browser\'s store…');
       const r = await reopen(i);
       if (o) o.onion = r.onion;
     } else if (o && !o.onion) o.onion = JSON.parse(b.status(i)).onion;
   } catch (e) {
-    $('bo-state').textContent = `The board could not be opened: ${e?.message || e}`;
+    $('bo-state').textContent = L`The board could not be opened: ${e?.message || e}`;
     return;
   }
   renderOwned();
@@ -486,9 +486,9 @@ function renderOwn() {
   if (o) o.title = v.title;
   $('bo-title').textContent = `▦ ${named(v.title, v.name)}`;
   const reach = boards.reach(i);
-  const online = { reachable: 'Online through Tor', degraded: 'Online through Tor (degraded)', publishing: 'Publishing its onion…', unreachable: 'Tor is still setting up its onion' }[reach] || 'Offline';
-  $('bo-state').textContent = `${online} · ${plural(st.threads, 'thread')} · next No. ${st.next_no} · last published ${new Date(st.seq).toLocaleTimeString()}`
-    + (st.closed_notice ? ' · the board closed itself under a flood (switches below)' : '');
+  const online = { reachable: L('Online through Tor'), degraded: L('Online through Tor (degraded)'), publishing: L('Publishing its onion…'), unreachable: L('Tor is still setting up its onion') }[reach] || L('Offline');
+  $('bo-state').textContent = L`${online} · ${Ln(st.threads, '{0} thread', '{0} threads')} · next No. ${st.next_no} · last published ${new Date(st.seq).toLocaleTimeString()}`
+    + (st.closed_notice ? L(' · the board closed itself under a flood (switches below)') : '');
   $('bo-link').value = linkFor(v.name, st.onion, v.mirrors);
   $('bo-plain').textContent = `http://${st.onion}/`;
   const sw = JSON.parse(boards.switches(i));
@@ -502,26 +502,26 @@ function renderOwn() {
   $('bo-bans-box').hidden = !bans.length;
   $('bo-bans').replaceChildren(...bans.map((b) => {
     const li = document.createElement('li');
-    li.append(b.trip, modButtons([['Unban', () => act(() => boards.unban(i, b.k))]]));
+    li.append(b.trip, modButtons([[L('Unban'), () => act(() => boards.unban(i, b.k))]]));
     return li;
   }));
   // Held posts (pre-moderation).
   const held = JSON.parse(boards.held(i));
   $('bo-held-card').hidden = !held.length;
   $('bo-held').replaceChildren(...held.map((h) => {
-    const li = postItem({ no: 0, ts: h.at, sub: h.sub, body: h.body, trip: h.trip, cap: 0, sage: false, del: 0 }, h.t ? `reply to No. ${h.t}` : 'new thread');
-    li.append(modButtons([['Approve', () => act(() => boards.approve(i, h.i))], ['Reject', () => act(() => boards.reject(i, h.i))]]));
+    const li = postItem({ no: 0, ts: h.at, sub: h.sub, body: h.body, trip: h.trip, cap: 0, sage: false, del: 0 }, h.t ? L`reply to No. ${h.t}` : L('new thread'));
+    li.append(modButtons([[L('Approve'), () => act(() => boards.approve(i, h.i))], [L('Reject'), () => act(() => boards.reject(i, h.i))]]));
     return li;
   }));
   // Reported posts (readers' reports, sealed to the owner).
   const reports = JSON.parse(boards.reports(i));
   $('bo-reports-card').hidden = !reports.length;
   $('bo-reports').replaceChildren(...reports.map((r) => {
-    const li = postItem({ no: r.no, ts: r.at, sub: r.sub, body: r.body, trip: r.trip, cap: 0, sage: false, del: 0 }, `${plural(r.count, 'report')}${r.why ? `: “${r.why}”` : ''}`);
+    const li = postItem({ no: r.no, ts: r.at, sub: r.sub, body: r.body, trip: r.trip, cap: 0, sage: false, del: 0 }, `${Ln(r.count, '{0} report', '{0} reports')}${r.why ? `: “${r.why}”` : ''}`);
     li.append(modButtons([
-      ['Delete', () => del(i, r.no)],
-      ['Open thread', () => { current.thread = r.t || r.no; renderOwn(); }],
-      ['Dismiss', () => act(() => boards.dismiss_report(i, r.no))],
+      [L('Delete'), () => del(i, r.no)],
+      [L('Open thread'), () => { current.thread = r.t || r.no; renderOwn(); }],
+      [L('Dismiss'), () => act(() => boards.dismiss_report(i, r.no))],
     ]));
     return li;
   }));
@@ -529,7 +529,7 @@ function renderOwn() {
   const helpers = JSON.parse(boards.helpers(i));
   $('bo-helpers').replaceChildren(...helpers.map((h) => {
     const li = document.createElement('li');
-    li.append(`${h.name ? `${h.name} · ` : ''}${h.trip}`, modButtons([['Remove helper', () => act(() => boards.remove_helper(i, h.k))]]));
+    li.append(`${h.name ? `${h.name} · ` : ''}${h.trip}`, modButtons([[L('Remove helper'), () => act(() => boards.remove_helper(i, h.k))]]));
     return li;
   }));
   if (document.activeElement !== $('bo-filters')) $('bo-filters').value = boards.filters(i);
@@ -537,9 +537,9 @@ function renderOwn() {
   renderCatalog($('bo-catalog'), v, (no) => { current.thread = no; renderOwn(); });
   const t = v.threads.find((x) => x.no === current.thread);
   $('bo-thread').replaceChildren();
-  $('bo-post-title').textContent = t ? `Reply to No. ${t.no} as ## Owner` : 'New thread as owner (## Owner)';
+  $('bo-post-title').textContent = t ? L`Reply to No. ${t.no} as ## Owner` : L('New thread as owner (## Owner)');
   $('bo-sub').hidden = !!t;
-  $('b-bo-post').textContent = t ? 'Post reply' : 'Post thread';
+  $('b-bo-post').textContent = t ? L('Post reply') : L('Post thread');
   $('b-bo-new').hidden = !t;
   if (t) {
     const ol = document.createElement('ol');
@@ -551,7 +551,7 @@ function renderOwn() {
   }
   $('bo-modlog').replaceChildren(...v.modlog.slice(-50).reverse().map((m) => {
     const li = document.createElement('li');
-    li.textContent = `${new Date(m.ts * 1000).toLocaleString()} · ${m.act} No. ${m.no}${m.why ? ` (${m.why})` : ''}`;
+    li.textContent = L`${new Date(m.ts * 1000).toLocaleString()} · ${m.act} No. ${m.no}${m.why ? ` (${m.why})` : ''}`;
     return li;
   }));
 }
@@ -560,21 +560,21 @@ function renderOwn() {
 const sure = (q) => confirm(q);
 
 function ownerActions(i, p, thread) {
-  const a = [['Delete', () => del(i, p.no)]];
+  const a = [[L('Delete'), () => del(i, p.no)]];
   if (p.trip) {
-    a.push(['Ban trip', () => sure(`Ban the trip ${p.trip}? It can post again only after “Unban” under Settings.`) && act(() => boards.ban(i, p.no, ''))]);
-    a.push(['Approve trip', () => act(() => boards.approve_trip_of(i, p.no, true))]);
-    a.push(['Make helper', () => {
-      const name = prompt(`Let the trip ${p.trip} delete posts, lock threads and ban trips on this board? What they do is in the public moderation log. Your name for them (only you see it):`, '');
+    a.push([L('Ban trip'), () => sure(L`Ban the trip ${p.trip}? It can post again only after “Unban” under Settings.`) && act(() => boards.ban(i, p.no, ''))]);
+    a.push([L('Approve trip'), () => act(() => boards.approve_trip_of(i, p.no, true))]);
+    a.push([L('Make helper'), () => {
+      const name = prompt(L`Let the trip ${p.trip} delete posts, lock threads and ban trips on this board? What they do is in the public moderation log. Your name for them (only you see it):`, '');
       if (name !== null) act(() => boards.add_helper(i, p.no, name.trim()));
     }]);
-    a.push(['Delete all of this trip', () => sure(`Delete every post of the trip ${p.trip}, archived ones included? (5 s to undo)`) && delMany(() => boards.delete_by_key_of(i, p.no))]);
+    a.push([L('Delete all of this trip'), () => sure(L`Delete every post of the trip ${p.trip}, archived ones included? (5 s to undo)`) && delMany(() => boards.delete_by_key_of(i, p.no))]);
   }
   if (p.no === thread) {
     const row = JSON.parse(boards.owner_view(i, [])).catalog.find((c) => c.no === thread);
-    a.push([row?.lk ? 'Unlock' : 'Lock', () => act(() => boards.set_locked(i, thread, !row?.lk))]);
-    a.push([row?.st ? 'Unstick' : 'Sticky', () => act(() => boards.set_sticky(i, thread, !row?.st))]);
-    a.push(['Prune', () => sure(`Move thread No. ${thread} to the archive now?`) && act(() => boards.prune(i, thread))]);
+    a.push([row?.lk ? L('Unlock') : L('Lock'), () => act(() => boards.set_locked(i, thread, !row?.lk))]);
+    a.push([row?.st ? L('Unstick') : L('Sticky'), () => act(() => boards.set_sticky(i, thread, !row?.st))]);
+    a.push([L('Prune'), () => sure(L`Move thread No. ${thread} to the archive now?`) && act(() => boards.prune(i, thread))]);
   }
   return a;
 }
@@ -583,7 +583,7 @@ function ownerActions(i, p, thread) {
 function delMany(f) {
   let n = 0;
   act(() => { n = f(); });
-  $('bo-undo-text').textContent = `Deleting ${n} posts…`;
+  $('bo-undo-text').textContent = Ln(n, 'Deleting {0} post…', 'Deleting {0} posts…');
   $('bo-undo').hidden = false;
   $('b-bo-undo').onclick = () => {
     boards.undo(current.own, 0);
@@ -609,7 +609,7 @@ function act(f) {
 let undoTimer = 0;
 function del(i, no) {
   act(() => boards.delete(i, no));
-  $('bo-undo-text').textContent = `Deleting No. ${no}…`;
+  $('bo-undo-text').textContent = L`Deleting No. ${no}…`;
   $('bo-undo').hidden = false;
   $('b-bo-undo').onclick = () => {
     boards.undo(i, no);
@@ -635,7 +635,7 @@ function renderFollows() {
   if (!ul) return;
   ul.replaceChildren();
   for (const f of follows()) {
-    const li = row(named(f.t, f.n), f.err ? 'unreachable right now' : f.stale ? 'host offline (stale)' : `${f.up === false ? 'host offline · ' : ''}${f.last || ''}`, current?.read === f.n);
+    const li = row(named(f.t, f.n), f.err ? L('unreachable right now') : f.stale ? L('host offline (stale)') : `${f.up === false ? L('host offline · ') : ''}${f.last || ''}`, current?.read === f.n);
     rowButton(li, () => { ctx.setTab('follow'); showBoard(f.n, f.o); });
     ul.append(li);
   }
@@ -654,7 +654,7 @@ async function showBoard(name, onions, thread = 0) {
   const cached = views.get(name) || cachedView(name);
   if (cached) renderBoard(cached);
   else {
-    $('bd-title').textContent = '▦ Board';
+    $('bd-title').textContent = L('▦ Board');
     $('bd-source').textContent = channels.READING;
     $('bd-catalog').replaceChildren();
     $('bd-posts').replaceChildren();
@@ -677,7 +677,7 @@ async function refresh(fresh = false) {
   const onions = [...new Set([known?.host, ...(known?.mirrors || []), ...(f?.o || []), ...c.onions].filter(Boolean))].slice(0, READ_ONIONS);
   try {
     const b = await net();
-    if (fresh && current === c) $('bd-source').textContent = 'Reading again on a fresh Tor connection…';
+    if (fresh && current === c) $('bd-source').textContent = L('Reading again on a fresh Tor connection…');
     const v = JSON.parse(await b.read(c.read, onions.join(','), f?.s || 0, thread ? [thread] : [], fresh));
     $('b-bd-fresh').hidden = true;
     views.set(c.read, v);
@@ -690,7 +690,7 @@ async function refresh(fresh = false) {
       f.see = v.see_also; // for “Found through what you follow” (channels.js); not kept
       f.err = false;
       f.stale = v.stale;
-      f.last = v.catalog[0] ? (v.catalog[0].sub || v.catalog[0].ex).slice(0, 60) : 'no threads yet';
+      f.last = v.catalog[0] ? (v.catalog[0].sub || v.catalog[0].ex).slice(0, 60) : L('no threads yet');
       channels.saveFollowList();
     }
     // Another thread was opened meanwhile: its own read is on the way.
@@ -698,7 +698,7 @@ async function refresh(fresh = false) {
   } catch (e) {
     if (f) f.err = true;
     $('b-bd-fresh').hidden = current !== c;
-    if (current === c) $('bd-source').textContent = views.has(c.read) ? `Showing the last verified version: the board did not answer (${e?.message || e}).` : `The board could not be read: ${e?.message || e}`;
+    if (current === c) $('bd-source').textContent = views.has(c.read) ? L`Showing the last verified version: the board did not answer (${e?.message || e}).` : L`The board could not be read: ${e?.message || e}`;
   }
   renderFollows();
 }
@@ -710,10 +710,10 @@ function renderBoard(v) {
   $('bd-rules').textContent = v.rules;
   $('bd-rules-box').hidden = !v.rules;
   $('bd-source').textContent = v.cached
-    ? `The last verified copy, read ${new Date(v.cachedAt).toLocaleString()} (not checked again yet).`
+    ? L`The last verified copy, read ${new Date(v.cachedAt).toLocaleString()} (not checked again yet).`
     : v.stale
-      ? `Board not updated since ${new Date(v.updated * 1000).toLocaleString()}; the host is offline. Reading only.`
-      : `Verified through Tor: signed by the board key, updated ${new Date(v.updated * 1000).toLocaleString()}. Posts go to its own onion, ${v.host}.`;
+      ? L`Board not updated since ${new Date(v.updated * 1000).toLocaleString()}; the host is offline. Reading only.`
+      : L`Verified through Tor: signed by the board key, updated ${new Date(v.updated * 1000).toLocaleString()}. Posts go to its own onion, ${v.host}.`;
   $('bd-source').classList.toggle('stale', !!v.stale);
   const followed = follows().some((f) => f.n === v.name);
   $('b-bd-follow').hidden = followed;
@@ -725,7 +725,7 @@ function renderBoard(v) {
   $('bd-tools').hidden = !!c.thread;
   if (!c.thread) renderCatalog($('bd-catalog'), sorted(v), (no) => { current.thread = no; setBox(); refresh(); });
   $('bd-see').hidden = !v.see_also?.length;
-  $('bd-see').replaceChildren(...(v.see_also?.length ? ['See also: ', ...v.see_also.flatMap((l) => {
+  $('bd-see').replaceChildren(...(v.see_also?.length ? [L('See also: '), ...v.see_also.flatMap((l) => {
     const [n, o] = l.split('@');
     const a = document.createElement('a');
     a.href = `#B=${n}&o=${o}`;
@@ -743,16 +743,16 @@ function renderBoard(v) {
   }
   showHelping();
   $('bd-posts').replaceChildren(...items);
-  if (c.thread && !t && !v.cached) $('bd-source').textContent += ' This thread is no longer on the board (pruned or deleted).';
+  if (c.thread && !t && !v.cached) $('bd-source').textContent += L(' This thread is no longer on the board (pruned or deleted).');
 }
 
 function renderCatalog(ol, v, open) {
-  ol.dataset.empty = v.searched ? 'No thread matches.' : 'No threads yet.'; // shown by app.css
+  ol.dataset.empty = v.searched ? L('No thread matches.') : L('No threads yet.'); // shown by app.css
   ol.replaceChildren(...v.catalog.map((t) => {
     const li = document.createElement('li');
     li.innerHTML = '<span class="grow"><b></b><span class="sub"></span></span>';
-    li.querySelector('b').textContent = `No. ${t.no} ${t.sub}${t.st ? ' 📌' : ''}${t.lk ? ' 🔒' : ''}`;
-    li.querySelector('.sub').textContent = `${plural(t.r, 'reply', 'replies')} · ${t.ex}`;
+    li.querySelector('b').textContent = L`No. ${t.no} ${t.sub}${t.st ? ' 📌' : ''}${t.lk ? ' 🔒' : ''}`;
+    li.querySelector('.sub').textContent = `${Ln(t.r, '{0} reply', '{0} replies')} · ${t.ex}`;
     li.className = current?.thread === t.no ? 'active' : '';
     rowButton(li, () => open(t.no));
     return li;
@@ -790,7 +790,7 @@ function postItem(p, extra = '') {
   li.dataset.no = p.no;
   const meta = document.createElement('div');
   meta.className = 'meta note';
-  meta.textContent = `${p.no ? `No. ${p.no}` : 'held'} · ${new Date(p.ts * 1000).toLocaleString()}${extra ? ` · ${extra}` : ''}`;
+  meta.textContent = `${p.no ? L`No. ${p.no}` : L('held')} · ${new Date(p.ts * 1000).toLocaleString()}${extra ? ` · ${extra}` : ''}`;
   if (p.trip) {
     const s = document.createElement('span');
     s.className = 'trip';
@@ -800,10 +800,10 @@ function postItem(p, extra = '') {
   if (p.cap === 1) {
     const s = document.createElement('span');
     s.className = 'cap';
-    s.textContent = ' · ## Owner';
+    s.textContent = L(' · ## Owner');
     meta.append(s);
   }
-  if (p.sage) meta.append(' · sage');
+  if (p.sage) meta.append(L(' · sage'));
   li.append(meta);
   if (p.sub) {
     const h = document.createElement('b');
@@ -812,7 +812,7 @@ function postItem(p, extra = '') {
   }
   const body = document.createElement('div');
   body.className = 'body pre';
-  if (p.del) body.textContent = p.del === 3 ? '(deleted by its poster)' : '(deleted)';
+  if (p.del) body.textContent = p.del === 3 ? L('(deleted by its poster)') : L('(deleted)');
   else {
     p.body.split('\n').forEach((line, k) => {
       if (k) body.append('\n');
@@ -853,7 +853,7 @@ function showHelping() {
   $('bd-help-row').hidden = !signedIn();
   const label = helping();
   $('bd-help').checked = !!label;
-  $('bd-help-trip').textContent = label && boards ? ` as ${boards.trip_of(current.read, label)}` : '';
+  $('bd-help-trip').textContent = label && boards ? L` as ${boards.trip_of(current.read, label)}` : '';
 }
 
 /** “I help moderate here”: under the trip label typed next to it, kept in the key file. */
@@ -863,7 +863,7 @@ function setHelping() {
   const l = $('bd-trip').value.trim();
   if (on && !l) {
     $('bd-help').checked = false;
-    return void ($('bd-post-state').textContent = 'Type the trip label the owner made a helper first.');
+    return void ($('bd-post-state').textContent = L('Type the trip label the owner made a helper first.'));
   }
   const p = prefs();
   p.h = p.h.filter((h) => h.n !== n).concat(on ? [{ n, l }] : []).slice(-16);
@@ -878,7 +878,7 @@ function moreButton(p, thread, li) {
   b.type = 'button';
   b.className = 'ref more';
   b.textContent = '⋯';
-  b.setAttribute('aria-label', `Actions for No. ${p.no}`);
+  b.setAttribute('aria-label', L`Actions for No. ${p.no}`);
   b.onclick = () => {
     li.closest('ol').querySelectorAll('.mod').forEach((m) => m.remove());
     menu = menu === p.no ? 0 : p.no;
@@ -895,34 +895,34 @@ function readerActions(p, thread) {
   const draft = mine.get(`${c.read}|${p.no}`);
   const a = [];
   if (draft || own) {
-    a.push(['Delete my post', () => confirm(`Delete your post No. ${p.no}${p.no === thread ? ' and its whole thread' : ''}? Copies others already have stay with them.`)
-      && note(c, 'Deleting…', `No. ${p.no} is deleted.`, (b, onion) => (draft ? b.delete_mine(draft, p.no) : b.delete_mine_trip(c.read, onion, p.no, own)))]);
-  } else a.push(['Report', () => report(c, p.no)]);
+    a.push([L('Delete my post'), () => confirm(L`Delete your post No. ${p.no}${p.no === thread ? L(' and its whole thread') : ''}? Copies others already have stay with them.`)
+      && note(c, L('Deleting…'), L`No. ${p.no} is deleted.`, (b, onion) => (draft ? b.delete_mine(draft, p.no) : b.delete_mine_trip(c.read, onion, p.no, own)))]);
+  } else a.push([L('Report'), () => report(c, p.no)]);
   if (!label || p.cap === 1) return a;
   const help = (name, code, done, ask) => a.push([name, () => {
-    const why = prompt(`${ask} The reason is public (optional):`, '');
-    if (why !== null) note(c, 'Asking the board\'s host…', done, (b, onion) => b.help(c.read, onion, p.no, label, code, why.trim()), HELP_REFUSED);
+    const why = prompt(L`${ask} The reason is public (optional):`, '');
+    if (why !== null) note(c, L('Asking the board\'s host…'), done, (b, onion) => b.help(c.read, onion, p.no, label, code, why.trim()), HELP_REFUSED);
   }]);
-  if (!own) help('Delete (helper)', 1, `No. ${p.no} is deleted.`, `Delete No. ${p.no}${p.no === thread ? ' and its whole thread' : ''}?`);
+  if (!own) help(L('Delete (helper)'), 1, L`No. ${p.no} is deleted.`, L`Delete No. ${p.no}${p.no === thread ? L(' and its whole thread') : ''}?`);
   if (p.no === thread) {
     const locked = views.get(c.read)?.catalog.find((t) => t.no === thread)?.lk;
-    help(locked ? 'Unlock (helper)' : 'Lock (helper)', locked ? 3 : 2, `The thread is ${locked ? 'open again' : 'locked'}.`, `${locked ? 'Unlock' : 'Lock'} thread No. ${thread}?`);
+    help(locked ? L('Unlock (helper)') : L('Lock (helper)'), locked ? 3 : 2, locked ? L('The thread is open again.') : L('The thread is locked.'), locked ? L`Unlock thread No. ${thread}?` : L`Lock thread No. ${thread}?`);
   }
-  if (p.trip && !own) help('Ban trip (helper)', 4, `The trip ${p.trip} is banned.`, `Ban the trip ${p.trip}? Only the owner can undo this.`);
+  if (p.trip && !own) help(L('Ban trip (helper)'), 4, L`The trip ${p.trip} is banned.`, L`Ban the trip ${p.trip}? Only the owner can undo this.`);
   return a;
 }
 
-const HELP_REFUSED = 'Refused: this trip is not a helper of this board, or the post is the owner\'s, another helper\'s, or gone.';
+const HELP_REFUSED = L('Refused: this trip is not a helper of this board, or the post is the owner\'s, another helper\'s, or gone.');
 
 /** Reports post `no` to the owner: a little proof of work under a fresh key, then the reason. */
 function report(c, no) {
-  const why = prompt(`Report No. ${no} to the board's owner? Only they see it, and not who sent it. What is wrong with it (optional)?`, '');
+  const why = prompt(L`Report No. ${no} to the board's owner? Only they see it, and not who sent it. What is wrong with it (optional)?`, '');
   if (why === null) return;
-  note(c, 'Preparing the report…', `No. ${no} is reported to the owner.`, async (b, onion) => {
+  note(c, L('Preparing the report…'), L`No. ${no} is reported to the owner.`, async (b, onion) => {
     const draft = await b.draft(c.read, onion, no, '', true);
     const s = await solve(draft.params());
     return b.report(draft, why.trim(), s.n, s.solution);
-  }, `Refused: No. ${no} is not on the board any more.`);
+  }, L`Refused: No. ${no} is not on the board any more.`);
 }
 
 /** Sends something about a post to the board's host and says how it went. */
@@ -937,7 +937,7 @@ async function note(c, busy, done, send, refused) {
     if (current === c) await refresh();
     say(done);
   } catch (e) {
-    say((refused && /E_BOARD_REFUSED/.test(e?.message || e) ? refused : reasonOf(e)) || `Not done: ${e?.message || e}`);
+    say((refused && /E_BOARD_REFUSED/.test(e?.message || e) ? refused : reasonOf(e)) || L`Not done: ${e?.message || e}`);
   }
 }
 
@@ -955,7 +955,7 @@ async function follow() {
 async function unfollow() {
   // Whoever leaves a board does not go on serving it.
   if (current?.read && mirrored(current.read)) {
-    if (!confirm('Unfollow this board? Your mirror of it stops too.')) return;
+    if (!confirm(L('Unfollow this board? Your mirror of it stops too.'))) return;
     await stopMirror(current.read);
   }
   const list = channels.followList();
@@ -999,20 +999,20 @@ async function mirror() {
   if (!c?.read) return;
   const note = $('bd-mirror-note');
   note.hidden = false;
-  note.textContent = 'Starting the mirror…';
+  note.textContent = L('Starting the mirror…');
   try {
     const b = await net();
     const v = views.get(c.read);
     const sources = [...new Set([v?.host, ...(v?.mirrors || []), ...c.onions].filter(Boolean))].slice(0, READ_ONIONS);
     const onion = await b.mirror(c.read, sources.join(','), mirrorSeed(b, c.read));
     await persistMirror(c.read);
-    note.textContent = `Mirroring on ${onion}. It refreshes every 10 s while this tab is open${kept() ? ', and starts again when Ephem opens with this identity' : ''}. Send this address to the board's owner to sign it into the board.`;
+    note.textContent = L`Mirroring on ${onion}. It refreshes every 10 s while this tab is open${kept() ? L(', and starts again when Ephem opens with this identity') : ''}. Send this address to the board's owner to sign it into the board.`;
     rememberMirror(c.read, sources);
     if (current === c) setMirrorButtons(c.read);
     $('bd-mirror-ipfs-row').hidden = false;
     $('bd-mirror-ipfs').checked = ipfsOn(c.read);
   } catch (e) {
-    note.textContent = `The mirror could not start: ${e?.message || e}`;
+    note.textContent = L`The mirror could not start: ${e?.message || e}`;
   }
 }
 
@@ -1067,7 +1067,7 @@ function prefs() {
 async function savePrefs(p) {
   if (!kept()) return void (ramPrefs = p);
   if (ctx.app.set_section(TLV_BOARDS, JSON.stringify(p)) === 0) await ctx.persist?.();
-  else ctx.error('Your board settings are too large to save in the key file.');
+  else ctx.error(L('Your board settings are too large to save in the key file.'));
 }
 
 function rememberMirror(name, onions) {
@@ -1136,7 +1136,7 @@ function publishIpfs() {
 
 function setBox() {
   const t = current?.thread || 0;
-  $('bd-box-title').textContent = t ? `Reply to No. ${t}` : 'New thread';
+  $('bd-box-title').textContent = t ? L`Reply to No. ${t}` : L('New thread');
   $('bd-sub').hidden = !!t;
   // In a thread the reply box sits under the posts; on the catalog it opens with "＋ New thread".
   $('f-bd-post').hidden = !t && !newOpen;
@@ -1181,8 +1181,8 @@ function presolve() {
     if ((sw.trips_only || sw.approved_only) && !trip) throw new Error('E_BOARD_TRIPS');
     const t0 = performance.now();
     const about = estimate(draft.effort_now);
-    const s = await solve(draft.params(), () => { if (mine()) state.textContent = `Preparing your post${about}… ${Math.round((performance.now() - t0) / 1000)} s`; }, job);
-    if (mine()) state.textContent = `Ready (${Math.round((performance.now() - t0) / 1000)} s of work).`;
+    const s = await solve(draft.params(), () => { if (mine()) state.textContent = L`Preparing your post${about}… ${Math.round((performance.now() - t0) / 1000)} s`; }, job);
+    if (mine()) state.textContent = L`Ready (${Math.round((performance.now() - t0) / 1000)} s of work).`;
     return { draft, s, premod: sw.premod };
   })();
   box = { key, promise, job };
@@ -1191,18 +1191,18 @@ function presolve() {
 }
 
 const REASONS = {
-  E_BOARD_POW: 'The board asked for more work; try again.',
-  E_BOARD_POW_TOO_HIGH: 'The board asks for far more work than any board needs (a phone would solve for hours): not posted.',
-  E_BOARD_UNREAD: 'The board could not be read yet: posts go to the address it signs.',
-  E_TEXT: 'Your text contains invisible or direction-changing characters, which could disguise it: remove them (your text is kept).',
-  E_BOARD_BUSY: 'The board is busy (or a thread was started moments ago); try again in a minute.',
-  E_BOARD_REFUSED: 'Refused: the thread is locked or gone, the same text was just posted, it contains a word the owner blocks, or this key is banned.',
-  E_BOARD_OLD: 'The board\'s owner uses an older version of Ephem that cannot do this yet.',
-  E_BOARD_PAUSED: 'Posting is paused here, new threads are closed, or only trips the owner knows may post.',
-  E_BOARD_CLOSED: 'New threads are closed on this board right now; replies are open.',
-  E_BOARD_TRIPS: 'Only posts under a trip are accepted here right now: enter your trip label (you need a saved identity).',
-  E_BOARD_SILENT: 'No answer came from the board\'s host. Your text is kept: refresh the board to see whether it was published, and post it again if not.',
-  E_BOARD_OFFLINE: 'The board\'s host is offline: you can read from mirrors; your text is kept for later.',
+  E_BOARD_POW: L('The board asked for more work; try again.'),
+  E_BOARD_POW_TOO_HIGH: L('The board asks for far more work than any board needs (a phone would solve for hours): not posted.'),
+  E_BOARD_UNREAD: L('The board could not be read yet: posts go to the address it signs.'),
+  E_TEXT: L('Your text contains invisible or direction-changing characters, which could disguise it: remove them (your text is kept).'),
+  E_BOARD_BUSY: L('The board is busy (or a thread was started moments ago); try again in a minute.'),
+  E_BOARD_REFUSED: L('Refused: the thread is locked or gone, the same text was just posted, it contains a word the owner blocks, or this key is banned.'),
+  E_BOARD_OLD: L('The board\'s owner uses an older version of Ephem that cannot do this yet.'),
+  E_BOARD_PAUSED: L('Posting is paused here, new threads are closed, or only trips the owner knows may post.'),
+  E_BOARD_CLOSED: L('New threads are closed on this board right now; replies are open.'),
+  E_BOARD_TRIPS: L('Only posts under a trip are accepted here right now: enter your trip label (you need a saved identity).'),
+  E_BOARD_SILENT: L('No answer came from the board\'s host. Your text is kept: refresh the board to see whether it was published, and post it again if not.'),
+  E_BOARD_OFFLINE: L('The board\'s host is offline: you can read from mirrors; your text is kept for later.'),
 };
 /** The sentence for a failed post, or `undefined` for an error without one. */
 const reasonOf = (e) => REASONS[String(e?.message || e).match(/E_(BOARD_[A-Z_]+|TEXT)/)?.[0]];
@@ -1217,7 +1217,7 @@ async function submitPost(e) {
   const trip = signedIn() ? $('bd-trip').value.trim() : '';
   // A trip removes deniability (G.4): said once per board, before its first trip post (BF-8).
   if (trip && !tripWarned.has(c.read)) {
-    if (!confirm('Post under a trip? Posts under a trip are signed with a key derived from your identity: anyone holding your key file can prove you wrote them. Without a trip every post has a fresh key.')) return;
+    if (!confirm(L('Post under a trip? Posts under a trip are signed with a key derived from your identity: anyone holding your key file can prove you wrote them. Without a trip every post has a fresh key.'))) return;
     tripWarned.add(c.read);
   }
   $('b-bd-post').disabled = true;
@@ -1234,14 +1234,14 @@ async function submitPost(e) {
     if (!c.thread && r.no) current.thread = r.no;
     newOpen = false;
     setBox();
-    state.textContent = r.no ? `Posted as No. ${r.no}. Loading it…` : 'Held: it appears once the owner approves it.';
+    state.textContent = r.no ? L`Posted as No. ${r.no}. Loading it…` : L('Held: it appears once the owner approves it.');
     $('b-bd-post').disabled = false;
     // The answer came after the publish: the post is on the board now.
     await refresh();
     const v = views.get(c.read);
-    if (r.no && v?.threads.some((t) => t.posts.some((p) => p.no === r.no))) state.textContent = `✓ No. ${r.no} is on the board.`;
+    if (r.no && v?.threads.some((t) => t.posts.some((p) => p.no === r.no))) state.textContent = L`✓ No. ${r.no} is on the board.`;
   } catch (err) {
-    state.textContent = reasonOf(err) || `Not posted: ${err?.message || err}`;
+    state.textContent = reasonOf(err) || L`Not posted: ${err?.message || err}`;
     box = null;
   } finally {
     $('b-bd-post').disabled = false;
@@ -1269,7 +1269,7 @@ function estimate(effort) {
   try { rate = Number(localStorage.getItem(RATE)) || 0; } catch { /* not kept */ }
   if (!rate) return '';
   const s = effort / SOLUTIONS_PER_ATTEMPT / rate;
-  return ` (about ${s < 90 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`} on this device; it varies a lot)`;
+  return L` (about ${s < 90 ? `${Math.max(1, Math.round(s))} s` : L`${Math.round(s / 60)} min`} on this device; it varies a lot)`;
 }
 
 /** Solves `params` (Draft.params()) in up to 4 Workers; the first solution wins. `job.stop()`
@@ -1349,7 +1349,7 @@ function wire() {
   $('b-bo-mirrors').onclick = () => act(() => boards.set_mirrors(current.own, $('bo-mirrors').value));
   $('b-bo-see').onclick = () => {
     const list = seeAlso($('bo-see').value);
-    if ($('bo-see').value.trim() && !list.length) return ctx.error('Paste board links (#B=…&o=…) or name@onion entries.');
+    if ($('bo-see').value.trim() && !list.length) return ctx.error(L('Paste board links (#B=…&o=…) or name@onion entries.'));
     act(() => boards.set_see_also(current.own, list.join(',')));
   };
   $('b-bo-filters').onclick = () => act(() => boards.set_filters(current.own, $('bo-filters').value, $('bo-filters-hold').checked));
@@ -1360,7 +1360,7 @@ function wire() {
   $('bd-search').oninput = () => { const v = views.get(current?.read); if (v) renderBoard(v); };
   $('b-bo-from').onclick = () => {
     const no = Number($('bo-from').value);
-    if (no > 0 && sure(`Delete every post from No. ${no} on? (5 s to undo)`)) delMany(() => boards.delete_from(current.own, no));
+    if (no > 0 && sure(L`Delete every post from No. ${no} on? (5 s to undo)`)) delMany(() => boards.delete_from(current.own, no));
   };
   $('v-board-own').onpointerenter = () => { ownHover = true; };
   $('v-board-own').onpointerleave = () => { ownHover = false; };

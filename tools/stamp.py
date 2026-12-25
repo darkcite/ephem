@@ -12,9 +12,9 @@
   only for its channel tabs (Appendix F.3.3).
 - app/wipe.html, generated: the page that erases Ephem from the device (app/wipe.js).
 - app/channel.html, generated: old channel links (`channel.html#c=…`) move to the app.
-- app/sw.js: VERSION (= build id), FILES (the precache: the direct app) and TOR_FILES (cached on
-  first use, so direct users who never open a channel never download the Tor build), each path
-  with its SHA-384.
+- app/sw.js: VERSION (= build id), FILES (the precache: the direct app), TOR_FILES (cached on
+  first use, so direct users who never open a channel never download the Tor build) and
+  LANG_FILES (app/lang: cached on first use too), each path with its SHA-384.
 
 The build id is the first 12 hex digits of SHA-256 over every precached file, so it changes
 whenever any of them changes. Run by ./build.sh; run it again after editing app/*.js or *.css.
@@ -26,9 +26,10 @@ import os
 import re
 
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
-MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "device.js", "links.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_tor.js"]
-TOR_MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "device.js", "links.js", "ui.js", "perf.js", "pkg/ephem_tor.js"]
-HASHED = ["app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "device.js", "links.js", "pow-worker.js", "store-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest"]
+LANG_FILES = [f"lang/{f}" for f in sorted(os.listdir(os.path.join(APP, "lang")))]
+MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "device.js", "links.js", "i18n.js", "ui.js", "perf.js", *LANG_FILES, "pkg/ephem.js", "pkg/ephem_tor.js"]
+TOR_MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "device.js", "links.js", "i18n.js", "ui.js", "perf.js", *LANG_FILES, "pkg/ephem_tor.js"]
+HASHED = ["app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "device.js", "links.js", "i18n.js", "pow-worker.js", "store-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest"]
 TOR_FILES = ["tor.html", "pkg/ephem_tor.js", "pkg/ephem_tor_bg.wasm", "pkg/ephem_pow.wasm", "channel.html", "redirect.js"]
 # The Tor build's pages are precached with the direct app (security audit W-3: fetched on first
 # use, a tor.html of a later deploy pinned that deploy's app.js against this version's, and Tor
@@ -141,7 +142,7 @@ def write(rel, text):
 
 def main():
     tor_pkg = [f for f in TOR_FILES if f.startswith("pkg/")]
-    hashes = {rel: sri(read(rel)) for rel in HASHED + tor_pkg + ["redirect.js", "wipe.js"]}
+    hashes = {rel: sri(read(rel)) for rel in HASHED + LANG_FILES + tor_pkg + ["redirect.js", "wipe.js"]}
     with open(os.path.join(APP, "index.html"), encoding="utf-8") as f:
         index = f.read()
     tor = restamp(index, stamp_block(hashes, TOR_MODULES, "pkg/ephem_tor_bg.wasm", CONNECT))
@@ -153,7 +154,7 @@ def main():
     write("wipe.html", WIPE.replace("{css}", hashes["app.css"]).replace("{js}", hashes["wipe.js"]))
     # Every file feeds the build id (icons and the Tor build too), so any change makes a new SW
     # version. tor.html is derived from the others (and would contain the id itself).
-    cached = [f for f in PRECACHE if f not in ("./", "index.html", "tor.html", "channel.html")] + tor_pkg
+    cached = [f for f in PRECACHE if f not in ("./", "index.html", "tor.html", "channel.html")] + LANG_FILES + tor_pkg
     # index.html counts too (a change to it alone, e.g. a <meta>, must reach installed apps): its
     # stamped text with the build id still a placeholder, so stamping twice gives the same id.
     direct = restamp(index, stamp_block(hashes, MODULES, "pkg/ephem_bg.wasm", CONNECT))
@@ -167,7 +168,7 @@ def main():
         sw = f.read()
     sw = re.sub(r"^const VERSION = .*;$", f"const VERSION = '{build}';", sw, count=1, flags=re.M)
     # With the hash of every file as deployed: the worker stores nothing it has not checked.
-    for name, files in (("FILES", PRECACHE), ("TOR_FILES", LAZY)):
+    for name, files in (("FILES", PRECACHE), ("TOR_FILES", LAZY), ("LANG_FILES", LANG_FILES)):
         sums = {f: sri(read("index.html" if f == "./" else f)) for f in files}
         sw = re.sub(rf"^const {name} = .*;$", lambda _: f"const {name} = " + json.dumps(sums) + ";", sw, count=1, flags=re.M)
     with open(path, "w", encoding="utf-8") as f:

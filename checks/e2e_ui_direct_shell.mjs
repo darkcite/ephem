@@ -16,8 +16,8 @@ import { clean, copied, errText, film, holds, row, setup, skew, step, textIs } f
 const by = (where, ids) => ids.trim().split(/\s+/).map((id) => [id, where]);
 const COVER = new Map([
   ...by('shell', `b-update b-update-later b-back a:brand a:b-tor b-code t-code b-apply b-scan b-code-close b-scan-cancel
-    tab-chats tab-follow tab-own tab-settings b-new i-people b-invite b-go-add b-room b-scan-card a:bigmode go:identity-card go:settings go:about go:erase b-erase
-    t-stun s-ttl c-notify c-online c-hud b-disp-copy summary:perf summary:disp a:guide a:license a:source
+    tab-chats tab-follow tab-own tab-settings b-new i-people b-invite b-go-add b-room b-scan-card a:bigmode go:identity-card go:settings go:language go:about go:erase b-erase
+    t-stun s-lang s-ttl c-notify c-online c-hud b-disp-copy summary:perf summary:disp a:guide a:license a:source
     b-follow-new b-own-new b-board-new t-channel b-channel-open b-channel-scan b-card-save b-ch-separate b-cancel`),
   ...by('chat', `b-sas-ok b-sas-bad s-chat-ttl b-info b-leave c-addr b-restart b-composing-x t-msg b-send c-read c-typing b-again`),
   ...by('net', `s-privacy c-v6 .link .copy .share .drop-v6 t-answer b-answer b-scan-answer b-drop b-resume b-scan-resume t-resume b-resume-apply`),
@@ -79,7 +79,7 @@ try {
       row(`tab-${tab}`, 'click', `${tab} list and its pane`, s.sel === tab && s.list && s.others === 1 && s.view === (tab === 'settings' ? 'v-settings' : 'v-start'), JSON.stringify(s));
     }
     await p.click('#tab-settings');
-    for (const [go, sel] of [['about', '#about'], ['settings', '#settings'], ['identity-card', '#identity-card']]) {
+    for (const [go, sel] of [['about', '#about'], ['settings', '#settings'], ['language', '#language'], ['identity-card', '#identity-card']]) {
       await p.click(`#list-settings [data-go=${go}]`);
       await p.waitForTimeout(150);
       const seen = await p.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 60; });
@@ -198,6 +198,15 @@ try {
     await p.selectOption('#s-ttl', '300');
   });
 
+  // ---- the language (every language: e2e_lang.mjs) ----
+  await step('language', async () => {
+    for (const [l, word] of [['de', 'Einstellungen'], ['en', 'Settings']]) {
+      await toSettings(p);
+      await Promise.all([p.waitForEvent('load'), p.selectOption('#s-lang', l)]);
+      await p.waitForSelector('#v-start:not([hidden])');
+      row('s-lang', l, 'the page reloads in that language', (await p.textContent('#tab-settings')) === word, await p.textContent('#tab-settings'));
+    }
+  });
   // ---- settings kept on the device ----
   await step('settings', async () => {
     await toSettings(p);

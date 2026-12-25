@@ -4,6 +4,8 @@
 // handed to files.js, which sends it like any file. The microphone is on only while the red bar
 // shows: it goes off with every way out of the recording, also when the chat leaves the screen.
 
+import { L } from './i18n.js';
+
 const MAX_S = 600;             // 10 minutes: under 2 MB at our rate, under 10 MB at any browser's
 const BITS = 24_000;           // speech in Opus: about 3 KB per second
 // What browsers record, best first: Opus where possible, AAC in older Safari.
@@ -26,21 +28,21 @@ export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).
 // ---- recording -------------------------------------------------------------------------------
 
 const WHY = {
-  NotAllowedError: 'Ephem may not use the microphone. Allow it for this page in your browser’s settings, then try again.',
-  NotFoundError: 'No microphone was found.',
-  NotReadableError: 'The microphone is in use by another program.',
+  NotAllowedError: L('Ephem may not use the microphone. Allow it for this page in your browser’s settings, then try again.'),
+  NotFoundError: L('No microphone was found.'),
+  NotReadableError: L('The microphone is in use by another program.'),
 };
 
 export async function start(c) {
   if (rec || asking || !h.canSend(c)) return;
   const type = globalThis.MediaRecorder && TYPES.find((t) => MediaRecorder.isTypeSupported(t));
-  if (!type || !navigator.mediaDevices) return h.error('This browser cannot record voice messages.');
+  if (!type || !navigator.mediaDevices) return h.error(L('This browser cannot record voice messages.'));
   asking = true;
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (e) {
-    return h.error(WHY[e.name] || 'The microphone could not be started.');
+    return h.error(WHY[e.name] || L('The microphone could not be started.'));
   } finally {
     asking = false;
   }
@@ -52,7 +54,7 @@ export async function start(c) {
     mr.start();
   } catch {
     off(stream);
-    return h.error('This browser could not start the recording.');
+    return h.error(L('This browser could not start the recording.'));
   }
   const r = rec = { c, stream, mr, type: type.split(';')[0], parts: [], t0: performance.now(), ms: 0, timer: 0, then: 'keep' };
   mr.ondataavailable = (e) => { if (e.data.size) r.parts.push(e.data); };
@@ -75,7 +77,7 @@ function tick() {
   if (!h.onScreen(rec.c)) stop('keep');
   else if (s >= MAX_S) {
     stop('keep');
-    h.error('A voice message can last 10 minutes at most. The recording is above the message field.');
+    h.error(L('A voice message can last 10 minutes at most. The recording is above the message field.'));
   }
 }
 
@@ -99,7 +101,7 @@ function finished(r) {
   const parts = r.parts;
   r.parts = [];
   if (r.then === 'drop' || !r.c.open) return;
-  if (r.ms < 500 || !parts.length) return h.error('That was too short. Tap the microphone, speak, then tap Send.');
+  if (r.ms < 500 || !parts.length) return h.error(L('That was too short. Tap the microphone, speak, then tap Send.'));
   h.done(r.c, { blob: new Blob(parts, { type: r.type }), type: r.type, secs: Math.max(1, Math.round(r.ms / 1000)) }, r.then === 'send');
 }
 
@@ -124,7 +126,7 @@ export function player(url, secs, heard, bad) {
   at.step = '0.1';
   at.max = String(secs || 1);
   at.value = '0';
-  at.setAttribute('aria-label', 'Position in the voice message');
+  at.setAttribute('aria-label', L('Position in the voice message'));
   const t = document.createElement('span');
   t.className = 'vtime';
   box.append(b, at, t);
@@ -134,7 +136,7 @@ export function player(url, secs, heard, bad) {
   const total = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : secs);
   const draw = () => {
     b.textContent = audio.paused ? '▶' : '⏸';
-    b.setAttribute('aria-label', audio.paused ? 'Play the voice message' : 'Pause');
+    b.setAttribute('aria-label', audio.paused ? L('Play the voice message') : L('Pause'));
     at.max = String(total() || 1);
     at.value = String(audio.currentTime);
     t.textContent = audio.paused && !audio.currentTime ? clock(total()) : `${clock(audio.currentTime)} / ${clock(total())}`;

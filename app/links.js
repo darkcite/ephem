@@ -4,6 +4,7 @@
 // `tor.html#B=<name>&o=<onion>[&m=<mirror>,…]`. Written, found in text, and shown as buttons.
 // A channel whose posts recommend channels and boards this way is a list others can follow
 // (docs/P2P-CHAT.md §27.1): there is no list of ours.
+import { L } from './i18n.js';
 
 const ONION = '[a-z2-7]{56}\\.onion';
 const LINK = new RegExp(`(?:https?://[^\\s#]{1,200})?#([cB])=(k51[a-z0-9]{40,70})&o=(${ONION}(?:,${ONION})*)(?:&m=(${ONION}(?:,${ONION})*))?`, 'g');
@@ -34,7 +35,7 @@ export function textWithLinks(el, text, open) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chlink';
-    b.textContent = `${l.board ? '▦ Open board' : 'Open channel'} …${l.n.slice(-6)}`;
+    b.textContent = `${l.board ? L('▦ Open board') : L('Open channel')} …${l.n.slice(-6)}`;
     b.onclick = () => open(l);
     el.append(text.slice(from, l.at), b);
     from = l.end;

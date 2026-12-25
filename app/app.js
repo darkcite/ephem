@@ -10,6 +10,7 @@
 // `Chat` here (its state and its own copy of the chat views, #t-chat), and only the chat on
 // screen is attached to the page. A call for a chat selects it first, in the same task:
 // `A(c).send(…)` (network events may load another chat in Rust between two tasks).
+import { L, LANGS, Ln, lang, setLang, translate } from './i18n.js';
 import * as slots from './slots.js';
 import * as bridges from './bridges.js';
 import * as channels from './channels.js';
@@ -20,6 +21,9 @@ import * as device from './device.js';
 import * as voice from './voice.js';
 import * as perf from './perf.js';
 import { avatar, rowButton } from './ui.js';
+
+document.documentElement.lang = lang;
+translate(document.body);
 
 const TOR = document.documentElement.dataset.mode === 'tor';
 let App, qr_svg_path, photo_info, audio_info, mod;
@@ -32,52 +36,52 @@ const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
 const OWNER = 0;
-const ROLE = ['owner', 'member', 'observer'];
+const ROLE = [L('owner'), L('member'), L('observer')];
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const FLAG_GROUP = 2;
 const FLAG_TRANSFER = 4;
 const FLAG_OBSERVER = 8;
 const CONTACT_HAS_ONION = 2; // contact flags (crates/crypto/src/contacts.rs `cflags`)
 const FRAG = { 1: 'i', 2: 'a', 3: 'r', 4: 'q', 5: 't', 6: 'k' };
-const TTL_LABEL = { 5: '5 seconds', 30: '30 seconds', 60: '1 minute', 300: '5 minutes', 3600: '1 hour', 86400: '1 day' };
+const TTL_LABEL = { 5: L('5 seconds'), 30: L('30 seconds'), 60: L('1 minute'), 300: L('5 minutes'), 3600: L('1 hour'), 86400: L('1 day') };
 const TTL_SHORT = { 5: '5s', 30: '30s', 60: '1m', 300: '5m', 3600: '1h', 86400: '1d' };
 // ErrorCode values (§19) for negative return values.
 const ERR = { 0x11: 'E_ROOM_FULL', 0x12: 'E_ROOM_DISPOSED', 0x13: 'E_NOT_OWNER', 0x23: 'E_DUPLICATE_SESSION', 0x24: 'E_NOT_A_CONTACT', 0x01: 'E_INVALID_INVITE', 0x02: 'E_EXPIRED_INVITE', 0x03: 'E_INVITE_CONSUMED', 0x04: 'E_ANSWER_MISMATCH', 0x10: 'E_INVALID_ROOM',
   0x20: 'E_AUTH_FAILED', 0x21: 'E_CRYPTO_FAILED', 0x22: 'E_SAS_REJECTED', 0x30: 'E_ICE_FAILED', 0x31: 'E_NO_DIRECT_PATH', 0x32: 'E_RELAY_REJECTED',
   0x35: 'E_PEER_OFFLINE', 0x36: 'E_TOR_UNAVAILABLE', 0x40: 'E_PROTOCOL_MISMATCH', 0x41: 'E_MESSAGE_TOO_LARGE', 0x42: 'E_BACKPRESSURE', 0x43: 'E_NOT_PERMITTED', 0x44: 'E_TOO_MANY_CHATS', 0x60: 'E_KEYFILE_INVALID' };
 const MESSAGES = {
-  E_INVALID_INVITE: 'This is not a valid Ephem code. Copy the whole link again.',
-  E_EXPIRED_INVITE: 'This code has expired. Ask for a new one.',
-  E_INVITE_CONSUMED: 'This invite was already answered. Each invite connects one person.',
-  E_ANSWER_MISMATCH: 'This answer does not belong to any invite open in this tab. Open it in the tab that created the invite.',
-  E_INVALID_ROOM: 'This reconnect code belongs to a chat that is not open here.',
-  E_AUTH_FAILED: 'This reconnect code was made by someone else, not by your peer.',
-  E_PROTOCOL_MISMATCH: 'You and your peer run different versions of Ephem. Both of you: reload the page and tap Update if it is offered, then try again.',
-  E_CRYPTO_FAILED: 'The encrypted handshake failed. The codes may have been altered.',
-  E_SAS_REJECTED: 'You reported that the safety codes differ. The chat was closed: the exchange may have been intercepted.',
-  E_NO_DIRECT_PATH: 'No direct path between you and your peer. Ephem never uses a relay. Common causes: a VPN such as WARP, or strict NATs on both sides. Try another network (e.g. mobile data), or LAN only on the same Wi-Fi.',
-  E_ICE_FAILED: 'The direct connection was lost.',
-  E_TOR_UNAVAILABLE: 'Tor is not reachable from here (the Snowflake broker may be blocked on this network: try your own bridges in the settings). Tor mode never falls back to a direct connection.',
-  E_RELAY_REJECTED: 'The connection went through a relay, which Ephem does not allow. The chat was closed.',
-  E_PEER_OFFLINE: 'Your peer left the chat. Nothing was stored.',
-  E_MESSAGE_TOO_LARGE: 'Message too long (max 4096 bytes).',
-  E_BACKPRESSURE: 'Too many messages are waiting for your peer. Wait until they reconnect.',
-  E_NOT_PERMITTED: 'That is not possible right now.',
-  E_TOO_MANY_CHATS: 'This tab already holds 16 chats and rooms. Close one first.',
-  E_KEYFILE_INVALID: 'Wrong passphrase, or the key file is damaged.',
-  E_BROWSER_UNSUPPORTED: 'This browser does not support WebRTC data channels.',
-  E_DUPLICATE_SESSION: 'This identity is already open in another tab. Close it there first.',
-  E_NOT_A_CONTACT: 'That contact does not exist any more.',
-  E_ROOM_FULL: 'The room is full (16 people).',
-  E_ROOM_DISPOSED: 'The owner closed the room. Nothing was stored.',
-  E_NOT_OWNER: 'Only the room owner can do that.',
+  E_INVALID_INVITE: L('This is not a valid Ephem code. Copy the whole link again.'),
+  E_EXPIRED_INVITE: L('This code has expired. Ask for a new one.'),
+  E_INVITE_CONSUMED: L('This invite was already answered. Each invite connects one person.'),
+  E_ANSWER_MISMATCH: L('This answer does not belong to any invite open in this tab. Open it in the tab that created the invite.'),
+  E_INVALID_ROOM: L('This reconnect code belongs to a chat that is not open here.'),
+  E_AUTH_FAILED: L('This reconnect code was made by someone else, not by your peer.'),
+  E_PROTOCOL_MISMATCH: L('You and your peer run different versions of Ephem. Both of you: reload the page and tap Update if it is offered, then try again.'),
+  E_CRYPTO_FAILED: L('The encrypted handshake failed. The codes may have been altered.'),
+  E_SAS_REJECTED: L('You reported that the safety codes differ. The chat was closed: the exchange may have been intercepted.'),
+  E_NO_DIRECT_PATH: L('No direct path between you and your peer. Ephem never uses a relay. Common causes: a VPN such as WARP, or strict NATs on both sides. Try another network (e.g. mobile data), or LAN only on the same Wi-Fi.'),
+  E_ICE_FAILED: L('The direct connection was lost.'),
+  E_TOR_UNAVAILABLE: L('Tor is not reachable from here (the Snowflake broker may be blocked on this network: try your own bridges in the settings). Tor mode never falls back to a direct connection.'),
+  E_RELAY_REJECTED: L('The connection went through a relay, which Ephem does not allow. The chat was closed.'),
+  E_PEER_OFFLINE: L('Your peer left the chat. Nothing was stored.'),
+  E_MESSAGE_TOO_LARGE: L('Message too long (max 4096 bytes).'),
+  E_BACKPRESSURE: L('Too many messages are waiting for your peer. Wait until they reconnect.'),
+  E_NOT_PERMITTED: L('That is not possible right now.'),
+  E_TOO_MANY_CHATS: L('This tab already holds 16 chats and rooms. Close one first.'),
+  E_KEYFILE_INVALID: L('Wrong passphrase, or the key file is damaged.'),
+  E_BROWSER_UNSUPPORTED: L('This browser does not support WebRTC data channels.'),
+  E_DUPLICATE_SESSION: L('This identity is already open in another tab. Close it there first.'),
+  E_NOT_A_CONTACT: L('That contact does not exist any more.'),
+  E_ROOM_FULL: L('The room is full (16 people).'),
+  E_ROOM_DISPOSED: L('The owner closed the room. Nothing was stored.'),
+  E_NOT_OWNER: L('Only the room owner can do that.'),
 };
 // The same codes in Tor mode, where they mean something else.
 const TOR_MESSAGES = {
-  E_ICE_FAILED: 'Their Ephem did not take this connection. An invite: it was already used, cancelled or has expired; ask for a new one. A contact: they must be signed in with you in their contacts (adding someone works one way; send them your contact card or an invite). Both of you also need the current version of Ephem (tap Update if it is offered).',
+  E_ICE_FAILED: L('Their Ephem did not take this connection. An invite: it was already used, cancelled or has expired; ask for a new one. A contact: they must be signed in with you in their contacts (adding someone works one way; send them your contact card or an invite). Both of you also need the current version of Ephem (tap Update if it is offered).'),
 };
 // In a room, a member's link to the owner ending means the room is gone for it.
-const ROOM_MESSAGES = { E_PEER_OFFLINE: 'E_ROOM_DISPOSED', E_NOT_PERMITTED: 'You were removed from the room. Nothing was stored.' };
+const ROOM_MESSAGES = { E_PEER_OFFLINE: 'E_ROOM_DISPOSED', E_NOT_PERMITTED: L('You were removed from the room. Nothing was stored.') };
 
 const $ = (id) => document.getElementById(id);
 const dec = new TextDecoder();
@@ -99,7 +103,7 @@ const text = (ptr, len) => dec.decode(mem(ptr, len));
 const baseUrl = () => location.origin + location.pathname;
 const keyOf = (sender, seq) => `${sender}:${seq}`;
 const metaView = () => new DataView(wasm.memory.buffer, metaPtr, META.LEN);
-const errName = (neg) => ERR[-neg] || `error 0x${(-neg).toString(16)}`;
+const errName = (neg) => ERR[-neg] || L`error 0x${(-neg).toString(16)}`;
 const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = (s) => {
   s = s.trim().replace(/-/g, '+').replace(/_/g, '/');
@@ -116,7 +120,7 @@ class Chat {
     this.id = id;
     this.root = $('t-chat').content.firstElementChild.cloneNode(true);
     this.root.dataset.chat = id;
-    this.title = 'New chat';
+    this.title = L('New chat');
     this.label = '';              // status chip
     this.cls = '';
     this.preview = '';            // last message (RAM only, like the chat)
@@ -169,7 +173,7 @@ class Chat {
   }
 
   nameOf(idx) {
-    return idx === this.myIdx ? 'You' : this.names.get(idx) || (this.room ? `member ${idx}` : 'Peer');
+    return idx === this.myIdx ? L('You') : this.names.get(idx) || (this.room ? L`member ${idx}` : L('Peer'));
   }
 }
 
@@ -216,13 +220,13 @@ const onScreen = (c) => c === shown && tab === 'chats' && paneOnScreen('chat-slo
 /** The chat's line in the list: its newest message as it is now (edited, deleted or expired). */
 function renderPreview(c) {
   const m = c.msgs.get([...c.$('log').querySelectorAll('li[data-key]')].at(-1)?.dataset.key);
-  c.preview = c.cardRequest ? 'Wants to connect' : !m ? '' : m.deleted ? m.body.textContent : `${m.mine ? 'You: ' : c.room ? c.nameOf(m.sender) + ': ' : ''}${m.text.slice(0, 60)}`;
+  c.preview = c.cardRequest ? L('Wants to connect') : !m ? '' : m.deleted ? m.body.textContent : `${m.mine ? L('You: ') : c.room ? c.nameOf(m.sender) + ': ' : ''}${m.text.slice(0, 60)}`;
   renderList();
 }
 
 /** What the chip says about Tor when no chat is on screen. */
-const torChip = () => (torReady ? ['Tor ready', 'ok'] : torDown ? ['Tor failed', 'bad'] : [torStarted ? 'starting Tor' : 'Tor waits for bridges', '']);
-const TOR_WAITS = 'Tor waits for your own bridges: sign in with your identity, or set them in Settings → Tor connection.';
+const torChip = () => (torReady ? [L('Tor ready'), 'ok'] : torDown ? [L('Tor failed'), 'bad'] : [torStarted ? L('starting Tor') : L('Tor waits for bridges'), '']);
+const TOR_WAITS = L('Tor waits for your own bridges: sign in with your identity, or set them in Settings → Tor connection.');
 
 /** Back to the Chats home (new chat, identity, contacts, settings). */
 function home() {
@@ -230,14 +234,14 @@ function home() {
   shown = null;
   setTab('chats');
   showPane('v-start');
-  setStatus(...(TOR ? torChip() : ['ready', '']));
+  setStatus(...(TOR ? torChip() : [L('ready'), '']));
   renderIdentity();
   renderList();
 }
 
 /** Closes chat `c` for good (Rust wipes it) and drops its view. */
 function closeChat(c) {
-  device.over(c, 'The chat was closed on your other device.');
+  device.over(c, L('The chat was closed on your other device.'));
   files.clear(c);
   gone.set(c.id, Date.now());
   chats.delete(c.id);
@@ -300,7 +304,7 @@ function error(name) {
   $(list ? 'side' : 'pane').prepend($('error'));
   $('error').textContent = explain(name);
   $('error').hidden = false;
-  $('error').title = 'Tap to dismiss';
+  $('error').title = L('Tap to dismiss');
 }
 
 function renderList() {
@@ -314,7 +318,7 @@ function renderList() {
     li.className = (c === shown ? 'active ' : '') + (c.cls || '');
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
     li.querySelector('b').textContent = c.title + (c.verified ? ' ✔' : '') + (c.remote ? ' 💻' : '');
-    if (c.remote) li.title = 'On your other device';
+    if (c.remote) li.title = L('On your other device');
     li.querySelector('.sub').textContent = c.preview || c.label;
     avatar(li, c.title);
     if (c.unread) {
@@ -360,7 +364,8 @@ function notice(key, title, sub, open) {
     const el = document.createElement('div');
     el.className = 'notice';
     el.setAttribute('role', 'status');
-    el.innerHTML = '<span class="grow"><b></b><span class="sub"></span></span><button class="ghost" aria-label="Dismiss">×</button>';
+    el.innerHTML = '<span class="grow"><b></b><span class="sub"></span></span><button class="ghost">×</button>';
+    el.querySelector('button').setAttribute('aria-label', L('Close'));
     x = { el, n: 0, timer: 0 };
     notices.set(key, x);
     $('notices').prepend(el);
@@ -420,10 +425,10 @@ function renderExposure(c) {
   const lines = [...new Set(A(c).exposure().trim().split('\n').filter(Boolean))]; // one IP may appear with several ports
   const pretty = lines.map((l) => (l.startsWith('v6') ? 'IPv6 ' : 'IPv4 ') + l.slice(3));
   const box = c.$('exposure');
-  box.querySelector('.addrs').textContent = pretty.length ? pretty.join('\n') : 'No public address in this code (LAN only, or STUN was unreachable).';
+  box.querySelector('.addrs').textContent = pretty.length ? pretty.join('\n') : L('No public address in this code (LAN only, or STUN was unreachable).');
   box.querySelector('.v6warn').hidden = !(lines.some((l) => l.startsWith('v4')) && lines.some((l) => l.startsWith('v6')));
   box.hidden = false;
-  c.$('diag-exposure').textContent = pretty.length ? pretty.join(', ') : 'no public address';
+  c.$('diag-exposure').textContent = pretty.length ? pretty.join(', ') : L('no public address');
 }
 
 // ---- messages ------------------------------------------------------------------------------
@@ -484,7 +489,7 @@ function sysLine(c, t) {
 
 function quoteText(c, sender, seq) {
   const m = c.msgs.get(keyOf(sender, seq));
-  if (!m || m.deleted) return 'Message unavailable';
+  if (!m || m.deleted) return L('Message unavailable');
   return `${c.nameOf(sender)}: ${m.text.slice(0, 80)}`;
 }
 
@@ -522,7 +527,7 @@ function addMessage(c, sender, seq, body, ttl, reply) {
     tick = document.createElement('span');
     tick.className = 'tick';
     tick.textContent = '🕓';
-    tick.title = 'Pending';
+    tick.title = L('Pending');
     li.append(tick);
   }
   const reacts = document.createElement('span');
@@ -541,16 +546,16 @@ function addMessage(c, sender, seq, body, ttl, reply) {
   if (!mine && !c.remote && (!onScreen(c) || document.hidden)) {
     if (!onScreen(c)) {
       c.unread++;
-      noticeMessage(c, c.room ? `${c.nameOf(sender)} in ${c.title}` : c.title);
+      noticeMessage(c, c.room ? L`${c.nameOf(sender)} in ${c.title}` : c.title);
     }
-    notify(`New message in Ephem${c.room ? ' (room)' : ''}`);
+    notify(L`New message in Ephem${c.room ? L(' (room)') : ''}`);
   }
   device.touch(c, li.dataset.key);
   renderPreview(c);
   return m;
 }
 
-const noticeMessage = (c, title) => notice(`chat:${c.id}`, title, (n) => (n === 1 ? 'New message' : `${n} new messages`), () => display(c));
+const noticeMessage = (c, title) => notice(`chat:${c.id}`, title, (n) => Ln(n, 'New message', '{0} new messages'), () => display(c));
 
 /** A chat of our other device: what was read neither there nor here is unread. `quiet`: it was
  *  only described to us, so nobody has to be told of each message. */
@@ -560,7 +565,7 @@ function countUnread(c, quiet) {
   c.unread = onScreen(c) ? 0 : [...c.msgs.values()].filter((m) => !m.mine && !m.old && !m.deleted && m.seq > c.readSent).length;
   if (c.unread > was) {
     if (!quiet) noticeMessage(c, c.title);
-    notify('New message in Ephem');
+    notify(L('New message in Ephem'));
   }
   renderPreview(c);
 }
@@ -570,7 +575,7 @@ function roomTick(c, m) {
   const others = [...c.names.keys()].filter((i) => i !== c.myIdx);
   const k = others.filter((i) => (c.deliveredBy.get(i) || 0) >= m.seq).length;
   m.tick.textContent = others.length ? `✓ ${k}/${others.length}` : '🕓';
-  m.tick.title = others.length ? `Delivered to ${k} of ${others.length}` : 'Nobody else in the room yet';
+  m.tick.title = others.length ? L`Delivered to ${k} of ${others.length}` : L('Nobody else in the room yet');
   m.tick.classList.toggle('ok', others.length > 0 && k === others.length);
 }
 
@@ -586,7 +591,7 @@ function setTick(c, upto, level) {
 function setLevel(m, level) {
   m.level = level;
   m.tick.textContent = level === 1 ? '✓' : '✓✓';
-  m.tick.title = level === 1 ? 'Delivered' : 'Read';
+  m.tick.title = level === 1 ? L('Delivered') : L('Read');
   m.tick.classList.add('ok');
 }
 
@@ -621,7 +626,7 @@ function forgetText(c, m) {
 function setEdited(c, m, t) {
   m.text = m.body.textContent = t;
   m.edited = true;
-  m.meta.textContent = `${ttlLabel(m.ttl)} edited`.trim();
+  m.meta.textContent = L`${ttlLabel(m.ttl)} edited`.trim();
   refreshQuotes(c, m.li.dataset.key);
   device.touch(c, m.li.dataset.key);
   renderPreview(c);
@@ -655,14 +660,14 @@ function toggleActions(c, m) {
   const observer = c.room?.role === 2;
   // `old`: the peer restarted since and does not have the message any more.
   if (!observer && !m.old) {
-    add('Reply', () => startComposing(c, 'reply', m));
-    add('React', () => showPicker(c, m));
+    add(L('Reply'), () => startComposing(c, 'reply', m));
+    add(L('React'), () => showPicker(c, m));
   }
   if (m.file) files.actions(m, add);
-  else if (m.mine) add('Edit', () => startComposing(c, 'edit', m));
-  if (c.room?.owner && !m.mine) add('Delete for everyone', () => deleteMessage(c, m, true));
-  add(m.mine ? 'Delete for everyone' : 'Delete for me', () => deleteMessage(c, m, false));
-  if (!m.file) add('Copy', () => navigator.clipboard?.writeText(m.text).catch(() => {}));
+  else if (m.mine) add(L('Edit'), () => startComposing(c, 'edit', m));
+  if (c.room?.owner && !m.mine) add(L('Delete for everyone'), () => deleteMessage(c, m, true));
+  add(m.mine ? L('Delete for everyone') : L('Delete for me'), () => deleteMessage(c, m, false));
+  if (!m.file) add(L('Copy'), () => navigator.clipboard?.writeText(m.text).catch(() => {}));
   m.li.append(acts);
   if (document.activeElement === m.li) acts.firstChild.focus();
 }
@@ -673,7 +678,7 @@ function renderReactions(c, m) {
   for (const [by, e] of m.reactions) {
     if (!e) continue;
     const t = document.createElement('span');
-    t.textContent = `${e} ${by === c.myIdx ? 'you' : c.room ? c.nameOf(by) : 'peer'}`;
+    t.textContent = `${e} ${by === c.myIdx ? L('you') : c.room ? c.nameOf(by) : L('peer')}`;
     m.reacts.append(t);
   }
   device.touch(c, m.li.dataset.key);
@@ -686,7 +691,7 @@ function showPicker(c, m) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = e;
-    b.title = e === '✕' ? 'Remove my reaction' : 'React';
+    b.title = e === '✕' ? L('Remove my reaction') : L('React');
     b.onclick = (ev) => {
       ev.stopPropagation();
       picker.remove();
@@ -713,7 +718,7 @@ function startComposing(c, mode, m) {
   stopComposing(c);
   // An edit borrows the field: what was being written comes back after it.
   c.composing = { mode, sender: m.sender, seq: m.seq, draft: mode === 'edit' ? c.$('t-msg').value : null };
-  c.$('composing-text').textContent = mode === 'edit' ? 'Editing your message' : 'Reply to ' + quoteText(c, m.sender, m.seq);
+  c.$('composing-text').textContent = mode === 'edit' ? L('Editing your message') : L`Reply to ${quoteText(c, m.sender, m.seq)}`;
   c.$('composing').hidden = false;
   if (mode === 'edit') c.$('t-msg').value = m.text;
   c.$('t-msg').focus();
@@ -734,7 +739,7 @@ function deleteMessage(c, m, moderate) {
   }
   const r = A(c).delete(m.sender, m.seq);
   if (r < 0) return refused(r);
-  markDeleted(c, m.li.dataset.key, m.mine ? 'You deleted this message' : 'You removed this message');
+  markDeleted(c, m.li.dataset.key, m.mine ? L('You deleted this message') : L('You removed this message'));
 }
 
 // Read receipts: a message counts as read when it is on screen and the page is visible (§11.7).
@@ -784,12 +789,12 @@ function peerRestarted(c, from, shift) {
   if (c.composing?.sender === from) stopComposing(c);
   if (!c.room) c.readSent = 0;
   device.again(c);
-  let line = `${c.room ? c.nameOf(from) : 'Your peer'} restarted Ephem: the messages above are gone on their side.`;
+  let line = L`${c.room ? c.nameOf(from) : L('Your peer')} restarted Ephem: the messages above are gone on their side.`;
   // Their new tab shows a new safety code; ours stays that of the first connection. Comparing
   // the two would look like an attack.
   if (!c.room && !c.$('sas').hidden) {
     c.$('sas').hidden = true;
-    line += ' The safety code was not confirmed and can no longer be compared here: start a new chat to compare codes.';
+    line += L(' The safety code was not confirmed and can no longer be compared here: start a new chat to compare codes.');
   }
   sysLine(c, line);
 }
@@ -813,7 +818,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
   if (kind === EV.TUNNEL) return tunnel.send(mv.getUint8(META.CHAT), num, mem(ptr, len)); // also the last frame of a chat just closed
   const c = ensureChat(mv.getUint8(META.CHAT));
   if (kind === EV.CARD && num === 3) { // the first connection through somebody's card
-    if (c) sysLine(c, 'You came through their contact card, so they are asked first: they see your messages only after they accept.');
+    if (c) sysLine(c, L('You came through their contact card, so they are asked first: they see your messages only after they accept.'));
     return later(persist);
   }
   if (!c) return;
@@ -837,7 +842,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     }
     case EV.PROGRESS:
-      if (primary(c, from)) c.status(['', 'gathering', 'connecting', 'handshake'][num] || '');
+      if (primary(c, from)) c.status(['', L('gathering'), L('connecting'), L('handshake')][num] || '');
       break;
     case EV.CONNECTED: {
       const b = mem(ptr, len);
@@ -845,16 +850,16 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       if (!primary(c, from)) {
         if (c.room.owner && from === PENDING) {
           hideRoomInvite(c);
-          sysLine(c, 'Someone answered your invite. Admitting them to the room…');
+          sysLine(c, L('Someone answered your invite. Admitting them to the room…'));
         }
         if (c.room.owner && resumed) {
           c.$('resume').hidden = true;
-          c.status('room open', 'ok');
+          c.status(L('room open'), 'ok');
         }
         later(() => renderRoom(c));
         break;
       }
-      c.status('connected', 'ok');
+      c.status(L('connected'), 'ok');
       c.codeExpires = 0;
       if (c === shown) $('error').hidden = true; // about a code before this one
       c.lost = false;
@@ -862,9 +867,9 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         c.$('resume').hidden = true;
         c.$('b-redial').hidden = true;
         c.$('peer-state').textContent = '';
-        c.pathText = c.viaTor ? 'through Tor' : c.pathText;
+        c.pathText = c.viaTor ? L('through Tor') : c.pathText;
         renderPath(c);
-        sysLine(c, `Reconnected ${overTor(c) ? 'through Tor' : 'directly'}. Pending messages are being delivered.`);
+        sysLine(c, L`Reconnected ${overTor(c) ? L('through Tor') : L('directly')}. Pending messages are being delivered.`);
         break;
       }
       const d = String(num).padStart(6, '0');
@@ -880,19 +885,19 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       c.$('sas-digits').textContent = digits;
       c.$('sas-emoji').textContent = emoji;
       c.$('sas-help').textContent = c.room
-        ? 'Compare it with the room owner on another channel, for example a call. It proves the room (and its member list) comes from them.'
-        : 'Compare it with your peer on another channel, for example a call. If it differs, someone may be in the middle.';
+        ? L('Compare it with the room owner on another channel, for example a call. It proves the room (and its member list) comes from them.')
+        : L('Compare it with your peer on another channel, for example a call. If it differs, someone may be in the middle.');
       c.$('peer').textContent = handle;
       c.$('peer').dataset.handle = handle;
-      c.title = c.room ? `Room of ${handle}` : handle;
+      c.title = c.room ? L`Room of ${handle}` : handle;
       c.$('imp-warn').hidden = true;
       c.$('sas').hidden = false;
       c.$('sas').classList.remove('optional');
-      c.$('verified').textContent = 'unverified';
+      c.$('verified').textContent = L('unverified');
       c.$('verified').className = 'pill';
       if (c.cardRequest) later(() => showCardRequest(c));
       if (c.viaTor) {
-        c.pathText = 'through Tor';
+        c.pathText = L('through Tor');
         renderPath(c);
       }
       if (c.calling) {
@@ -901,15 +906,15 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         c.$('b-redial').hidden = true;
         c.$('peer-state').textContent = '';
         c.$('s-chat-ttl').disabled = false;
-        sysLine(c, 'Connected through Tor. Messages that waited are being delivered.');
+        sysLine(c, L('Connected through Tor. Messages that waited are being delivered.'));
         later(() => renderPeer(c));
-      } else openChat(c, c.room ? 'Connected to the room owner. The member list arrives next.'
-        : c.viaTor ? 'Connected through Tor. The codes you exchanged contained your network addresses, so each of you may have seen the other\'s. Messages are end-to-end encrypted and exist only in these two tabs.'
-        : TOR ? 'Connected through Tor: neither of you sees the other\'s IP address. Messages are end-to-end encrypted and exist only in these two tabs.'
-          : 'Connected directly. Messages are end-to-end encrypted and exist only in these two tabs.');
+      } else openChat(c, c.room ? L('Connected to the room owner. The member list arrives next.')
+        : c.viaTor ? L('Connected through Tor. The codes you exchanged contained your network addresses, so each of you may have seen the other\'s. Messages are end-to-end encrypted and exist only in these two tabs.')
+        : TOR ? L('Connected through Tor: neither of you sees the other\'s IP address. Messages are end-to-end encrypted and exist only in these two tabs.')
+          : L('Connected directly. Messages are end-to-end encrypted and exist only in these two tabs.'));
       if (c !== shown) {
-        notify('A chat connected in Ephem');
-        notice(`chat:${c.id}`, c.title || 'A chat', 'Connected', () => display(c));
+        notify(L('A chat connected in Ephem'));
+        notice(`chat:${c.id}`, c.title || L('A chat'), L('Connected'), () => display(c));
       }
       break;
     }
@@ -918,8 +923,8 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     case EV.MISSED:
       sysLine(c, num
-        ? `${c.nameOf(from)} receives messages again, but missed ${num} of yours.`
-        : `${c.nameOf(from)} has too many messages waiting: they miss your new ones until they catch up.`);
+        ? L`${c.nameOf(from)} receives messages again, but missed ${num} of yours.`
+        : L`${c.nameOf(from)} has too many messages waiting: they miss your new ones until they catch up.`);
       break;
     case EV.HELLO: {
       if (c.transferring) break;
@@ -931,9 +936,9 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       if (c.cardRequest) later(() => showCardRequest(c));
       later(() => fillContactNick(c));
       // Both codes scanned in person: the SAS is shown but not prompted (§10.4).
-      if (num === 1 && c.$('verified').textContent === 'unverified') {
+      if (num === 1 && c.$('verified').textContent === L('unverified')) {
         c.$('sas').classList.add('optional');
-        c.$('verified').textContent = 'met in person';
+        c.$('verified').textContent = L('met in person');
       }
       later(() => renderPeer(c));
       if (c.room) later(() => renderRoom(c));
@@ -949,7 +954,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     }
     case EV.PEER_READY:
-      c.$('xfer-state').textContent = 'The new device confirmed the code.';
+      c.$('xfer-state').textContent = L('The new device confirmed the code.');
       break;
     case EV.IDENTITY_SENT:
       c.xferDone = true;
@@ -1000,8 +1005,8 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     case EV.SETTING:
       c.$('s-chat-ttl').value = String(num);
-      if (c.room) sysLine(c, num ? `The owner set messages to disappear after ${TTL_LABEL[num]}.` : 'The owner turned off disappearing messages.');
-      else sysLine(c, num ? `Your peer set messages to disappear after ${TTL_LABEL[num]}.` : 'Your peer turned off disappearing messages.');
+      if (c.room) sysLine(c, num ? L`The owner set messages to disappear after ${TTL_LABEL[num]}.` : L('The owner turned off disappearing messages.'));
+      else sysLine(c, num ? L`Your peer set messages to disappear after ${TTL_LABEL[num]}.` : L('Your peer turned off disappearing messages.'));
       break;
     case EV.EDITED: {
       const m = c.msgs.get(keyOf(from, num));
@@ -1010,28 +1015,28 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     }
     case EV.DELETED: {
       const sender = mv.getUint8(META.SENDER);
-      markDeleted(c, keyOf(sender, num), sender !== from && from === OWNER ? 'Removed by the room owner' : 'Message deleted');
+      markDeleted(c, keyOf(sender, num), sender !== from && from === OWNER ? L('Removed by the room owner') : L('Message deleted'));
       break;
     }
     case EV.EXPIRED:
       removeMessage(c, keyOf(mv.getUint8(META.SENDER), num));
       break;
     case EV.TYPING:
-      c.$('peer-state').textContent = num ? 'typing…' : '';
+      c.$('peer-state').textContent = num ? L('typing…') : '';
       break;
     case EV.DEGRADED:
       if (!primary(c, from)) break;
-      c.status('no response', 'bad');
-      c.$('peer-state').textContent = c.room ? 'owner not responding…' : 'connection problem…';
+      c.status(L('no response'), 'bad');
+      c.$('peer-state').textContent = c.room ? L('owner not responding…') : L('connection problem…');
       break;
     case EV.ALIVE:
       if (!primary(c, from)) break;
-      c.status('connected', 'ok');
+      c.status(L('connected'), 'ok');
       c.$('peer-state').textContent = '';
       c.$('b-redial').hidden = true;
       break;
     case EV.PEER_HIDDEN:
-      if (!c.room) c.$('peer-state').textContent = num ? 'in background' : '';
+      if (!c.room) c.$('peer-state').textContent = num ? L('in background') : '';
       break;
     case EV.PATH:
       if (!primary(c, from)) break;
@@ -1045,24 +1050,24 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       if (c.calling || (overTor(c) && !c.open)) {
         // A first dial that did not get through yet: it is dialled again.
-        c.status('connecting via Tor');
+        c.status(L('connecting via Tor'));
         break;
       }
-      c.status('disconnected', 'bad');
+      c.status(L('disconnected'), 'bad');
       c.lost = true;
-      c.$('peer-state').textContent = c.room ? 'owner unreachable' : '';
+      c.$('peer-state').textContent = c.room ? L('owner unreachable') : '';
       if (overTor(c)) {
         // No reconnect codes over Tor: whoever dialled dials the onion again (§28.5); the host
         // waits for it. In a room the member dials its owner.
         const dialler = c.room ? !c.room.owner : c.viaTor ? c.viaTor.dials : c.myIdx === 1;
-        if (c.open) sysLine(c, dialler ? 'The Tor connection dropped. Reconnecting through Tor…' : 'The Tor connection dropped. Waiting for your peer to reconnect: their Ephem dials yours again (their tab must be open).');
-        c.$('peer-state').textContent = dialler ? 'reconnecting…' : 'waiting for your peer…';
+        if (c.open) sysLine(c, dialler ? L('The Tor connection dropped. Reconnecting through Tor…') : L('The Tor connection dropped. Waiting for your peer to reconnect: their Ephem dials yours again (their tab must be open).'));
+        c.$('peer-state').textContent = dialler ? L('reconnecting…') : L('waiting for your peer…');
         c.$('b-redial').hidden = !dialler;
       } else if (c.open) {
         c.$('resume').hidden = false;
         c.$('resume-tor').hidden = !!c.room;
         c.$('resume').querySelector('.codebox').hidden = true;
-        sysLine(c, c.room ? 'Direct path to the room owner lost. Share a reconnect code with the owner to continue.' : 'Direct path lost. Continue through Tor, or share a reconnect code.');
+        sysLine(c, c.room ? L('Direct path to the room owner lost. Share a reconnect code with the owner to continue.') : L('Direct path lost. Continue through Tor, or share a reconnect code.'));
       }
       break;
     case EV.NO_PATH:
@@ -1078,10 +1083,10 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       // The core ends a chat nobody reconnected in time with the same code as one the peer left.
       if (c.rejected) break; // our own report, already on screen
-      const why = name === 'E_SAS_REJECTED' ? 'Your peer reported that the safety codes differ. The chat was closed: the exchange may have been intercepted. Compare the codes over another channel before you try again.'
-        : name === 'E_PEER_OFFLINE' && c.lost && !c.room ? 'Nobody reconnected in time, so the chat ended. Nothing was stored.'
+      const why = name === 'E_SAS_REJECTED' ? L('Your peer reported that the safety codes differ. The chat was closed: the exchange may have been intercepted. Compare the codes over another channel before you try again.')
+        : name === 'E_PEER_OFFLINE' && c.lost && !c.room ? L('Nobody reconnected in time, so the chat ended. Nothing was stored.')
           : c.room ? ROOM_MESSAGES[name] || name : name;
-      c.status('closed', 'bad');
+      c.status(L('closed'), 'bad');
       if (!c.xferDone) later(() => ended(c, why));
       break;
     }
@@ -1098,10 +1103,10 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     case EV.CARD:
       c.cardRequest = true;
-      c.title = 'From your contact card';
+      c.title = L('From your contact card');
       later(() => showCardRequest(c));
-      notify('Someone wants to connect through your contact card');
-      if (c !== shown) notice(`chat:${c.id}`, 'Someone has your contact card', 'Wants to connect: tap to answer', () => display(c));
+      notify(L('Someone wants to connect through your contact card'));
+      if (c !== shown) notice(`chat:${c.id}`, L('Someone has your contact card'), L('Wants to connect: tap to answer'), () => display(c));
       break;
   }
 };
@@ -1130,13 +1135,13 @@ function setMyIdx(c, idx) {
 // ---- a direct chat without a path goes on through Tor (§13.5) ----------------------------------
 function noPath(c, name) {
   c.codeExpires = 0;
-  c.status('no direct path', 'bad');
-  c.$('note-title').textContent = 'No direct path';
-  c.$('note-text').textContent = `${explain(name)} You can also go on through Tor: no new code is needed, if both of you tap the button within 15 minutes. It is slower.`;
+  c.status(L('no direct path'), 'bad');
+  c.$('note-title').textContent = L('No direct path');
+  c.$('note-text').textContent = L`${explain(name)} You can also go on through Tor: no new code is needed, if both of you tap the button within 15 minutes. It is slower.`;
   c.$('b-continue-tor').hidden = false;
-  c.$('b-again').textContent = 'Close';
+  c.$('b-again').textContent = L('Close');
   c.show('v-note');
-  if (c !== shown) notice(`chat:${c.id}`, c.title, 'No direct path: continue through Tor?', () => display(c));
+  if (c !== shown) notice(`chat:${c.id}`, c.title, L('No direct path: continue through Tor?'), () => display(c));
 }
 
 /** The user agreed: the session moves to its meeting point, which only the two of them know. */
@@ -1147,22 +1152,22 @@ function continueTor(c) {
   c.codeExpires = 0;
   c.$('b-continue-tor').hidden = true;
   c.$('b-restart').hidden = true;
-  c.status('connecting via Tor');
-  torWait(c, 'Starting Tor… this can take a minute.');
+  c.status(L('connecting via Tor'));
+  torWait(c, L('Starting Tor… this can take a minute.'));
   if (c.open) {
     c.$('resume').hidden = true;
-    sysLine(c, 'Continuing through Tor. Your peer must tap “Continue through Tor” too. Messages you write now are sent then.');
+    sysLine(c, L('Continuing through Tor. Your peer must tap “Continue through Tor” too. Messages you write now are sent then.'));
   } else {
-    c.$('note-title').textContent = 'Connecting through Tor…';
-    c.$('b-again').textContent = 'Cancel';
+    c.$('note-title').textContent = L('Connecting through Tor…');
+    c.$('b-again').textContent = L('Cancel');
     c.show('v-note'); // from the answer's page
   }
   tunnel.open(app, c.id, role, (n, why) => redialling(c, n, why)).catch((e) => {
     console.error(e);
-    if (chats.has(c.id)) torWait(c, 'The Tor part of Ephem did not start. Check your connection, then reload the page.');
+    if (chats.has(c.id)) torWait(c, L('The Tor part of Ephem did not start. Check your connection, then reload the page.'));
   });
   channels.torIsUp().then(() => {
-    if (c.viaTor && !c.over && c.label !== 'connected') torWait(c, 'Waiting for your peer: they must tap “Continue through Tor” too. Keep this tab open.');
+    if (c.viaTor && !c.over && c.label !== L('connected')) torWait(c, L('Waiting for your peer: they must tap “Continue through Tor” too. Keep this tab open.'));
   });
 }
 
@@ -1174,19 +1179,19 @@ function torWait(c, t) {
 
 /** Direct mode: the page's Tor part could not connect (it tries again by itself). */
 function tunnelTorFailed() {
-  if (tab === 'follow' || tab === 'own') setStatus('Tor failed', 'bad');
-  for (const c of chats.values()) if (c.viaTor && !c.over && c.label !== 'connected') torWait(c, 'Tor cannot connect right now. Ephem keeps trying while this tab is open.');
+  if (tab === 'follow' || tab === 'own') setStatus(L('Tor failed'), 'bad');
+  for (const c of chats.values()) if (c.viaTor && !c.over && c.label !== L('connected')) torWait(c, L('Tor cannot connect right now. Ephem keeps trying while this tab is open.'));
 }
 
 /** Attempt `num` to reach the peer's onion; `why` the last one failed. */
 function redialling(c, num, why) {
   if (c.calling) {
     if (num < 2) return;
-    if (num === 2) sysLine(c, `${c.title} is not reachable yet: their Ephem must be open in Tor mode and signed in, with you in their contacts. Ephem keeps calling while this tab is open.`);
-    c.$('peer-state').textContent = `calling… attempt ${num}`;
+    if (num === 2) sysLine(c, L`${c.title} is not reachable yet: their Ephem must be open in Tor mode and signed in, with you in their contacts. Ephem keeps calling while this tab is open.`);
+    c.$('peer-state').textContent = L`calling… attempt ${num}`;
     c.$('b-redial').hidden = false;
-  } else if (c.open) c.$('peer-state').textContent = `reconnecting… attempt ${num}${num > 2 ? '. Their tab may be closed: a reloaded tab cannot continue this chat' : ''}${why ? ` (last: ${why.slice(0, 80)})` : ''}`;
-  else c.$('note-text').textContent = `Not reached yet: attempt ${num}. ${c.viaTor ? 'Your peer must tap “Continue through Tor” too, and keep their tab open.' : 'Their Ephem must be open in Tor mode.'} It keeps trying; Cancel stops it.`;
+  } else if (c.open) c.$('peer-state').textContent = L`reconnecting… attempt ${num}${num > 2 ? L('. Their tab may be closed: a reloaded tab cannot continue this chat') : ''}${why ? L` (last: ${why.slice(0, 80)})` : ''}`;
+  else c.$('note-text').textContent = L`Not reached yet: attempt ${num}. ${c.viaTor ? L('Your peer must tap “Continue through Tor” too, and keep their tab open.') : L('Their Ephem must be open in Tor mode.')} It keeps trying; Cancel stops it.`;
 }
 
 // Our onion is fully reachable once arti has its descriptor on both HSDir rings (current and next
@@ -1197,7 +1202,7 @@ function renderReach() {
   const r = app.tor_reach();
   const at = `${torOnion.slice(0, 8)}….onion`;
   const full = r === 'reachable' || r === 'degraded';
-  $('tor-state').textContent = `Reachable through Tor while this tab is open (${at}): by your invites, and by your contacts when you are signed in.${full ? '' : ' Tor is still publishing your address: some peers may not reach you for a minute or two.'}`;
+  $('tor-state').textContent = L`Reachable through Tor while this tab is open (${at}): by your invites, and by your contacts when you are signed in.${full ? '' : L(' Tor is still publishing your address: some peers may not reach you for a minute or two.')}`;
 }
 
 function torEvent(num, t) {
@@ -1210,9 +1215,9 @@ function torEvent(num, t) {
     renderReach();
     // The chip shows the chat on screen; anywhere else, Tor's state.
     if (!shown) setStatus(...torChip());
-    for (const c of chats.values()) if (c.inviting && !c.open && !c.over) c.status('waiting for peer');
+    for (const c of chats.values()) if (c.inviting && !c.open && !c.over) c.status(L('waiting for peer'));
   } else if (num === 3) {
-    $('tor-state').textContent = `Tor failed: ${t}. Ephem keeps trying while this tab is open.`;
+    $('tor-state').textContent = L`Tor failed: ${t}. Ephem keeps trying while this tab is open.`;
     if (!torDown) error('E_TOR_UNAVAILABLE'); // said once, not at every try
     torDown = true;
     if (!shown) setStatus(...torChip());
@@ -1222,22 +1227,22 @@ function torEvent(num, t) {
 
 // ---- views of a chat ---------------------------------------------------------------------------
 function showCode(c, kind, code) {
-  c.$('code-title').textContent = c.transferring === 'receiver' ? 'Receive an identity' : kind === 1 || kind === 5 ? 'Your invite' : 'Your answer';
+  c.$('code-title').textContent = c.transferring === 'receiver' ? L('Receive an identity') : kind === 1 || kind === 5 ? L('Your invite') : L('Your answer');
   c.$('code-help').textContent = c.transferring === 'receiver'
-    ? 'On the old device, sign in with the identity you want to move, then scan this code (or open the link) and send back the answer.'
+    ? L('On the old device, sign in with the identity you want to move, then scan this code (or open the link) and send back the answer.')
     : c.transferring === 'sender'
-      ? 'Show this answer to the new device (QR or link). Both devices then show a safety code to compare.'
+      ? L('Show this answer to the new device (QR or link). Both devices then show a safety code to compare.')
       : kind === 5
-        ? 'Let your peer scan this QR code, or send them the link (they open it in Tor mode). It works once, and no answer is needed: keep this tab open until they connect through Tor.'
+        ? L('Let your peer scan this QR code, or send them the link (they open it in Tor mode). It works once, and no answer is needed: keep this tab open until they connect through Tor.')
         : kind === 1
-          ? 'Let your peer scan this QR code, or send them the link. It works once.'
-          : 'Send this answer back to the person who invited you (QR or link). The chat opens as soon as they apply it.';
+          ? L('Let your peer scan this QR code, or send them the link. It works once.')
+          : L('Send this answer back to the person who invited you (QR or link). The chat opens as soon as they apply it.');
   renderCodeBox(c.root.querySelector('#v-code .codebox'), kind, code);
   c.$('answer-box').hidden = kind !== 1;
   c.$('slow-path').hidden = true;
-  c.title = c.transferring ? 'Identity transfer' : kind === 1 || kind === 5 ? 'Invite (waiting)' : 'Answer (waiting)';
+  c.title = c.transferring ? L('Identity transfer') : kind === 1 || kind === 5 ? L('Invite (waiting)') : L('Answer (waiting)');
   // Over Tor nobody reaches the invite before Tor is up (torEvent says when it is).
-  c.status(kind === 1 ? 'waiting for answer' : kind === 5 && !torReady ? torChip()[0] : 'waiting for peer');
+  c.status(kind === 1 ? L('waiting for answer') : kind === 5 && !torReady ? torChip()[0] : L('waiting for peer'));
   c.inviting = kind === 5;
   c.show('v-code');
 }
@@ -1245,11 +1250,11 @@ function showCode(c, kind, code) {
 function showResumeCode(c, kind, code) {
   const box = c.$('resume').querySelector('.codebox');
   box.querySelector('.resume-help').textContent = kind === 3
-    ? 'Send this reconnect code to your peer. Then scan or paste their answer below.'
-    : 'Send this answer back to your peer. The chat reconnects as soon as they apply it.';
+    ? L('Send this reconnect code to your peer. Then scan or paste their answer below.')
+    : L('Send this answer back to your peer. The chat reconnects as soon as they apply it.');
   renderCodeBox(box, kind, code);
   c.$('resume').hidden = false;
-  c.status(kind === 3 ? 'waiting for answer' : 'waiting for peer');
+  c.status(kind === 3 ? L('waiting for answer') : L('waiting for peer'));
 }
 
 // The chat view, fresh: a 1:1 chat or a room (member: once its owner link is up).
@@ -1301,17 +1306,17 @@ function renderRoom(c) {
   c.names.clear();
   for (const [idx, , handle, , nick] of rows) c.names.set(Number(idx), nick ? `${nick} (${handle})` : handle);
   // Departures, whatever the path (left, removed, link lost for good), from the signed state.
-  for (const [idx, name] of before) if (!c.names.has(idx) && !c.removedByMe.delete(idx)) sysLine(c, `${name} is no longer in the room.`);
+  for (const [idx, name] of before) if (!c.names.has(idx) && !c.removedByMe.delete(idx)) sysLine(c, L`${name} is no longer in the room.`);
   const ul = c.$('members');
   ul.replaceChildren();
-  const LINK = { me: 'you', connected: TOR ? 'via Tor' : 'direct', connecting: 'connecting…', suspended: 'reconnecting…', 'no-path': 'no direct path', none: 'not connected' };
+  const LINK = { me: L('you'), connected: TOR ? L('via Tor') : L('direct'), connecting: L('connecting…'), suspended: L('reconnecting…'), 'no-path': L('no direct path'), none: L('not connected') };
   for (const [idx, r, , link, , sas] of rows) {
     const i = Number(idx);
     const li = document.createElement('li');
     const name = document.createElement('span');
     name.className = 'grow';
     name.innerHTML = '<b></b> <span class="role"></span> <span></span> <span class="dim"></span>';
-    name.querySelector('b').textContent = i === c.myIdx ? c.names.get(i) + ' (you)' : c.names.get(i);
+    name.querySelector('b').textContent = i === c.myIdx ? L`${c.names.get(i)} (you)` : c.names.get(i);
     name.querySelector('.role').textContent = ROLE[Number(r)];
     const st = name.children[2];
     st.textContent = link === 'me' ? '' : LINK[link] || link;
@@ -1321,11 +1326,11 @@ function renderRoom(c) {
     li.append(name);
     if (c.room.owner && i !== OWNER) {
       const rm = document.createElement('button');
-      rm.textContent = 'Remove';
+      rm.textContent = L('Remove');
       rm.onclick = () => {
-        if (!confirm(`Remove ${c.names.get(i)} from the room?`)) return;
+        if (!confirm(L`Remove ${c.names.get(i)} from the room?`)) return;
         c.removedByMe.add(i);
-        if (A(c).room_remove(i) === 0) sysLine(c, `You removed ${c.names.get(i)}.`);
+        if (A(c).room_remove(i) === 0) sysLine(c, L`You removed ${c.names.get(i)}.`);
         else c.removedByMe.delete(i);
       };
       li.append(rm);
@@ -1343,9 +1348,9 @@ function renderRoom(c) {
     A(c).room_connect();
   }
   c.$('room-confirm').hidden = c.room.owner || c.room.confirmed || version === 0 || others <= 0;
-  c.$('room-confirm-text').textContent = `Connect directly to ${others} other member${others === 1 ? '' : 's'}? Each of them will see your IP address, and you theirs (Ephem never uses a relay).`;
+  c.$('room-confirm-text').textContent = Ln(others, 'Connect directly to {0} other member? They will see your IP address, and you theirs (Ephem never uses a relay).', 'Connect directly to {0} other members? Each of them will see your IP address, and you theirs (Ephem never uses a relay).');
   for (const m of c.msgs.values()) if (m.mine && !m.deleted) roomTick(c, m);
-  c.title = c.room.owner ? `Your room (${rows.length})` : `${c.$('peer').textContent} (${rows.length})`;
+  c.title = c.room.owner ? L`Your room (${rows.length})` : `${c.$('peer').textContent} (${rows.length})`;
   renderList();
 }
 
@@ -1355,7 +1360,7 @@ function renderPeer(c) {
   if (c.room) {
     c.$('b-save-contact').hidden = true;
     c.$('imp-warn').hidden = true;
-    if (!c.room.owner) c.$('peer').textContent = `Room of ${c.$('peer').dataset.handle || 'the owner'}${c.peerNick ? ` “${c.peerNick}”` : ''}`;
+    if (!c.room.owner) c.$('peer').textContent = L`Room of ${c.$('peer').dataset.handle || L('the owner')}${c.peerNick ? ` “${c.peerNick}”` : ''}`;
     return;
   }
   const [flags, nick] = (A(c).peer_contact() || '').split('\t');
@@ -1363,36 +1368,36 @@ function renderPeer(c) {
   const contact = flags !== undefined && flags !== '';
   const verified = contact && (Number(flags) & 1) === 1;
   c.$('peer').textContent = contact ? `${nick || handle}${verified ? ' ✔' : ''}` : c.peerNick ? `${handle} “${c.peerNick}”` : handle;
-  c.$('peer').title = contact ? `Contact ${handle}` : c.peerNick ? 'The name in quotes is chosen by the peer, not verified' : '';
+  c.$('peer').title = contact ? L`Contact ${handle}` : c.peerNick ? L('The name in quotes is chosen by the peer, not verified') : '';
   c.title = contact ? nick || handle : c.peerNick ? `${c.peerNick} (${handle})` : handle;
   c.verified = verified;
   c.$('b-save-contact').hidden = !app.identity_label() || contact;
   if (verified) {
     // The key is already pinned by a verified contact: no SAS prompt (§10.4).
     c.$('sas').hidden = true;
-    c.$('verified').textContent = 'verified contact';
+    c.$('verified').textContent = L('verified contact');
     c.$('verified').className = 'pill ok';
   }
   const imp = c.peerNick ? A(c).impersonates(c.peerNick) : '';
   c.imp = imp;
   device.touch(c);
   c.$('imp-warn').hidden = !imp;
-  c.$('imp-warn').textContent = imp ? `This is not the “${imp}” you verified: the name matches but the key is different. Compare the safety code.` : '';
+  c.$('imp-warn').textContent = imp ? L`This is not the “${imp}” you verified: the name matches but the key is different. Compare the safety code.` : '';
   renderList();
 }
 
 function showTransfer(c, digits, emoji) {
   c.$('xfer-digits').textContent = digits;
   c.$('xfer-emoji').textContent = emoji;
-  c.$('xfer-title').textContent = c.transferring === 'receiver' ? 'Receive an identity' : `Send identity “${app.identity_label()}”`;
+  c.$('xfer-title').textContent = c.transferring === 'receiver' ? L('Receive an identity') : L`Send identity “${app.identity_label()}”`;
   c.$('xfer-help').textContent = c.transferring === 'receiver'
-    ? 'Compare the safety code with the old device. After both confirm, the old device sends its encrypted key file.'
-    : 'Compare the safety code with the new device. Only confirm if both show the same code and the other device is yours.';
+    ? L('Compare the safety code with the old device. After both confirm, the old device sends its encrypted key file.')
+    : L('Compare the safety code with the new device. Only confirm if both show the same code and the other device is yours.');
   c.$('xfer-sas-actions').hidden = false;
   c.$('xfer-state').textContent = '';
   c.$('xfer-unlock').hidden = true;
   c.$('xfer-sent').hidden = true;
-  c.status('connected', 'ok');
+  c.status(L('connected'), 'ok');
   c.show('v-transfer');
 }
 
@@ -1429,12 +1434,12 @@ function ended(c, name) {
   c.msgs.clear();
   c.visibleTheirs.clear();
   c.$('log').replaceChildren();
-  c.$('note-title').textContent = wasChat ? (wasRoom ? 'Room closed' : 'Chat ended') : 'Could not connect';
+  c.$('note-title').textContent = wasChat ? (wasRoom ? L('Room closed') : L('Chat ended')) : L('Could not connect');
   c.$('note-text').textContent = explain(name);
-  c.$('b-again').textContent = 'Close';
+  c.$('b-again').textContent = L('Close');
   c.$('b-again').hidden = false;
-  c.preview = wasChat ? (wasRoom ? 'Room closed' : 'Chat ended') : 'Could not connect';
-  c.status('closed', 'bad');
+  c.preview = wasChat ? (wasRoom ? L('Room closed') : L('Chat ended')) : L('Could not connect');
+  c.status(L('closed'), 'bad');
   c.show('v-note');
 }
 
@@ -1458,7 +1463,7 @@ function saveContact(c) {
 
 // ---- the controls of one chat (its copy of #t-chat) -------------------------------------------
 function wire(c) {
-  if (TOR) c.$('diag-path').textContent = 'through Tor';
+  if (TOR) c.$('diag-path').textContent = L('through Tor');
   const on = (id, fn) => { c.$(id).onclick = fn; };
   for (const box of c.root.querySelectorAll('.codebox')) {
     box.querySelector('.copy').onclick = () => copyLink(box);
@@ -1469,11 +1474,11 @@ function wire(c) {
   on('b-cancel', () => closeChat(c));
   on('b-again', () => closeChat(c));
   on('b-leave', () => {
-    if (c.room?.owner && c.names.size > 1 && !confirm('Close the room for everyone?')) return;
+    if (c.room?.owner && c.names.size > 1 && !confirm(L('Close the room for everyone?'))) return;
     const waiting = c.calling || (c.lost && !c.room) ? [...c.msgs.values()].filter((m) => m.mine && !m.level && !m.deleted).length : 0;
-    if (waiting && !confirm(`${waiting === 1 ? 'A message is' : `${waiting} messages are`} not delivered yet. Leave and delete ${waiting === 1 ? 'it' : 'them'}?`)) return;
-    if (files.active(c) && !confirm('A file is still being sent or received. Leave and stop it?')) return;
-    const note = c.room ? (c.room.owner ? 'You closed the room. Nothing was stored.' : 'You left the room. Nothing was stored.') : 'You left the chat. Nothing was stored.';
+    if (waiting && !confirm(Ln(waiting, 'A message is not delivered yet. Leave and delete it?', '{0} messages are not delivered yet. Leave and delete them?'))) return;
+    if (files.active(c) && !confirm(L('A file is still being sent or received. Leave and stop it?'))) return;
+    const note = c.room ? (c.room.owner ? L('You closed the room. Nothing was stored.') : L('You left the room. Nothing was stored.')) : L('You left the chat. Nothing was stored.');
     leave(c);
     c.$('note-text').textContent = note;
   });
@@ -1499,7 +1504,7 @@ function wire(c) {
   on('b-room-decline', () => c.$('b-leave').click());
   on('b-sas-ok', () => {
     c.$('sas').hidden = true;
-    c.$('verified').textContent = 'verified';
+    c.$('verified').textContent = L('verified');
     c.$('verified').className = 'pill ok';
     A(c).confirm_sas();
     if (A(c).peer_contact()) persist().then(() => renderPeer(c));
@@ -1511,15 +1516,15 @@ function wire(c) {
   on('b-xfer-ok', () => {
     if (A(c).confirm_sas() !== 0) return;
     c.$('xfer-sas-actions').hidden = true;
-    c.$('xfer-state').textContent = c.transferring === 'receiver' ? 'Waiting for the identity…' : 'Waiting for the new device to confirm…';
+    c.$('xfer-state').textContent = c.transferring === 'receiver' ? L('Waiting for the identity…') : L('Waiting for the new device to confirm…');
   });
   on('b-xfer-bad', () => rejectCodes(c));
   on('b-xfer-unlock', () => unlockTransferred(c));
   on('b-xfer-keep', () => endTransfer(c));
   on('b-xfer-remove', async () => {
-    if (!confirm('Remove this identity from this device? Make sure the other device unlocked it.')) return;
+    if (!confirm(L('Remove this identity from this device? Make sure the other device unlocked it.'))) return;
     const id = app.lock_name();
-    if (app.new_temporary_identity() !== 0) return error('Close your other chats and rooms first, then remove the identity.');
+    if (app.new_temporary_identity() !== 0) return error(L('Close your other chats and rooms first, then remove the identity.'));
     await slots.remove(id);
     lockIdentity();
     endTransfer(c);
@@ -1530,7 +1535,7 @@ function wire(c) {
   on('b-continue-tor', () => continueTor(c));
   on('b-slow-tor', () => continueTor(c));
   on('b-resume-tor', () => continueTor(c));
-  on('b-redial', () => { if (c.remote) c.remote.redial(); else if (TOR) app.tor_redial_now(); else tunnel.hurry(c.id); c.$('peer-state').textContent = 'reconnecting now…'; });
+  on('b-redial', () => { if (c.remote) c.remote.redial(); else if (TOR) app.tor_redial_now(); else tunnel.hurry(c.id); c.$('peer-state').textContent = L('reconnecting now…'); });
   c.$('c-addr').onchange = () => renderPath(c);
   on('b-resume', () => A(c).create_resume(Number($('s-ttl').value)));
   on('b-scan-resume', () => scan((t) => applyCode(t, true)));
@@ -1549,7 +1554,7 @@ function wire(c) {
     toggleActions(c, m);
   };
   for (const b of c.root.querySelectorAll('.drop-v6')) {
-    b.onclick = () => { $('c-v6').checked = true; savePrefs(); b.closest('.v6warn').textContent = 'IPv6 will be left out of your next codes.'; };
+    b.onclick = () => { $('c-v6').checked = true; savePrefs(); b.closest('.v6warn').textContent = L('IPv6 will be left out of your next codes.'); };
   }
   c.$('f-send').onsubmit = (e) => send(e, c);
   c.$('t-msg').addEventListener('keydown', (e) => {
@@ -1587,10 +1592,10 @@ function renderIdentity() {
   const h = app.handle();
   $('me').textContent = h;
   $('id-desc').textContent = label
-    ? `Saved identity “${label}” (${h}). Peers see the same identity every time you use it.`
-    : `Temporary identity ${h}. It disappears when you close this tab.`;
+    ? L`Saved identity “${label}” (${h}). Peers see the same identity every time you use it.`
+    : L`Temporary identity ${h}. It disappears when you close this tab.`;
   $('b-id-temp').hidden = !label;
-  $('b-id-save').textContent = label ? 'Change label or passphrase…' : 'Save this identity…';
+  $('b-id-save').textContent = label ? L('Change label or passphrase…') : L('Save this identity…');
   $('card-reset').hidden = !label;
   if (document.activeElement !== $('i-nick')) $('i-nick').value = app.nick();
   renderContacts();
@@ -1612,17 +1617,17 @@ async function renderSlots() {
     const name = document.createElement('span');
     name.className = 'grow';
     name.innerHTML = '<b></b> <span class="dim"></span>';
-    name.querySelector('b').textContent = slot.label || '(no label)';
-    name.querySelector('.dim').textContent = slot.handle + (slot.id === current ? ' · in use' : '');
+    name.querySelector('b').textContent = slot.label || L('(no label)');
+    name.querySelector('.dim').textContent = slot.handle + (slot.id === current ? L(' · in use') : '');
     li.append(name);
     if (slot.id !== current) {
       const pass = document.createElement('input');
       pass.type = 'password';
-      pass.placeholder = 'passphrase';
+      pass.placeholder = L('passphrase');
       pass.autocomplete = 'current-password';
       pass.hidden = true;
       const go = document.createElement('button');
-      go.textContent = 'Sign in';
+      go.textContent = L('Sign in');
       go.onclick = async () => {
         if (pass.hidden) { pass.hidden = false; pass.focus(); return; }
         const pw = enc.encode(pass.value);
@@ -1633,10 +1638,10 @@ async function renderSlots() {
       li.append(pass, go);
     }
     const forget = document.createElement('button');
-    forget.textContent = 'Forget';
-    forget.title = 'Remove from this device (your key files are not affected)';
+    forget.textContent = L('Forget');
+    forget.title = L('Remove from this device (your key files are not affected)');
     forget.onclick = async () => {
-      if (!confirm(`Forget “${slot.label}” on this device? Without a downloaded key file it is gone for good.`)) return;
+      if (!confirm(L`Forget “${slot.label}” on this device? Without a downloaded key file it is gone for good.`)) return;
       await slots.remove(slot.id);
       renderSlots();
     };
@@ -1679,9 +1684,9 @@ function renderContacts() {
     const tor = TOR && r.onion;
     const up = tor ? online.get(r.hex) : undefined;
     li.classList.toggle('ok', up === true);
-    li.querySelector('.sub').textContent = tor ? (up === undefined ? 'Connect through Tor' : up ? 'Online' : 'Offline: write now, sent when they are back') : TOR ? 'Invite needed (no Tor address)' : 'Invite to chat';
+    li.querySelector('.sub').textContent = tor ? (up === undefined ? L('Connect through Tor') : up ? L('Online') : L('Offline: write now, sent when they are back')) : TOR ? L('Invite needed (no Tor address)') : L('Invite to chat');
     const act = li.querySelector('.act');
-    act.textContent = tor ? 'Connect' : 'Invite';
+    act.textContent = tor ? L('Connect') : L('Invite');
     act.onclick = (e) => { e.stopPropagation(); contactAction(r); };
     rowButton(li, () => showPerson(r.hex));
     if (person === r.hex && !$('v-person').hidden) li.classList.add('active');
@@ -1689,13 +1694,13 @@ function renderContacts() {
   }
   $('contacts-note').replaceChildren();
   if (!saved) {
-    $('contacts-note').append('Contacts are kept in a saved identity. ');
+    $('contacts-note').append(L('Contacts are kept in a saved identity. '));
     const b = document.createElement('button');
-    b.textContent = 'Save your identity';
+    b.textContent = L('Save your identity');
     b.onclick = () => openSettings('identity-card');
     $('contacts-note').append(b);
   } else if (!rows.length) {
-    $('contacts-note').textContent = 'No contacts yet. Add one from their contact card (＋ New → Add a contact), or with “Add to contacts” in a chat.';
+    $('contacts-note').textContent = L('No contacts yet. Add one from their contact card (＋ New → Add a contact), or with “Add to contacts” in a chat.');
   }
   $('contacts-note').hidden = saved && rows.length > 0;
   $('share-strip').hidden = !saved || rows.length >= 3;
@@ -1755,7 +1760,7 @@ function contactAction(r) {
   // An invite: the chat then recognises the pinned key (name and ✔).
   home();
   $('b-invite').click();
-  setStatus(`invite for ${r.name}: send it to them`);
+  setStatus(L`invite for ${r.name}: send it to them`);
 }
 
 function showPerson(hex) {
@@ -1779,16 +1784,16 @@ function renderPerson() {
   $('p-name').placeholder = r.handle;
   $('p-avatar').className = 'dot';
   avatar($('p-avatar').parentElement, r.name);
-  $('p-verified').textContent = r.verified ? 'verified ✔' : 'not verified';
+  $('p-verified').textContent = r.verified ? L('verified ✔') : L('not verified');
   $('p-verified').className = 'pill' + (r.verified ? ' ok' : '');
-  $('p-handle').textContent = `${r.handle} · the handle comes from their key; the name above is yours for them.`;
+  $('p-handle').textContent = L`${r.handle} · the handle comes from their key; the name above is yours for them.`;
   const tor = TOR && r.onion;
-  $('b-p-go').textContent = tor ? 'Connect through Tor' : 'Invite to a chat';
+  $('b-p-go').textContent = tor ? L('Connect through Tor') : L('Invite to a chat');
   $('p-tor').hidden = TOR || !r.onion;
   const up = tor ? online.get(r.hex) : undefined;
-  $('p-mode').textContent = tor ? `${up === undefined ? '' : up ? 'Online now. ' : 'Not reachable when Ephem last looked: you can call and write, it is sent when they are back. '}` + 'No code is needed, if their Ephem is open in Tor mode, signed in, and you are in their contacts too.'
-    : TOR ? 'This contact has no Tor address yet: send them an invite. After one chat “Connect” works.'
-      : 'Direct mode: a chat still needs an invite (two codes). The contact pins their key and name, so the chat shows who it is.';
+  $('p-mode').textContent = tor ? `${up === undefined ? '' : up ? L('Online now. ') : L('Not reachable when Ephem last looked: you can call and write, it is sent when they are back. ')}` + L('No code is needed, if their Ephem is open in Tor mode, signed in, and you are in their contacts too.')
+    : TOR ? L('This contact has no Tor address yet: send them an invite. After one chat “Connect” works.')
+      : L('Direct mode: a chat still needs an invite (two codes). The contact pins their key and name, so the chat shows who it is.');
   $('p-who').textContent = r.name;
   $('p-fp').textContent = app.contact_fingerprint(r.hex);
   $('b-p-verify').hidden = r.verified;
@@ -1802,7 +1807,7 @@ function removeContact() {
   persist();
   clearTimeout(undoTimer);
   undoTimer = setTimeout(endUndo, UNDO_MS);
-  $('toast-text').textContent = `${r.name} removed.`;
+  $('toast-text').textContent = L`${r.name} removed.`;
   $('toast').hidden = false;
   home();
 }
@@ -1852,7 +1857,7 @@ async function persist(matters = true) {
 
 async function remember(blob) {
   const ok = await slots.put({ id: app.lock_name(), label: app.identity_label(), handle: app.handle(), blob, stale: false });
-  if (!ok) error(`All ${slots.MAX_SLOTS} identity slots on this device are used. Forget one first; the key file still works.`);
+  if (!ok) error(L`All ${slots.MAX_SLOTS} identity slots on this device are used. Forget one first; the key file still works.`);
 }
 
 // Signs in with an encrypted key file; one identity per tab (Web Lock, §7.2).
@@ -1860,7 +1865,7 @@ async function signIn(blob, pw, rememberIt) {
   const r = app.load_identity(blob, pw);
   if (r === 0x43) {
     const open = [...chats.values()].filter((c) => !c.over).length;
-    error(`Close your open chats and rooms first (${open} open): the identity can change only while none is open.`);
+    error(L`Close your open chats and rooms first (${open} open): the identity can change only while none is open.`);
     return false;
   }
   if (r !== 0) return false; // wrong passphrase or damaged file: the ERROR event said which
@@ -1874,7 +1879,7 @@ async function signIn(blob, pw, rememberIt) {
   }
   if (rememberIt) await remember(blob);
   renderIdentity();
-  if (!shown) setStatus(`signed in: ${app.identity_label()}`, 'ok');
+  if (!shown) setStatus(L`signed in: ${app.identity_label()}`, 'ok');
   return true;
 }
 
@@ -1933,7 +1938,7 @@ function applyCode(raw, scanned, fromLink = false) {
   if (bridge) return openBridgeLink(bridge);
   const code = /[iarqt]=[\w-]+/.exec(v)?.[0];
   if (code && [...chats.values()].some((c) => [...c.root.querySelectorAll('.link')].some((l) => l.value.endsWith(`#${code}`)))) {
-    return error('This is your own code, from a chat in this tab. Send it to the other person.');
+    return error(L('This is your own code, from a chat in this tab. Send it to the other person.'));
   }
   const info = app.code_info(v);
   // A code of the other mode (modes never mix, §28.2): open it there instead of failing.
@@ -1942,8 +1947,8 @@ function applyCode(raw, scanned, fromLink = false) {
   let sending = false;
   if ((info & 0xff) === 1 && (info >> 8) & FLAG_TRANSFER) {
     // Someone asks for this identity (§7.6).
-    if (!app.identity_label()) return error('Sign in with the identity you want to move first, then open this code again.');
-    if (!confirm(`This code asks for your identity “${app.identity_label()}”. Only continue if the other device is yours. Continue?`)) return;
+    if (!app.identity_label()) return error(L('Sign in with the identity you want to move first, then open this code again.'));
+    if (!confirm(L`This code asks for your identity “${app.identity_label()}”. Only continue if the other device is yours. Continue?`)) return;
     sending = true;
   }
   const kind = info & 0xff;
@@ -1952,15 +1957,15 @@ function applyCode(raw, scanned, fromLink = false) {
     // Direct rooms connect everyone directly: every member sees every other member's IP
     // (§29.2). Over Tor nobody sees anyone's IP.
     const observer = (info >> 8) & FLAG_OBSERVER;
-    const as = observer ? ', as a read-only observer' : '';
-    if (!confirm(kind === 5 ? `This is an invite to a room${as}, through Tor. Join?`
-      : `This is an invite to a room${as}. Every member of the room will see your IP address, and you theirs (direct connections, never a relay). Join?`)) return;
+    const as = observer ? L(', as a read-only observer') : '';
+    if (!confirm(kind === 5 ? L`This is an invite to a room${as}, through Tor. Join?`
+      : L`This is an invite to a room${as}. Every member of the room will see your IP address, and you theirs (direct connections, never a relay). Join?`)) return;
   }
   if (fromLink && kind === 1 && !group && !sending) {
     // Opening a direct invite starts connectivity checks to its creator at once, which shows
     // them this device's IP address (security audit F-02): a link opened on page load waits for
     // a yes. A pasted or scanned code is already a deliberate act.
-    if (!confirm('Open this chat invite? Its creator will see your IP address (direct connection, never a relay; LAN only shows just your local address).')) return;
+    if (!confirm(L('Open this chat invite? Its creator will see your IP address (direct connection, never a relay; LAN only shows just your local address).'))) return;
   }
   applyPrefs();
   if (app.apply_code(v, scanned) !== 0) return;
@@ -1971,12 +1976,12 @@ function applyCode(raw, scanned, fromLink = false) {
   c.transferring = sending ? 'sender' : null;
   c.room = group ? { owner: false, role: (info >> 8) & FLAG_OBSERVER ? 2 : 1, confirmed: kind === 5 } : null;
   c.myIdx = 1;
-  c.title = group ? 'Room (joining)' : 'Chat (connecting)';
+  c.title = group ? L('Room (joining)') : L('Chat (connecting)');
   if (kind === 5) {
-    c.status('connecting via Tor');
-    c.$('note-title').textContent = 'Connecting through Tor…';
-    c.$('note-text').textContent = 'Reaching your peer\'s onion service. This usually takes 10–60 seconds; their tab must be open.';
-    c.$('b-again').textContent = 'Cancel';
+    c.status(L('connecting via Tor'));
+    c.$('note-title').textContent = L('Connecting through Tor…');
+    c.$('note-text').textContent = L('Reaching your peer\'s onion service. This usually takes 10–60 seconds; their tab must be open.');
+    c.$('b-again').textContent = L('Cancel');
     c.show('v-note');
   }
   $('t-code').value = '';
@@ -1985,12 +1990,13 @@ function applyCode(raw, scanned, fromLink = false) {
 /** `v` is a code of the other mode. An invite opens there (a page change, so it asks when a chat
  *  would end); an answer or reconnect code belongs to a tab in that mode. */
 function otherMode(v, kind) {
-  const there = TOR ? 'direct mode' : 'Tor mode';
   const frag = /#[it]=[\w-]+/.exec(v)?.[0];
-  if ((kind !== 1 && kind !== 5) || !frag) return error(`This is a ${there} code. Open it in the tab, in ${there}, that made the invite.`);
-  const live = [...chats.values()].some((c) => c.open) ? ' Your open chats here end.' : '';
-  const ip = TOR ? ' In direct mode the other person can see your IP address.' : '';
-  if (!confirm(`This is a ${there} invite. Open it in ${there}?${ip}${live}`)) return;
+  if ((kind !== 1 && kind !== 5) || !frag) {
+    return error(TOR ? L('This is a direct mode code. Open it in the tab, in direct mode, that made the invite.') : L('This is a Tor mode code. Open it in the tab, in Tor mode, that made the invite.'));
+  }
+  const live = [...chats.values()].some((c) => c.open) ? L(' Your open chats here end.') : '';
+  const ask = TOR ? L('This is a direct mode invite. Open it in direct mode? There the other person can see your IP address.') : L('This is a Tor mode invite. Open it in Tor mode?');
+  if (!confirm(ask + live)) return;
   leaving = true;
   location.href = (TOR ? './' : 'tor.html') + frag;
 }
@@ -2006,7 +2012,7 @@ function toWipe(mark) {
 }
 
 function wipe() {
-  if (!confirm('Erase Ephem from this device? Every chat ends, and your identities, contacts, channels and boards stored here are deleted. This cannot be undone.')) return;
+  if (!confirm(L('Erase Ephem from this device? Every chat ends, and your identities, contacts, channels and boards stored here are deleted. This cannot be undone.'))) return;
   wiping?.postMessage('all');
   // The people in the chats see them end. Chats of our other device go on there.
   for (const c of chats.values()) if (!c.remote) held(c)?.close();
@@ -2023,8 +2029,8 @@ async function copyLink(box) {
 async function copyField(field, btn) {
   try {
     await navigator.clipboard.writeText(field.value);
-    btn.textContent = 'Copied';
-    setTimeout(() => (btn.textContent = 'Copy link'), 1500);
+    btn.textContent = L('Copied');
+    setTimeout(() => (btn.textContent = L('Copy link')), 1500);
     return true;
   } catch {
     field.select();
@@ -2044,7 +2050,7 @@ function writeText(msg) {
 /** An action the core refused with code `r`. */
 function refused(r) {
   const name = errName(r);
-  error(name === 'E_PEER_OFFLINE' ? 'You are not connected right now. Try again once the chat has reconnected.' : name);
+  error(name === 'E_PEER_OFFLINE' ? L('You are not connected right now. Try again once the chat has reconnected.') : name);
 }
 
 function send(ev, c) {
@@ -2105,7 +2111,7 @@ function setChatTtl(c) {
     return error(errName(r));
   }
   // The other device says so itself.
-  if (!c.remote) sysLine(c, v ? `You set messages to disappear after ${TTL_LABEL[v]}.` : 'You turned off disappearing messages.');
+  if (!c.remote) sysLine(c, v ? L`You set messages to disappear after ${TTL_LABEL[v]}.` : L('You turned off disappearing messages.'));
 }
 
 // ---- identity (§7.2, §7.3) -----------------------------------------------------------------
@@ -2123,10 +2129,10 @@ function saveBlob(blob, name) {
 
 function saveIdentity() {
   const label = $('i-label').value.trim();
-  if (!label) return error('Give the identity a label, for example “Home”. It is how you find it when you sign in.');
+  if (!label) return error(L('Give the identity a label, for example “Home”. It is how you find it when you sign in.'));
   const p1 = $('i-pass').value;
-  if ([...p1].length < 12) return error('The passphrase must be at least 12 characters.');
-  if (p1 !== $('i-pass2').value) return error('The passphrases differ.');
+  if ([...p1].length < 12) return error(L('The passphrase must be at least 12 characters.'));
+  if (p1 !== $('i-pass2').value) return error(L('The passphrases differ.'));
   const pw = enc.encode(p1);
   $('i-pass').value = $('i-pass2').value = '';
   let blob = app.save_identity(label, pw); // pw is wiped by Rust
@@ -2181,7 +2187,7 @@ async function unlockTransferred(c) {
   const pw = enc.encode(c.$('i-xfer-pass').value);
   c.$('i-xfer-pass').value = '';
   if (!c.receivedBlob || !(await signIn(c.receivedBlob, pw, c.$('c-xfer-remember').checked))) return;
-  if (confirm('Signed in. Download a backup of the key file now?')) download(c.receivedBlob, keyFileName());
+  if (confirm(L('Signed in. Download a backup of the key file now?'))) download(c.receivedBlob, keyFileName());
   endTransfer(c);
 }
 
@@ -2223,7 +2229,7 @@ function wasmScan(video, ctx, n) {
 async function scan(onText) {
   const video = $('scan-video');
   $('scanner').hidden = false;
-  $('scan-status').textContent = 'Starting the camera…';
+  $('scan-status').textContent = L('Starting the camera…');
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -2232,7 +2238,7 @@ async function scan(onText) {
     });
   } catch {
     $('scanner').hidden = true;
-    return error('The camera is not available. Paste the code instead.');
+    return error(L('The camera is not available. Paste the code instead.'));
   }
   let active = true;
   scanStop = () => {
@@ -2256,7 +2262,7 @@ async function scan(onText) {
     if (detector) {
       try {
         found = (await detector.detect(video))[0]?.rawValue || '';
-        info = 'native detector';
+        info = L('native detector');
       } catch {
         detector = null; // broken detector: fall back to wasm for good
       }
@@ -2267,12 +2273,12 @@ async function scan(onText) {
       info = `wasm ${r.size}`;
     }
     frames++;
-    $('scan-status').textContent = `Looking for a code… ${frames} frames · ${info} · ${Math.round(performance.now() - t0)} ms`;
+    $('scan-status').textContent = L`Looking for a code… ${frames} frames · ${info} · ${Math.round(performance.now() - t0)} ms`;
     if (found && /#[iarqtkbcB]=/.test(found)) {
       scanStop();
       onText(found);
     } else if (found) {
-      $('scan-status').textContent = 'That QR code is not an Ephem code.';
+      $('scan-status').textContent = L('That QR code is not an Ephem code.');
     }
   }
 }
@@ -2325,13 +2331,13 @@ async function registerWorker() {
   const reload = () => { if (!reloading) { reloading = leaving = true; location.reload(); } };
   const offer = (w, version) => {
     updateWorker = w;
-    $('update-text').textContent = version ? `A new version of Ephem is available (build ${version}).` : 'A new version of Ephem is available.';
+    $('update-text').textContent = version ? L`A new version of Ephem is available (build ${version}).` : L('A new version of Ephem is available.');
     $('update').hidden = false;
   };
   navigator.serviceWorker.addEventListener('message', (e) => {
     const d = e.data || {};
     if (d.accepted && updateWorker && e.source === updateWorker && !d.version) return reload(); // the user said yes
-    if (d.failed) return error('The update could not be downloaded completely, so nothing was changed. Try Update again in a few minutes.');
+    if (d.failed) return error(L('The update could not be downloaded completely, so nothing was changed. Try Update again in a few minutes.'));
     // A worker reports its build and the build the user accepted: a newer worker that is already
     // running (the app was closed and reopened) still serves the accepted build until Update.
     if (d.version && (e.source !== navigator.serviceWorker.controller || d.version !== d.accepted)) offer(e.source, d.version);
@@ -2349,7 +2355,7 @@ async function registerWorker() {
 
 function applyUpdate() {
   const live = [...chats.values()].some((c) => c.open);
-  if (live && !confirm('Updating reloads Ephem and ends your open chats. Update now?')) return;
+  if (live && !confirm(L('Updating reloads Ephem and ends your open chats. Update now?'))) return;
   updateWorker?.postMessage('activate');
 }
 
@@ -2359,23 +2365,23 @@ function renderCard() {
   if (!code) return;
   renderCodeBox($('card').querySelector('.codebox'), 6, code);
   const exp = app.card_expires();
-  $('card-expiry').textContent = exp ? `This card works until ${new Date(exp * 1000).toLocaleDateString()}.` : 'This card never expires.';
+  $('card-expiry').textContent = exp ? L`This card works until ${new Date(exp * 1000).toLocaleDateString()}.` : L('This card never expires.');
   // The choice is for the next card: this one keeps the date it was shared with.
-  if ((Number($('s-card-ttl').value) === 0) !== (exp === 0)) $('card-expiry').textContent += ' To change that, reset your card in Settings → Your identity: the cards you shared then stop working.';
+  if ((Number($('s-card-ttl').value) === 0) !== (exp === 0)) $('card-expiry').textContent += L(' To change that, reset your card in Settings → Your identity: the cards you shared then stop working.');
 }
 
 /** Says so if `name` does not fit (names are kept as at most 32 bytes of UTF-8). */
 function longName(name) {
   const long = enc.encode(name.trim()).length > 32;
-  if (long) error('That name is too long: at most 32 Latin letters, or about 16 in other alphabets.');
+  if (long) error(L('That name is too long: at most 32 Latin letters, or about 16 in other alphabets.'));
   return long;
 }
 
 function addCard(text, name) {
   if (name && longName(name)) return;
-  if (!app.identity_label()) return error('Sign in with a saved identity first: contacts live in its key file.');
+  if (!app.identity_label()) return error(L('Sign in with a saved identity first: contacts live in its key file.'));
   const code = app.add_card(text, name ?? app.card_nick(text) ?? '');
-  if (ERR[code] === 'E_NOT_PERMITTED') error('That is your own contact card: send it to the people who should reach you.');
+  if (ERR[code] === 'E_NOT_PERMITTED') error(L('That is your own contact card: send it to the people who should reach you.'));
   if (code !== 0) return;
   persist();
   $('t-code').value = '';
@@ -2383,13 +2389,13 @@ function addCard(text, name) {
   $('i-card-name').value = '';
   home();
   if (phone()) backToList(); // the new contact is in the list
-  setStatus(TOR ? 'contact added: Connect to chat' : 'contact added', 'ok');
+  setStatus(TOR ? L('contact added: Connect to chat') : L('contact added'), 'ok');
 }
 
 // The chat came through our card from someone who is not a contact yet (§28.4 case 3).
 function showCardRequest(c) {
   if (!c.cardRequest || !c.open) return;
-  c.$('card-req-text').textContent = `${c.peerNick || c.$('peer').dataset.handle || 'Someone'} (from your contact card) wants to connect. Compare the safety code, then accept or decline.`;
+  c.$('card-req-text').textContent = L`${c.peerNick || c.$('peer').dataset.handle || L('Someone')} (from your contact card) wants to connect. Compare the safety code, then accept or decline.`;
   c.$('card-req').hidden = false;
   // Nothing of the chat is shown before the user accepts.
   c.$('f-send').hidden = true;
@@ -2429,9 +2435,9 @@ function connectContact(hex, name) {
   c.title = name;
   c.$('peer').dataset.handle = r?.handle || '';
   c.$('sas').hidden = true;
-  openChat(c, `Calling ${name} through Tor: usually 10–60 seconds, if their Ephem is open in Tor mode and signed in. You can write already: it is sent when they are reached, today or later, as long as this tab stays open. Nothing is stored.`);
+  openChat(c, L`Calling ${name} through Tor: usually 10–60 seconds, if their Ephem is open in Tor mode and signed in. You can write already: it is sent when they are reached, today or later, as long as this tab stays open. Nothing is stored.`);
   c.$('s-chat-ttl').disabled = true;
-  c.status('connecting via Tor');
+  c.status(L('connecting via Tor'));
 }
 
 // Test hooks, set before the page loads (a page script cannot set them: the CSP allows only our
@@ -2458,7 +2464,7 @@ async function startTor(lines, custom) {
   if (log) app.tor_log(log);
   const check = JSON.parse(app.bridges_check(lines));
   if (!check.usable) {
-    $('tor-state').textContent = 'Your bridges cannot be used: fix them under Settings → Tor connection.';
+    $('tor-state').textContent = L('Your bridges cannot be used: fix them under Settings → Tor connection.');
     return;
   }
   torStarted = true;
@@ -2485,10 +2491,10 @@ function renderBridges(text = savedBridges()) {
   }
   $('br-custom').hidden = !$('r-br-custom').checked;
   $('b-br-share').hidden = !lines;
-  const using = !torStarted ? '' : torCustom ? 'Tor is using your bridges.' : "Tor is using the Tor Project's Snowflake.";
+  const using = !torStarted ? '' : torCustom ? L('Tor is using your bridges.') : L('Tor is using the Tor Project\'s Snowflake.');
   const differs = torStarted && !!lines !== torCustom;
-  const fromLink = $('t-bridges').dataset.draft === 'link' ? 'Bridges from a link: check them, then “Use this setting”.' : '';
-  $('br-state').textContent = [fromLink, using, differs ? 'Your saved setting differs: it applies after a reload.' : ''].filter(Boolean).join(' ');
+  const fromLink = $('t-bridges').dataset.draft === 'link' ? L('Bridges from a link: check them, then “Use this setting”.') : '';
+  $('br-state').textContent = [fromLink, using, differs ? L('Your saved setting differs: it applies after a reload.') : ''].filter(Boolean).join(' ');
 }
 
 function showBridgeProblems(check) {
@@ -2497,13 +2503,13 @@ function showBridgeProblems(check) {
   for (const p of check.problems) {
     const li = document.createElement('li');
     li.className = p.error ? 'bad' : 'dim';
-    li.textContent = `Line ${p.line}: ${p.error ? 'not used' : 'note'}: ${p.text}.`;
+    li.textContent = L`Line ${p.line}: ${p.error ? L('not used') : L('note')}: ${p.text}.`;
     ul.append(li);
   }
   if (!check.usable) {
     const li = document.createElement('li');
     li.className = 'bad';
-    li.textContent = 'No usable snowflake bridge: a line needs the bridge fingerprint (url= and ice= are optional: without them, the Tor Project\'s broker and public STUN servers are used).';
+    li.textContent = L('No usable snowflake bridge: a line needs the bridge fingerprint (url= and ice= are optional: without them, the Tor Project\'s broker and public STUN servers are used).');
     ul.append(li);
   }
   ul.hidden = !ul.children.length;
@@ -2527,15 +2533,15 @@ async function applyBridges() {
   if (!torStarted) {
     startTor(custom ? bridges.effective(text) : bridges.DEFAULT_BRIDGES, custom);
   } else if (custom !== torCustom || custom) {
-    const again = app.identity_label() ? 'sign in again' : 'paste your bridges again (a temporary identity keeps them only in this tab)';
-    if (confirm(`Tor restarts with this setting: the page reloads, open chats end, and you ${again}. Reload now?`)) location.reload();
+    const again = app.identity_label() ? L('sign in again') : L('paste your bridges again (a temporary identity keeps them only in this tab)');
+    if (confirm(L`Tor restarts with this setting: the page reloads, open chats end, and you ${again}. Reload now?`)) location.reload();
   }
 }
 
 // A `#b=` link fills the setting (not applied until the user says so).
 function openBridgeLink(frag) {
   const lines = bridges.fromLink(frag);
-  if (lines === null) return error('This bridge link is damaged.');
+  if (lines === null) return error(L('This bridge link is damaged.'));
   openSettings('settings');
   $('r-br-custom').checked = true;
   $('br-custom').hidden = false;
@@ -2597,7 +2603,7 @@ async function main() {
   // Never inside another page's frame (security audit W-9): GitHub Pages cannot send
   // `frame-ancestors`, and a framing page could overlay clicks on ours (codes, "Codes match").
   if (window.top !== window.self) {
-    document.body.textContent = 'Ephem does not run inside another page. Open it in its own tab.';
+    document.body.textContent = L('Ephem does not run inside another page. Open it in its own tab.');
     return;
   }
   // A Tor invite or bridge link opens in Tor mode, every other code in direct mode (modes never
@@ -2634,7 +2640,7 @@ async function main() {
     knows: (c) => !!held(c)?.knows(1 - c.myIdx),
     call: (hex) => {
       const r = contactRows().find((x) => x.hex === hex);
-      if (!r?.onion) return 'Your other device does not have this contact, or no Tor address for them.';
+      if (!r?.onion) return L('Your other device does not have this contact, or no Tor address for them.');
       const open = [...chats.values()].find((c) => !c.over && !c.room && c.$('peer').dataset.handle === r.handle);
       if (!open) connectContact(hex, r.name);
       return '';
@@ -2653,7 +2659,7 @@ async function main() {
     // The other devices: a chat of the home device on this screen.
     create: ensureChat,
     drop: (c) => { c.over = true; closeChat(c); },
-    opened: (c) => { openChat(c, ''); c.pathText = 'through Tor, by your other device'; renderPath(c); c.$('b-drop').hidden = true; },
+    opened: (c) => { openChat(c, ''); c.pathText = L('through Tor, by your other device'); renderPath(c); c.$('b-drop').hidden = true; },
     status: (c, label, cls) => { if (c.label !== label || c.cls !== cls) c.status(label, cls); renderPeer(c); },
     asked: (c, on) => {
       if (on === c.cardRequest) return;
@@ -2669,7 +2675,7 @@ async function main() {
       li.className = 'me waiting';
       li.dataset.cid = cid;
       li.textContent = `${t} 🕓`;
-      li.title = 'On its way to your other device';
+      li.title = L('On its way to your other device');
       c.$('log').append(li);
       if (c === shown) toBottom();
     },
@@ -2711,7 +2717,7 @@ async function main() {
   $('b-code-close').onclick = closeCodeSheet;
   $('code-sheet').onclick = (e) => { if (e.target === $('code-sheet')) closeCodeSheet(); };
   $('b-apply').onclick = () => applyCode($('t-code').value, false);
-  const notCard = () => error('That is not a contact card. Cards are links with #k=; invites go in ⌗ Code.');
+  const notCard = () => error(L('That is not a contact card. Cards are links with #k=; invites go in ⌗ Code.'));
   $('b-add-card').onclick = () => {
     const t = $('t-card').value.trim();
     if (app.card_nick(t) === undefined) return notCard();
@@ -2754,21 +2760,21 @@ async function main() {
     if (!c) return;
     c.room = { owner: true, role: 0, confirmed: true };
     c.myIdx = OWNER;
-    c.title = 'Your room';
+    c.title = L('Your room');
     c.$('sas').hidden = true;
-    c.$('peer').textContent = 'Your room';
+    c.$('peer').textContent = L('Your room');
     c.$('peer').dataset.handle = '';
-    c.$('verified').textContent = 'owner';
+    c.$('verified').textContent = L('owner');
     // A room has a path to every member, not one of its own.
-    c.pathText = 'Every member has their own connection to you.';
+    c.pathText = L('Every member has their own connection to you.');
     renderPath(c);
     c.$('b-drop').hidden = true;
     c.$('verified').className = 'pill ok';
-    c.status('room open', 'ok');
-    openChat(c, `Room created. Invite members one at a time; everyone connects ${TOR ? 'through Tor' : 'directly'} to everyone else.`);
+    c.status(L('room open'), 'ok');
+    openChat(c, L`Room created. Invite members one at a time; everyone connects ${TOR ? L('through Tor') : L('directly')} to everyone else.`);
   };
   $('b-id-receive').onclick = () => {
-    if (!confirm('Receive an identity from your other device? This tab switches to it once received.')) return;
+    if (!confirm(L('Receive an identity from your other device? This tab switches to it once received.'))) return;
     applyPrefs();
     const c = start(() => app.create_transfer_invite(Number($('s-ttl').value)));
     if (c) c.transferring = 'receiver';
@@ -2800,7 +2806,7 @@ async function main() {
   $('b-p-remove').onclick = removeContact;
   $('b-undo').onclick = undoRemoval;
   $('b-card-reset').onclick = () => {
-    if (!confirm('Reset your contact card? Every card you shared stops working for a first contact.')) return;
+    if (!confirm(L('Reset your contact card? Every card you shared stops working for a first contact.'))) return;
     app.my_card(true, Number($('s-card-ttl').value));
     renderCard();
   };
@@ -2818,11 +2824,22 @@ async function main() {
   };
   addEventListener('online', netChanged);
   navigator.connection?.addEventListener?.('change', netChanged);
+  $('s-lang').append(...Object.entries(LANGS).map(([l, name]) => new Option(name, l, false, l === lang)));
+  $('s-lang').onchange = (e) => {
+    const busy = app.identity_label() || [...chats.values()].some((c) => c.open);
+    if (busy && !confirm(L('Changing the language reloads Ephem: open chats end, and you sign in again. Reload now?'))) {
+      e.target.value = lang;
+      return;
+    }
+    setLang(e.target.value);
+    leaving = true;
+    location.reload();
+  };
   // Switching mode loads the other page: open chats end (§28.2). Ask only when one is live.
   for (const a of document.querySelectorAll('a.mode-switch')) {
     a.onclick = (e) => {
       if (![...chats.values()].some((c) => c.open && !c.remote)) return;
-      if (confirm('Switching mode reloads Ephem and ends your open chats. Switch now?')) leaving = true;
+      if (confirm(L('Switching mode reloads Ephem and ends your open chats. Switch now?'))) leaving = true;
       else e.preventDefault();
     };
   }
@@ -2837,7 +2854,7 @@ async function main() {
   };
   $('b-id-load').onclick = () => { $('id-load').hidden = !$('id-load').hidden; $('id-save').hidden = true; };
   $('b-id-temp').onclick = () => {
-    if (app.new_temporary_identity() !== 0) return error('Close your open chats first: an identity can only change while none is open.');
+    if (app.new_temporary_identity() !== 0) return error(L('Close your open chats first: an identity can only change while none is open.'));
     endUndo();
     lockIdentity();
     renderIdentity();
@@ -2850,8 +2867,8 @@ async function main() {
   // Own STUN servers (§9.3; direct mode): kept in localStorage, not secret (§17.5).
   const stun = (text, save) => {
     const n = app.set_stun(text);
-    $('stun-state').textContent = n === 0 ? 'Not used: only stun:host[:port] addresses, at most 4 (never turn:).'
-      : text.trim() ? `New chats use ${n === 1 ? 'this STUN server' : `these ${n} STUN servers`}.` : 'New chats use the default STUN servers.';
+    $('stun-state').textContent = n === 0 ? L('Not used: only stun:host[:port] addresses, at most 4 (never turn:).')
+      : text.trim() ? Ln(n, 'New chats use this STUN server.', 'New chats use these {0} STUN servers.') : L('New chats use the default STUN servers.');
     if (n && save) try { text.trim() ? localStorage.setItem('ephem-stun', text.trim()) : localStorage.removeItem('ephem-stun'); } catch { /* private mode */ }
   };
   try { $('t-stun').value = localStorage.getItem('ephem-stun') || ''; } catch { /* private mode */ }
@@ -2902,24 +2919,24 @@ async function main() {
     if (c && !c.$('diag').hidden) c.$('diag-core').textContent = A(c).diag();
     if (TOR && !torReady) {
       const t = app.tor_status();
-      if (t && !torDown) $('tor-state').textContent = `Connecting to Tor through Snowflake: ${t}${t.startsWith('0%') && Date.now() - torSince > 30_000 ? '. Nothing answers yet: the Snowflake broker may be blocked on this network, or no volunteer proxy is free. Ephem keeps trying; you can set your own bridges in Settings → Tor connection.' : ''}`;
+      if (t && !torDown) $('tor-state').textContent = L`Connecting to Tor through Snowflake: ${t}${t.startsWith('0%') && Date.now() - torSince > 30_000 ? L('. Nothing answers yet: the Snowflake broker may be blocked on this network, or no volunteer proxy is free. Ephem keeps trying; you can set your own bridges in Settings → Tor connection.') : ''}`;
     } else if (TOR) renderReach();
     if (c) {
       const s = c.codeExpires ? Math.max(0, Math.round((c.codeExpires - Date.now()) / 1000)) : -1;
-      c.$('expiry').textContent = s >= 0 && !c.$('v-code').hidden ? `Code expires in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
+      c.$('expiry').textContent = s >= 0 && !c.$('v-code').hidden ? L`Code expires in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
     }
   }, 1000);
   addEventListener('pagehide', () => app.close_all());
 
   $('ios-note').hidden = navigator.standalone !== true;
   const build = document.querySelector('meta[name="ephem-build"]')?.content;
-  if (build) $('build').textContent = `Build ${build}.`;
+  if (build) $('build').textContent = L`Build ${build}.`;
   registerWorker();
 
   home();
   // Phones start on the list (Appendix F.3.1); a link opens its pane below.
   if (phone()) backToList();
-  if (TOR) setStatus('starting Tor');
+  if (TOR) setStatus(L('starting Tor'));
   // A link opened into this tab (or, installed on Android, into this window) changes only the
   // fragment: no load, so it is handled here.
   addEventListener('hashchange', () => { const f = takeFragment(); if (f) openFragment(f); });
@@ -2949,28 +2966,28 @@ async function openFragment(frag) {
     await torBegun;
     if (!torStarted) {
       openCodeSheet(baseUrl() + frag);
-      return error('Tor waits for your own bridges. Set them in Settings → Tor connection, then tap “Open code”.');
+      return error(L('Tor waits for your own bridges. Set them in Settings → Tor connection, then tap “Open code”.'));
     }
   }
   if (frag.startsWith('#i=') || frag.startsWith('#t=') || frag.startsWith('#k=')) return applyCode(frag, false, true);
   if (await forward(frag)) {
-    $('handoff-title').textContent = 'Code delivered';
-    $('handoff-text').textContent = 'The code was passed to your open Ephem tab. You can close this tab.';
+    $('handoff-title').textContent = L('Code delivered');
+    $('handoff-text').textContent = L('The code was passed to your open Ephem tab. You can close this tab.');
     showPane('v-handoff');
     return;
   }
   // An answer or reconnect code for a chat of this tab (none here: a fresh tab holds none).
   if (app.code_fits(frag)) return applyCode(frag, false);
   openCodeSheet(baseUrl() + frag);
-  error('Open this code in the tab that holds the chat (or that created the invite), or paste it there.');
+  error(L('Open this code in the tab that holds the chat (or that created the invite), or paste it there.'));
 }
 
 main().catch((e) => {
-  setStatus('error', 'bad');
+  setStatus(L('error'), 'bad');
   // The Tor build of the accepted version is fetched on first use (sw.js); once a newer version is
   // deployed the host no longer serves it and the integrity check fails. The worker is registered
   // even then, so a newer version can be offered (Update), never switched to without the user.
   const msg = `${e?.message || e}`;
-  error(`Ephem could not start: ${msg}${/import|module|integrity|fetch|load/i.test(msg) ? ' — this version\'s files may no longer be on the server. If an Update bar appears, tap Update; otherwise reload in a minute.' : ''}`);
+  error(L`Ephem could not start: ${msg}${/import|module|integrity|fetch|load/i.test(msg) ? L(' — this version\'s files may no longer be on the server. If an Update bar appears, tap Update; otherwise reload in a minute.') : ''}`);
   registerWorker();
 });

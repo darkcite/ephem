@@ -12,6 +12,7 @@
 // device just describes everything once more. What the user does on the away device is sent as a
 // numbered command, kept until it was carried out. All of it lives in the memory of the two tabs.
 import * as files from './files.js';
+import { L, Ln } from './i18n.js';
 
 // Tunnel callback kinds (crates/wasm/src/tunnel.rs), DeviceLink's (device.rs).
 const OPEN = 1, FRAME = 2, LOST = 3, DIAL = 4;
@@ -129,13 +130,13 @@ export async function setHome(on) {
   // Two that answer would take turns at the address: look for another one first.
   if (role !== 'away') { stop(); look(); }
   const t = tunnel;
-  text = 'Looking whether another device of yours answers already… this takes up to a minute.';
+  text = L('Looking whether another device of yours answers already… this takes up to a minute.');
   render();
   for (let s = 0; s < WAIT_S * 2 && t === tunnel && !away?.up && !(h.torReady() && away?.tries > 2); s++) await sleep(1000);
   text = '';
   if (t !== tunnel) return render();
   if (away?.up) {
-    h.error('Another device of yours answers already. Switch it off there first: only one can.');
+    h.error(L('Another device of yours answers already. Switch it off there first: only one can.'));
     return render();
   }
   store({ home: true });
@@ -165,10 +166,10 @@ function render() {
   $('c-other').disabled = role === 'home' || !!text;
   const n = peers.filter((p) => p.up).length;
   $('dev-state').textContent = text
-    || (role === 'home' ? `This device answers for you while this tab is open. ${n ? `${n === 1 ? 'One other device of yours is' : `${n} other devices of yours are`} connected to it.` : 'No other device of yours is connected right now.'}`
-      : away?.up ? 'Connected to your other device: it answers for you, and its chats are in your list.'
-        : set.seen && away ? (away.hosting ? 'Your other device is not reachable. This device answers for itself; Ephem keeps looking.' : 'Looking for your other device…')
-          : 'No other device of yours answers. This one answers for itself.');
+    || (role === 'home' ? L`This device answers for you while this tab is open. ${n ? Ln(n, 'One other device of yours is connected to it.', '{0} other devices of yours are connected to it.') : L('No other device of yours is connected right now.')}`
+      : away?.up ? L('Connected to your other device: it answers for you, and its chats are in your list.')
+        : set.seen && away ? (away.hosting ? L('Your other device is not reachable. This device answers for itself; Ephem keeps looking.') : L('Looking for your other device…'))
+          : L('No other device of yours answers. This one answers for itself.'));
 }
 
 /** Whether nobody is at this home device: what arrives must not count as read. */
@@ -482,7 +483,7 @@ function carryOut(p, cmd) {
     return;
   }
   const c = chatOf(cmd.id);
-  if (!c) return cmd.cid && post(p, { t: 'refused', cid: cmd.cid, why: 'That chat has ended.' });
+  if (!c) return cmd.cid && post(p, { t: 'refused', cid: cmd.cid, why: L('That chat has ended.') });
   const m = cmd.k ? c.msgs.get(cmd.k) : null;
   switch (cmd.do) {
     case 'say': {
@@ -536,7 +537,7 @@ function upload(p, b) {
   u.got += b.length - 8;
   if (u.got < u.data.length) return;
   p.dev.files.delete(cid);
-  if (!mirrored(u.c) || !h.chats().has(u.c.id) || !files.sendFor(u.c, u.f, u.data, u.reply, cid)) post(p, { t: 'refused', cid, why: 'The file could not be sent: the chat has ended, or is not connected.' });
+  if (!mirrored(u.c) || !h.chats().has(u.c.id) || !files.sendFor(u.c, u.f, u.data, u.reply, cid)) post(p, { t: 'refused', cid, why: L('The file could not be sent: the chat has ended, or is not connected.') });
 }
 
 // ---- the away device ---------------------------------------------------------------------------
@@ -622,8 +623,8 @@ function awayEvent(p, kind, msg, piece, bytes) {
 }
 
 function unreachable(c) {
-  h.status(c, 'computer not reachable', 'bad');
-  c.$('peer-state').textContent = 'What you write goes to your other device when it is back.';
+  h.status(c, L('computer not reachable'), 'bad');
+  c.$('peer-state').textContent = L('What you write goes to your other device when it is back.');
 }
 
 function fromHome(msg) {
@@ -637,7 +638,7 @@ function fromHome(msg) {
       away.hosting = false;
       if (boot && boot !== msg.boot) {
         // Its tab was reloaded: its chats ended, and what we had for them is void.
-        for (const c of [...remotes.values()]) ended(c, 'Ephem was restarted on your other device, so the chat ended. Nothing was stored.');
+        for (const c of [...remotes.values()]) ended(c, L('Ephem was restarted on your other device, so the chat ended. Nothing was stored.'));
         todo.clear();
         uploads.clear();
       }
@@ -691,7 +692,7 @@ export function call(r) {
   if (!away?.up) return false;
   expected = r.handle;
   command({ do: 'call', hex: r.hex });
-  h.setStatus(`calling ${r.name} from your other device`);
+  h.setStatus(L`calling ${r.name} from your other device`);
   return true;
 }
 
@@ -767,7 +768,7 @@ function acts(c) {
       }
     },
     file_shown: (sender, seq) => act({ do: 'shown', k: key(sender, seq) }),
-    diag: () => 'This chat runs on your other device.',
+    diag: () => L('This chat runs on your other device.'),
     drop_path: () => 0,
   };
 }

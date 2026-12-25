@@ -39,10 +39,10 @@ def manifest(sw: bytes) -> tuple[str, dict[str, str]]:
     """The build id and the files (with their hashes) that a service worker accepts."""
     text = sw.decode()
     version = re.search(r'^const VERSION = [\'"]([0-9a-f]+)[\'"]', text, re.M)
-    files = re.search(r"^const FILES = (\{.*?\});", text, re.M)
-    if not version or not files:
+    lists = re.findall(r"^const (?:FILES|TOR_FILES|LANG_FILES) = (\{.*?\});", text, re.M)
+    if not version or len(lists) < 2:
         raise SystemExit("sw.js: no version or file list in it: not a build of Ephem")
-    return version[1], json.loads(files[1])
+    return version[1], {name: want for part in lists for name, want in json.loads(part).items()}
 
 
 def git(*args: str) -> str:
