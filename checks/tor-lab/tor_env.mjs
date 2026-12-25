@@ -8,12 +8,13 @@
 // LIVE=1: the real Snowflake broker and the real Tor network, the page unchanged (T-10, run on
 // a machine that can reach them, e.g. `LIVE=1 E2E_BROWSER=chrome node checks/tor-lab/e2e_tor_app.mjs`).
 import { execFileSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { serve } from '../e2e_lib.mjs';
+import { ROOT, serve } from '../e2e_lib.mjs';
 
 export const LIVE = process.env.LIVE === '1';
 /** RELAY=1: the real Tor network through `lab.sh relay` (a container without UDP: the local
@@ -72,11 +73,18 @@ export function transportArgs() {
   return { broker: env.BROKER_URL, fp: env.BRIDGE_FP, stun: env.STUN_URL, nat: 'unrestricted', net: RELAY ? '' : fs.readFileSync(`${env.LAB}/arti-net.toml`, 'utf8'), level: process.env.TOR_LOG || 'info' };
 }
 
-/** Static server of the repository, with the pages' CSP also naming the lab broker (lab only). */
-export function serveTor(route = null) {
+/** Static server of the repository, with the pages' CSP also naming the lab broker (lab only). The
+ *  service worker refuses pages changed like that; `worker`: its hashes are changed along. */
+export function serveTor(route = null, worker = false) {
   if (LIVE) return serve(null, route);
   const origins = `${DEAD_BROKER} ${new URL(lab.labBroker).origin}`;
-  return serve((p, read) => (/\/(tor|index)\.html$/.test(p) ? read().replace("connect-src 'self' https:", `connect-src 'self' https: ${origins}`) : null), route);
+  const page = (text) => text.replace("connect-src 'self' https:", `connect-src 'self' https: ${origins}`);
+  const sum = (text) => `sha384-${crypto.createHash('sha384').update(text).digest('base64')}`;
+  return serve((p, read) => {
+    if (/\/(tor|index)\.html$/.test(p)) return page(read());
+    if (!worker || !p.endsWith('/sw.js')) return null;
+    return ['index.html', 'tor.html'].map((f) => fs.readFileSync(path.join(ROOT, 'app', f), 'utf8')).reduce((s, t) => s.replaceAll(sum(t), sum(page(t))), read());
+  }, route);
 }
 
 /** Prepares a browser context for tor.html (the lab settings, unless LIVE). */
@@ -172,11 +180,10 @@ function socksGet(onion, path, port) {
     });
   });
 }
-/** A stand-in for delegated-ipfs.dev (§D.5.2, §D.11): HTTPS on 127.0.0.1 with a throwaway CA,
- *  reached by the pages through a lab exit relay. It keeps the last record PUT under each path
- *  and returns it on GET (404 before any); `routed` lists every request. `cfg` goes into
- *  `ephemTorLab.routing`. */
-export async function routingStandIn() {
+
+/** An HTTPS server on 127.0.0.1 with a throwaway CA, reached by the pages through a lab exit
+ *  relay: { server, cfg: { host, root } }. */
+export async function labHttps(handler) {
   const certs = fs.mkdtempSync(path.join(os.tmpdir(), 'ephem-ca-'));
   const ssl = (...a) => execFileSync('openssl', a, { cwd: certs, stdio: 'ignore' });
   ssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2', '-subj', '/CN=Ephem lab CA', '-keyout', 'ca.key', '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign');
@@ -184,9 +191,20 @@ export async function routingStandIn() {
   fs.writeFileSync(path.join(certs, 'ext'), 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n');
   ssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-extfile', 'ext', '-out', 'leaf.pem');
   ssl('x509', '-in', 'ca.pem', '-outform', 'DER', '-out', 'ca.der');
+  const server = https.createServer({ key: fs.readFileSync(path.join(certs, 'leaf.key')), cert: fs.readFileSync(path.join(certs, 'leaf.pem')) }, handler);
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const cfg = { host: `127.0.0.1:${server.address().port}`, root: fs.readFileSync(path.join(certs, 'ca.der')).toString('base64') };
+  fs.rmSync(certs, { recursive: true });
+  return { server, cfg };
+}
+
+/** A stand-in for delegated-ipfs.dev (§D.5.2, §D.11): it keeps the last record PUT under each path
+ *  and returns it on GET (404 before any); `routed` lists every request. `cfg` goes into
+ *  `ephemTorLab.routing`. */
+export async function routingStandIn() {
   const routed = [];
   const kept = new Map();
-  const server = https.createServer({ key: fs.readFileSync(path.join(certs, 'leaf.key')), cert: fs.readFileSync(path.join(certs, 'leaf.pem')) }, (q, res) => {
+  const { server, cfg } = await labHttps((q, res) => {
     const body = [];
     q.on('data', (c) => body.push(c));
     q.on('end', () => {
@@ -203,8 +221,5 @@ export async function routingStandIn() {
       res.end(got || undefined);
     });
   });
-  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-  const cfg = { host: `127.0.0.1:${server.address().port}`, root: fs.readFileSync(path.join(certs, 'ca.der')).toString('base64') };
-  fs.rmSync(certs, { recursive: true });
   return { server, cfg, routed };
 }

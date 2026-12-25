@@ -638,7 +638,7 @@ impl BoardApp {
         ipns::verify(&cid, &record, now_s()).map_err(|_| err("the record has expired: a mirror cannot republish it"))?;
         let (host, root, path) = (host.to_owned(), extra_root.to_vec(), format!("/routing/v1/ipns/{name}"));
         Ok(wasm_bindgen_futures::future_to_promise(async move {
-            let status = with_timeout(FETCH_MS, crate::https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, &record, &root)).await.map_err(err)?.0;
+            let status = with_timeout(FETCH_MS, crate::https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, "", &record, &root)).await.map_err(err)?.0;
             if (200..300).contains(&status) { Ok(JsValue::from(status)) } else { Err(err(format!("the routing service answered {status}"))) }
         }))
     }

@@ -24,6 +24,7 @@ use ephem_proto::code::{Code, IceParams, Kind, MAX_CODE_LEN, flags};
 use ephem_proto::file::{FILE_CHUNK, FileKind, FileMeta, MAX_FILE};
 use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_FRAME, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
 use ephem_proto::sdp::{self, MAX_SDP_LEN};
+use ephem_proto::wake::MAX_WAKE;
 
 /// Idle interval after which a PING is sent (§12).
 pub const PING_IDLE_MS: u64 = 15_000;
@@ -303,6 +304,8 @@ pub enum Event<'a> {
     SlowPath,
     /// The peer told us its onion key ([`Session::contact_onion`]).
     Onion,
+    /// The peer told where its devices can be woken (§30).
+    Wake(&'a [u8]),
     /// Our other device sent these bytes (§7.7).
     Device(&'a [u8]),
     /// Chat closed: by the peer (GOODBYE), by an error, or by expiry.
@@ -972,6 +975,15 @@ impl Session {
             return Ok(());
         }
         self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::ONION, rflags::IGNORABLE, onion))
+    }
+
+    /// Tells the peer where our devices can be woken (§30; empty: nowhere any more). The page sends
+    /// it to saved contacts only.
+    pub fn send_wake(&mut self, now_ms: u64, body: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_WAKE {
+            return Err(ErrorCode::NotPermitted);
+        }
+        self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::WAKE, rflags::IGNORABLE, body))
     }
 
     /// Whether this chat may go on through Tor (§13.5): a direct 1:1 chat that lost its path, or
@@ -2035,6 +2047,12 @@ impl Session {
                 rtype::ONION if !self.transfer && self.code_flags & flags::GROUP == 0 => {
                     self.contact_onion = Some(rec.body.try_into().map_err(|_| Bad)?);
                     sink(Event::Onion);
+                }
+                rtype::WAKE if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
+                    if rec.body.len() > MAX_WAKE {
+                        return Err(Bad);
+                    }
+                    sink(Event::Wake(rec.body));
                 }
                 rtype::SIGNAL_OFFER | rtype::SIGNAL_ANSWER => {
                     let n = r.u8().ok_or(Bad)?;

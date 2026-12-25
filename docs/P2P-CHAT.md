@@ -135,6 +135,7 @@ Only a static host is required:
 
 Application backend, WebSocket or HTTP signalling, TURN, chat relay, message database, Redis, Kafka, IPFS message storage, a central presence service, central authentication, analytics or telemetry, remote logging, and third-party scripts. These bans apply **fully and without exception to private chats (1:1 and rooms)**.
 
+- **Push services** (Google's, Apple's, Mozilla's, Microsoft's) MAY carry a notification without content from a saved contact to a device whose owner turned that on (§30). They never carry messages.
 - IPFS MAY mirror the **static assets**.
 - **The only exception** is the separate, opt-in **public channels** feature (§27). Its **public** posts use the IPFS data format, are served by the owner **only over a Tor onion service**, and may be mirrored by followers (optionally to public IPFS). Private-chat data (messages, keys, codes, membership) MUST NOT enter it. In code this is enforced by crate and page isolation: the `channel` crate has no API that accepts chat data, and it runs only on `channel.html`, which has its own CSP.
 
@@ -679,6 +680,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x41 | IDENTITY_READY | empty: the receiving device's user confirmed the SAS (§7.6) | MVP-2 |
 | 0x10 | SIGNAL_OFFER / 0x11 SIGNAL_ANSWER | `n_cand u8` + ICE body (ufrag, pwd, DTLS fingerprint, candidates; the §8.3 layout without ids): in-band ICE restart of this link | MVP-2 (T1) |
 | 0x13 | ONION | `onion_pk [32]`, with `rflags` IGNORABLE (older peers skip it). Direct 1:1 chats, to a saved contact only (§28.7) |
+| 0x14 | WAKE | JSON, at most 4096 bytes, with `rflags` IGNORABLE: where the sender's devices can be woken; empty: nowhere any more. 1:1 chats, to a saved contact only (§30) |
 | 0x50 | FILE_GET | `chat_seq u64`, `off u32`, `len u32` (≤ 512 KiB): receiver → sender, send this part of the file. `len` 0 = I have all of it (§11.8) | Files |
 | 0x51 | FILE_DATA | `chat_seq u64`, `off u32`, then up to 16 000 B of content | Files |
 | 0x52 | FILE_GONE | `chat_seq u64`: the sender does not have it any more | Files |
@@ -1031,7 +1033,7 @@ manifest-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'
 
 - No App Store review, and no Apple developer account is needed.
 - No native background modes (VoIP push, background networking), so connections pause when the app goes to the background (see *Backgrounding* below).
-- No push notifications. Web Push on iOS needs a server to send the pushes, which P1 forbids.
+- Push notifications only as contacts send them to each other (§30, opt-in): the caller's page posts them through Tor. On iOS they need Ephem on the Home Screen.
 - Every iOS browser uses WebKit (outside the EU), so "iOS Safari" covers every browser on iOS.
 
 
@@ -1051,9 +1053,9 @@ manifest-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'
 | Store | What |
 |---|---|
 | `localStorage`, `sessionStorage` | every key that starts with `ephem-` (settings, mirror seeds, the devices of §7.7, drafts, cached catalogs) |
-| IndexedDB | `ephem` (remembered identities), `ephem-tor` (Tor directory cache), `ephem-channels` (own and followed channels) |
+| IndexedDB | `ephem` (remembered identities), `ephem-tor` (Tor directory cache), `ephem-channels` (own and followed channels), `ephem-wake` (§30) |
 | Origin private file system | `channels`, `mirrors`, `boards`, `bmirrors` |
-| Service worker | its registration and the caches `ephem-*` |
+| Service worker | its push subscription (§30), its registration and the caches `ephem-*` |
 
 - Everything is deleted **by name**, because other sites may share the origin (`github.io`). A new store must be added to `wipe.js`.
 - A link to `wipe.html` erases nothing: without the mark that the app leaves in `sessionStorage` the page asks first.
@@ -1370,11 +1372,12 @@ Legend: ✅ passed · ⚠️ caveat · ❌ failed · 🔬 established from sourc
 | APP-E2E-TOR-REACH | Continue through Tor, messages to someone away, both calling at once, who is online? | ✅ **Lab, 30/30** (`checks/tor-lab/e2e_tor_reach.mjs`, two parts at the same time). **Contacts, 16/16:** two people meet in direct mode and save each other; in Tor mode both can Connect; one is shown online, then offline; a chat with someone away takes three messages, one edited, one deleted; 21 s after he opens Ephem and signs in he has exactly the other two; both call at the same moment, both having written: one chat, both messages. **Direct, 14/14:** no usable path: the inviter is told after 45 s, the other side is offered Tor meanwhile; both tap; same safety code, messages, a dropped stream comes back; a connected chat that lost its path goes on through Tor and delivers what was written meanwhile. **Not tested:** the public Tor network, Safari, Firefox | 🤖 lab | §13.5, §13.6, §28.7 |
 | APP-E2E-FILES | Photos and files (§11.8): sent, shown, saved, stopped, continued, refused | ✅ **Direct 35/35** (`checks/e2e_ui_direct_files.mjs`): place and time gone from photos, equal hashes, 24 MB in under a second on one machine, a cancel and a lost path in the middle, delete, self-destruct, a room, a web page and an SVG sent as photos are never shown. **Tor lab 14/14, with voice messages** (`checks/tor-lab/e2e_tor_files.mjs`): a dropped stream in the middle, a photo to somebody away, a direct path lost in the middle and continued through Tor. The lab has no real delays: speed on the public network is not measured | 🤖 | §11.8 |
 | APP-E2E-VOICE | Voice messages (§11.8): recorded from the browser's test microphone, sent, heard, saved, refused | ✅ **Direct 33/33** (`checks/e2e_ui_direct_voice.mjs`): the microphone goes off on every way out, one player at a time, nothing plays by itself, self-destruct after it was heard, a web page and damaged sound sent as voice messages are not played, no local address in a Snowflake offer (the page's real one replaced by 192.168.1.23). The previous version gets an ordinary file and the chat goes on. **Tor lab:** see APP-E2E-FILES. Not tested: Safari, Firefox, a phone's microphone | 🤖 | §11.8 |
-| APP-E2E-DEVICE | Does a computer answer for a sleeping phone (§7.7)? | ✅ **Lab, 33/33** (`checks/tor-lab/e2e_tor_device.mjs`): a computer, a phone and two contacts. Messages, edits, reactions, replies, deletion, timers, photos, voice messages and files both ways; messages while the phone's tab is closed; a contact called from the phone; the phone's own invites; the computer gone (the phone answers after 90 s) and back; a second home device refused; the computer reloaded. Not run on the public Tor network or on a real phone |
+| APP-E2E-DEVICE | Does a computer answer for a sleeping phone (§7.7)? | ✅ **Lab, 48/48** (`checks/tor-lab/e2e_tor_device.mjs`): a computer, a phone and two contacts. Messages, edits, reactions, replies, deletion, timers, photos, voice messages and files both ways; messages while the phone's tab is closed; a contact called from the phone; the phone's own invites; the computer gone (the phone answers after 90 s) and back; a second home device refused; the computer reloaded. Not run on the public Tor network or on a real phone |
 | APP-E2E-WIPE | Is Ephem gone from the device after erasing (§17.6)? | ✅ **10/10** (`checks/e2e_wipe.mjs`): every store checked, another site's data on the same origin kept, other tabs leave, a link alone only asks, works offline |
 | APP-E2E-LISTS | Can channels and boards be found without a directory (§27.1)? | ✅ **Lab, 11/11** (`checks/tor-lab/e2e_tor_lists.mjs`): a channel recommends another channel and a board; its follower finds both, opens them from the found list and from the posts, copies their links; a followed board's “see also” counts too |
 | APP-E2E-MOVES | Do a board and a channel stay reachable when they move to the owner's other device and the old one uploads once more? | ✅ (`checks/tor-lab/e2e_tor_moves.mjs`): the new host publishes its address again and keeps the board; new visitors get through within about 2–2½ min, their own time-outs on the dead address included (before: not at all until the next upload, over an hour later) |
 | APP-E2E-LANG | Does the app work in each of its languages (§17.7)? | ✅ **26/26** (`checks/e2e_lang.mjs`): picked from the browser, changed in Settings, kept offline and through an update; no English sentence left on the page; nothing wider than a 360 px phone or the side panel; a Russian and a German page chat; a missing language file means English. `tools/strings.py --check`: every text in all four files |
+| APP-E2E-WAKE | Can a contact have a notification shown on a closed device (§30), and only a contact? | ✅ **28/28** without Tor (`checks/e2e_wake.mjs`): the setting and each way it refuses, who is told, what the service worker shows, addresses that are no push service, a contact removed, a second identity, forgetting, erasing. ✅ **16/16** in the lab (`checks/tor-lab/e2e_tor_wake.mjs`): through a Tor exit to a stand-in push service that checks signature and encryption with Node's own crypto; the callee opens Ephem again and has the waiting message; a crashed browser, a refusal, a dead address. **Not covered:** the real push services, from Tor exits above all |
 | REPRO | Does the public source give the published bytes (§17.2)? | ✅ **Two clean builds, in two directories with two cargo homes, gave identical modules** (x86-64 Linux, `tools/toolchain.txt`), and no build path is left in them. `tools/verify.py` against the live site: 33 of 33 files the same, the Tor part included; one changed byte is reported |
 | APP-E2E-LATE-ANSWER | Does an answer applied late still connect? | ✅ **Chromium, 5/5** (`checks/e2e_late_answer.mjs`): the answering browser reports `failed` after 15 s, the chat keeps waiting, the answer is applied after 25 s, both chats open. The version before closed the answerer's chat | 🤖 | §12 |
 | APP-E2E-TOR-MULTI | Several chats over one onion? | ✅ **Lab, 6/6** (`checks/tor-lab/e2e_tor_multi.mjs`): two Tor invites of one onion reach their own chats; a redial in Bob's chat leaves Carol's untouched; a contact dials while Alice is in another chat: a new chat appears in her list (Bob's stays on screen) and opens on a tap | 🤖 lab | App. F.3.2 |
@@ -1637,6 +1640,50 @@ worker-src 'self'; manifest-src 'self'; media-src 'self' blob:; base-uri 'none';
    - When a code with `GROUP` set is opened: *"This is a room invite. The owner and every member (up to 16) will see your IP address."*
    - When the owner's room state arrives, before the mesh links start: *"Connect to N other members? Each of them will see your IP address."* The user can cancel, or continue.
    - The same text is shown to observers.
+
+---
+
+## 30. Waking a contact's device (Web Push, built 2026-12-25, off by default)
+
+A closed browser or a sleeping phone cannot be reached through Tor. With this setting its owner lets **saved contacts** have a notification shown there: "A contact wants to talk". The contact's own page sends it, through a Tor exit, so P1 holds: there is no server of ours. It does need a third party, the push service of the browser's maker (Google, Apple, Mozilla, or Microsoft for Edge). The owner of the project accepted that relaxation for this feature, opt-in, on 2026-12-25.
+
+### 30.1 How it works
+
+1. **Allowing it.** Settings → **Let my contacts wake this device while Ephem is closed** (saved identities only). The browser subscribes at its push service, with a VAPID key pair made for this one subscription.
+2. **Telling contacts.** After HELLO of every 1:1 chat with a **saved contact**, direct or Tor, the page sends the record WAKE (0x14, `IGNORABLE`, at most 4096 bytes, never in rooms, on device links or during an identity transfer). Its body is JSON, at most 4 devices, each `[endpoint, p256dh, auth, vapid private key, vapid public key, sealed name]` (base64url). An empty body means "nowhere any more". It is kept only by a peer that has the sender as a contact too.
+3. **Sealed name.** The contact's name as the device's owner knows it, padded to 32 bytes and sealed with AES-256-GCM under a key that only the owner's devices have. The IV is derived from key and name, so the same name gives the same bytes.
+4. **Waking.** A contact calls (§28.7) and the first attempt fails: the page posts once, by itself, to each address it has, and says so in the chat. Later, and in a chat whose Tor connection dropped, there is a button, **Notify them**, at most once in 10 minutes per contact.
+5. **Showing.** The service worker opens the seal and shows a notification: without a name by default, with it if **Show who it is** is on. A push that does not open gives the notification without a name (browsers want one for every push). A tap opens Tor mode, where the owner signs in; the caller's page is still dialling and gets through.
+
+### 30.2 The message
+
+- One POST through a **Tor circuit of its own** (`https.rs`: TLS with the Mozilla roots), RFC 8291 encryption (`aes128gcm`, one record), RFC 8292 authorization. `TTL: 3600`, `Urgency: high`, no `Topic` (it would tell contacts apart).
+- The plaintext is the sealed name and nothing else: 60 bytes, the same size for every contact and for a test. The VAPID subject is the same for everyone (Apple refuses a message without one), and its expiry is rounded to a whole hour, so the sender's clock does not show.
+- **Only push services are posted to.** The address comes from a contact, so the Tor part refuses every host but `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com` on port 443, and every path that could add a header (`ephem_proto::wake`).
+- **Tor mode only.** In direct mode the request would carry the caller's address, and Google and Apple take no requests from web pages (CORS).
+
+### 30.3 What is kept, and where
+
+| Where | What |
+|---|---|
+| Key file (encrypted), TLV 0x08 | `own`: the addresses of this person's devices; `theirs`: contacts' addresses. At most 24 KiB; the contacts heard longest ago go first. The person's devices exchange it with their contacts (§7.7), so either can tell and wake |
+| IndexedDB `ephem-wake`, in the clear | A random device id, the lock name of the identity it is on for, the seal key as a non-extractable key, the texts of the notification in the app's language, and whether to show names. Nothing about contacts |
+
+- **One identity per browser.** Two identities with one address could be linked by contacts who compare it. Turning it on for another identity moves it, with a new address.
+- **A contact is removed:** the device subscribes anew, so the old address is dead for everybody. The others learn the new one in their next chat. On the user's other device the contact stays until removed there too (§7.7), and can wake that one until then.
+- **The browser ends a subscription:** it is renewed at the next sign-in; if the browser refuses, the setting goes off and says so. A push service that answers 404 or 410 makes the contact's page forget the address.
+- **Forgetting the identity** on the device, or erasing Ephem (§17.6), ends it.
+
+### 30.4 Who learns what
+
+| Who | Learns | Does not learn |
+|---|---|---|
+| The push service | That this device uses Ephem, its IP address, when it is notified | By whom (a Tor exit posts), that two messages came from one contact, any name or text |
+| A saved contact | An address that wakes the device; which push service it is | More than the online check (§28.7) already shows |
+| The Tor exit | That somebody posts to a push service | Which device, by whom |
+| Whoever holds the device | The notification; the name only if the owner chose it | Anything else |
+
+**Limits.** A contact with a changed app can notify more often than every 10 minutes; removing them ends it. The first call after the owner turned it off, without a chat in between, still posts to the dead address. The caller's tab must stay open: nothing waits on a server. On an iPhone or iPad it works only for Ephem on the Home Screen, which is Apple's rule. Whether each service takes posts from Tor exits is not ours to decide and can change: **Send a test** (Tor mode) posts to the own device exactly as a contact would, and shows the service's answer.
 
 ---
 
@@ -2074,7 +2121,7 @@ A second channel type, next to the channels above (which stay as they are): boar
 | Tox TCP relays, TURN | A relay | P8 |
 | Cloud history, sync, offline mailbox | A server | P7, §4.3 |
 | Usernames, global search, channel view counters | A directory or counter service | P1 |
-| Push notifications, bots | A server | P1 |
+| Bots | A server | P1 |
 | Automatic link previews | Fetching the link | Reveals the IP to third parties |
 | Channel comments | Write access for readers | Breaks read-only; "message the owner" through a normal invite instead |
 

@@ -8,7 +8,7 @@
 // Only Ephem's own entries go, by name: other sites may share this origin (github.io).
 const $ = (id) => document.getElementById(id);
 const MARK = 'ephem-wipe';
-const DATABASES = ['ephem', 'ephem-tor', 'ephem-channels'];
+const DATABASES = ['ephem', 'ephem-tor', 'ephem-channels', 'ephem-wake'];
 const FOLDERS = ['channels', 'mirrors', 'boards', 'bmirrors'];
 const BLOCKED_MS = 10_000;
 
@@ -32,7 +32,10 @@ async function dropFolders() {
 }
 
 async function dropApp() {
-  await (await navigator.serviceWorker?.getRegistration('./'))?.unregister();
+  const reg = await navigator.serviceWorker?.getRegistration('./');
+  // Contacts' notifications (§30) end with it: the push service forgets this device.
+  await (await reg?.pushManager?.getSubscription())?.unsubscribe().catch(() => {});
+  await reg?.unregister();
   if (!globalThis.caches) return;
   for (const k of await caches.keys()) if (k.startsWith('ephem-')) await caches.delete(k);
 }

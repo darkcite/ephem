@@ -95,6 +95,9 @@ pub mod rtype {
     /// The sender's onion service key, 32 bytes (§7.5): sent in a direct 1:1 chat to a saved
     /// contact, who can then call through Tor without a code. IGNORABLE.
     pub const ONION: u8 = 0x13;
+    /// Where the sender's devices can be woken (§30): opaque bytes of the page, at most
+    /// `MAX_WAKE`; empty: nowhere any more. Only between saved contacts, 1:1. IGNORABLE.
+    pub const WAKE: u8 = 0x14;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;

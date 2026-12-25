@@ -20,6 +20,7 @@ pub mod frame;
 pub mod image;
 pub mod sdp;
 pub mod text;
+pub mod wake;
 
 pub use error::ErrorCode;
 

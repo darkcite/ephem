@@ -95,6 +95,17 @@
     <h3 id="away">Writing to someone who is away</h3>
     <p>In Tor mode, tap <b>Connect</b> next to a contact and write, even if they are offline. Your messages wait (🕓) and are sent once both of you are online, minutes or hours later. <strong>They exist only in your open tab</strong>: keep it open. You can still edit or delete them. If you close the tab, they are gone.</p>
     <p>The contact list shows who is <b>Online</b>. Ephem looks every 3 minutes while it is on your screen.</p>
+    <h3 id="wake">Being notified while Ephem is closed</h3>
+    <p>Turn on <b>Settings → Let my contacts wake this device while Ephem is closed</b>. When a saved contact then calls you through Tor and you are away, their Ephem has a notification shown on your device: “A contact wants to talk”. Tap it, sign in, and the call gets through while their tab is still open.</p>
+    <ul>
+      <li>You need a saved identity, and you both need to be in each other's contacts. A contact learns that you can be woken in your next chat with them.</li>
+      <li><b>On an iPhone or iPad</b>, first add Ephem to the Home Screen (Share → Add to Home Screen) and open it from there. The copy on the Home Screen starts empty: sign in with your key file.</li>
+      <li><b>Send a test</b> (Tor mode) notifies your own device the way a contact would, and tells you if the notification service refuses it.</li>
+      <li><b>Show who it is</b> puts the contact's name in the notification. It then also appears on your lock screen.</li>
+      <li>The notification is delivered by Google, Apple, Mozilla or Microsoft, whoever makes your browser. They learn that this device uses Ephem, its IP address and when it is notified, but not by whom, and never any message.</li>
+      <li>Removing a contact also takes away their way to wake this device. If you use two devices, remove them on both.</li>
+    </ul>
+    <p>When you call someone who allowed this, Ephem notifies them once by itself and says so in the chat. <b>Notify them</b> does it again, at most every 10 minutes.</p>
     <h3>Leaving</h3>
     <p><b>Leave</b>, or closing the tab, ends the chat for good. Nothing is stored anywhere: not on a server (there is none), not on your device. You can have up to 16 chats and rooms open at once.</p>
     <p class="note">Codes expire after 5 minutes by default (5, 15 or 30 in <b>Settings</b>). An invite works only once.</p>
@@ -201,7 +212,8 @@
     <dl>
       <dt>Language</dt><dd>English, German, Spanish, French or Russian. Ephem starts in your browser's language if it has it. Each person sees their own; messages are not translated. This guide exists only in English.</dd>
       <dt>Send read receipts / typing notifications</dt><dd>Off means you neither send nor see them.</dd>
-      <dt>Notify me of new messages and posts</dt><dd>While Ephem is open in the background. The notification never shows the text. A closed app gets nothing: there is no server to send it.</dd>
+      <dt>Notify me of new messages and posts</dt><dd>While Ephem is open in the background. The notification never shows the text. For when Ephem is closed, see the next setting.</dd>
+      <dt>Let my contacts wake this device while Ephem is closed</dt><dd>See <a href="#wake">below</a>. Off unless you turn it on.</dd>
       <dt>Tell me when a channel or board I follow comes back online</dt><dd>Checks its owner's address through Tor every 2 minutes while it is offline. In direct mode this starts once you open <b>Following</b> or <b>My channels</b>.</dd>
       <dt>Addresses in my codes</dt><dd>Direct mode: what your codes reveal. <b>LAN only</b> for the same network, <b>Drop IPv6 addresses</b> if your VPN covers only IPv4.</dd>
       <dt>Tor connection</dt><dd><b>Automatic</b> uses the Tor Project's Snowflake. <b>My own bridges</b> takes Snowflake bridge lines (from bridges.torproject.org, choose snowflake, or from whoever runs the bridge). Only Snowflake works in a web page. <b>Share my bridges</b> gives friends a link with them.</dd>

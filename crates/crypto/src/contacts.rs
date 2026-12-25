@@ -18,6 +18,8 @@ pub const TLV_CARD: u8 = 0x04;
 pub const TLV_TOR_BRIDGES: u8 = 0x05;
 pub const TLV_FOLLOWS: u8 = 0x06;
 pub const TLV_BOARDS: u8 = 0x07;
+/// Where this person's devices and their contacts' can be woken (§30).
+pub const TLV_WAKE: u8 = 0x08;
 
 /// The value of section `t` in a TLV area (`others` of [`Contacts::from_tlv`]).
 pub fn section(tlv: &[u8], t: u8) -> Option<&[u8]> {

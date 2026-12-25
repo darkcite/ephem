@@ -17,9 +17,10 @@ const MAX_RESPONSE: usize = 64 * 1024;
 /// One HTTPS request through a Tor exit: `method https://<host><path>` with `body` (empty: no
 /// body); returns the status and the response body. `host` may carry a port
 /// (`example.org:8443`); `extra_root` (DER, may be empty) is trusted besides the Mozilla roots
-/// (the offline lab's test CA). Copies: the response is read into one buffer and the body is
+/// (the offline lab's test CA); `headers` go into the head as they are (each ending in CRLF). Copies: the response is read into one buffer and the body is
 /// cut out of it (≤ 64 KiB, setup path).
-pub async fn request(tor: &Tor, method: &str, host: &str, path: &str, content_type: &str, body: &[u8], extra_root: &[u8]) -> Result<(u16, Vec<u8>), String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn request(tor: &Tor, method: &str, host: &str, path: &str, content_type: &str, headers: &str, body: &[u8], extra_root: &[u8]) -> Result<(u16, Vec<u8>), String> {
     let (name, port) = match host.rsplit_once(':') {
         Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse().unwrap_or(443)),
         _ => (host, 443),
@@ -43,7 +44,7 @@ pub async fn request(tor: &Tor, method: &str, host: &str, path: &str, content_ty
     let mut tls = TlsConnector::from(Arc::new(cfg)).connect(server, stream).await.map_err(|e| format!("TLS: {e}"))?;
     // `no-cache`: routing answers are cached by URL for minutes (a newer record stayed invisible
     // for ~5 min on delegated-ipfs.dev, 2026-09-29); callers that need the newest also vary the URL.
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: {content_type}\r\nCache-Control: no-cache\r\nConnection: close\r\n");
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: {content_type}\r\nCache-Control: no-cache\r\nConnection: close\r\n{headers}");
     if !body.is_empty() {
         head.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", body.len()));
     }

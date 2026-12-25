@@ -66,6 +66,7 @@ struct Seen {
     no_path: Option<ErrorCode>,
     slow: u32,
     onion: bool,
+    wake: Vec<u8>,
     kinds: Vec<(FileKind, u16)>,
     files: Vec<(u64, String, u32, u32)>,
     gets: Vec<(u64, u32, u32)>,
@@ -117,6 +118,7 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::NoPath(e) => seen.no_path = Some(e),
         Event::SlowPath => seen.slow += 1,
         Event::Onion => seen.onion = true,
+        Event::Wake(b) => seen.wake = b.to_vec(),
         Event::Degraded | Event::Alive => {}
     }
 }
@@ -1044,6 +1046,22 @@ fn ring(s: &mut Side, now: u64) -> Vec<u8> {
 fn offer(s: &mut Side, now: u64, m1: &[u8]) -> bool {
     let Side { id, s, out, seen } = s;
     s.tor_accept(id, now, m1, |_| true, &mut sink(out, seen)).unwrap()
+}
+
+/// §30: where a device can be woken travels inside the chat, and can be taken back.
+#[test]
+fn wake_address_goes_through_the_chat() {
+    let mut p = connect();
+    act!(p.a, send_wake(NOW_MS, b"address")).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.wake, b"address");
+    act!(p.a, send_wake(NOW_MS, &vec![7; MAX_WAKE])).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.wake.len(), MAX_WAKE);
+    act!(p.a, send_wake(NOW_MS, b"")).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.wake, b"");
+    assert_eq!(act!(p.a, send_wake(NOW_MS, &vec![7; MAX_WAKE + 1])), Err(ErrorCode::NotPermitted));
 }
 
 /// §7.5: a direct chat tells a saved contact our onion key; a Tor chat has it from the handshake.

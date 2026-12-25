@@ -32,6 +32,7 @@ rqrr = { version = "0.9", default-features = false }
 zeroize = "1"
 web-sys = { version = "0.3", features = [
   "Window",
+  "console",
   "RtcConfiguration",
   "RtcIceServer",
   "RtcBundlePolicy",

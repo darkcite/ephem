@@ -34,6 +34,7 @@ use ephem_channel::gateway::{self, Hosted};
 use ephem_channel::page::Served;
 use ephem_channel::{Cid, ipns};
 use ephem_crypto::{Identity, keyfile};
+use ephem_proto::wake;
 use ephem_tor::web::{Circuits, DataStream, Service, Snowflake, Tor, TorSlot, list, onion_address, sleep_ms, tor_log};
 use futures::{AsyncReadExt, AsyncWriteExt};
 use std::cell::RefCell;
@@ -45,6 +46,8 @@ const PORT: u16 = 80;
 /// A request head or a whole reader fetch that takes longer fails.
 const REQUEST_TIMEOUT_MS: u32 = 30_000;
 const FETCH_TIMEOUT_MS: u32 = 90_000;
+/// How long a push service keeps a wake-up for a device that is off (§30).
+const WAKE_TTL_S: u32 = 3600;
 /// Rounds over the given addresses before a read fails.
 const READ_ROUNDS: u32 = 4;
 /// After the first valid answer of a read, how long the other sources may take to offer a newer
@@ -473,12 +476,29 @@ impl ChannelApp {
         let (host, root) = (host.to_owned(), extra_root.to_vec());
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let path = format!("/routing/v1/ipns/{name}");
-            let status = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, &record, &root)).await.map_err(err)?.0;
+            let status = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, "", &record, &root)).await.map_err(err)?.0;
             if (200..300).contains(&status) {
                 Ok(JsValue::from(status))
             } else {
                 Err(err(format!("the routing service answered {status}")))
             }
+        }))
+    }
+
+    /// Wakes a contact's device (§30): one POST to its push service through a Tor exit of its own.
+    /// `auth` is the VAPID `Authorization` value, `body` the encrypted message; both come from the
+    /// page. Resolves to the service's answer, `status text`. Only push services are posted to:
+    /// the address came from the contact. `extra_root`: the lab's stand-in.
+    pub fn wake(&self, host: &str, path: &str, auth: &str, body: &[u8], extra_root: &[u8]) -> Result<js_sys::Promise, JsValue> {
+        let tor = self.tor()?;
+        if (extra_root.is_empty() && wake::push_service(host).is_none()) || !wake::valid_path(path) || !auth.bytes().all(|b| b == b' ' || b.is_ascii_graphic()) {
+            return Err(err("not the address of a push service"));
+        }
+        let (host, path, body, root) = (host.to_owned(), path.to_owned(), body.to_vec(), extra_root.to_vec());
+        let headers = format!("Authorization: {auth}\r\nContent-Encoding: aes128gcm\r\nTTL: {WAKE_TTL_S}\r\nUrgency: high\r\n");
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let (status, said) = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "POST", &host, &path, "application/octet-stream", &headers, &body, &root)).await.map_err(err)?;
+            Ok(JsValue::from(format!("{status} {}", String::from_utf8_lossy(&said[..said.len().min(200)]))))
         }))
     }
 
@@ -515,7 +535,7 @@ impl ChannelApp {
             let mut nonce = [0u8; 8];
             ephem_crypto::random(&mut nonce);
             let path = format!("/routing/v1/ipns/{}?fresh={:016x}", name.to_text(), u64::from_le_bytes(nonce));
-            let (status, body) = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "GET", &host, &path, gateway::CT_RECORD, &[], &root)).await.map_err(err)?;
+            let (status, body) = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "GET", &host, &path, gateway::CT_RECORD, "", &[], &root)).await.map_err(err)?;
             // No vault yet: 404, or (delegated-ipfs.dev, 2026-09-29) 200 with a text body
             // "delegate error: routing: not found".
             let missing = std::str::from_utf8(&body).is_ok_and(|t| t.contains("not found"));
@@ -847,7 +867,7 @@ fn publish_vault(st_rc: &Rc<RefCell<State>>, host: &str, extra_root: &[u8], devi
     let (host, root, st) = (host.to_owned(), extra_root.to_vec(), st_rc.clone());
     Ok(wasm_bindgen_futures::future_to_promise(async move {
         let path = format!("/routing/v1/ipns/{}", name.to_text());
-        let status = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, &record, &root)).await.map_err(err)?.0;
+        let status = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, "", &record, &root)).await.map_err(err)?.0;
         if !(200..300).contains(&status) {
             return Err(err(format!("the routing service answered {status}")));
         }

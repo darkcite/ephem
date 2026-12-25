@@ -18,6 +18,7 @@ import * as boards from './boards.js';
 import * as tunnel from './tunnel.js';
 import * as files from './files.js';
 import * as device from './device.js';
+import * as wake from './wake.js';
 import * as voice from './voice.js';
 import * as perf from './perf.js';
 import { avatar, rowButton } from './ui.js';
@@ -31,7 +32,7 @@ let App, qr_svg_path, photo_info, audio_info, mod;
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
   REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
-  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36 };
+  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
@@ -865,7 +866,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       c.lost = false;
       if (resumed) {
         c.$('resume').hidden = true;
-        c.$('b-redial').hidden = true;
+        dialling(c, false);
         c.$('peer-state').textContent = '';
         c.pathText = c.viaTor ? L('through Tor') : c.pathText;
         renderPath(c);
@@ -903,7 +904,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       if (c.calling) {
         // The chat view is open already, with the messages written meanwhile.
         c.calling = false;
-        c.$('b-redial').hidden = true;
+        dialling(c, false);
         c.$('peer-state').textContent = '';
         c.$('s-chat-ttl').disabled = false;
         sysLine(c, L('Connected through Tor. Messages that waited are being delivered.'));
@@ -942,6 +943,12 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       later(() => renderPeer(c));
       if (c.room) later(() => renderRoom(c));
+      later(() => wake.tell(c));
+      break;
+    }
+    case EV.WAKE: {
+      const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
+      later(() => wake.heard(c, told));
       break;
     }
     case EV.REACTION: {
@@ -1033,7 +1040,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       if (!primary(c, from)) break;
       c.status(L('connected'), 'ok');
       c.$('peer-state').textContent = '';
-      c.$('b-redial').hidden = true;
+      dialling(c, false);
       break;
     case EV.PEER_HIDDEN:
       if (!c.room) c.$('peer-state').textContent = num ? L('in background') : '';
@@ -1062,7 +1069,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         const dialler = c.room ? !c.room.owner : c.viaTor ? c.viaTor.dials : c.myIdx === 1;
         if (c.open) sysLine(c, dialler ? L('The Tor connection dropped. Reconnecting through Tor…') : L('The Tor connection dropped. Waiting for your peer to reconnect: their Ephem dials yours again (their tab must be open).'));
         c.$('peer-state').textContent = dialler ? L('reconnecting…') : L('waiting for your peer…');
-        c.$('b-redial').hidden = !dialler;
+        dialling(c, dialler, true);
       } else if (c.open) {
         c.$('resume').hidden = false;
         c.$('resume-tor').hidden = !!c.room;
@@ -1183,13 +1190,31 @@ function tunnelTorFailed() {
   for (const c of chats.values()) if (c.viaTor && !c.over && c.label !== L('connected')) torWait(c, L('Tor cannot connect right now. Ephem keeps trying while this tab is open.'));
 }
 
+/** The buttons of a chat without its peer: dial again now (`redial`: we do the dialling), and
+ *  notify them. */
+function dialling(c, redial, away = redial) {
+  c.$('b-redial').hidden = !redial;
+  c.away = away;
+  c.$('b-wake').hidden = true;
+  // Not now: this runs inside an event of the core, which must not be called back from there.
+  if (away) later(() => { c.$('b-wake').hidden = !c.away || !wake.can(c); });
+}
+
+/** Shows a notification on the devices of `c`'s contact, where they allowed it (wake.js). */
+function wakePeer(c) {
+  wake.wake(c, (t) => { if (!c.over) sysLine(c, t); });
+  c.$('b-wake').hidden = true;
+}
+
 /** Attempt `num` to reach the peer's onion; `why` the last one failed. */
 function redialling(c, num, why) {
   if (c.calling) {
     if (num < 2) return;
     if (num === 2) sysLine(c, L`${c.title} is not reachable yet: their Ephem must be open in Tor mode and signed in, with you in their contacts. Ephem keeps calling while this tab is open.`);
+    // Once per call, by itself: whoever calls wants to be noticed.
+    if (num === 2) later(() => wakePeer(c));
     c.$('peer-state').textContent = L`calling… attempt ${num}`;
-    c.$('b-redial').hidden = false;
+    dialling(c, true);
   } else if (c.open) c.$('peer-state').textContent = L`reconnecting… attempt ${num}${num > 2 ? L('. Their tab may be closed: a reloaded tab cannot continue this chat') : ''}${why ? L` (last: ${why.slice(0, 80)})` : ''}`;
   else c.$('note-text').textContent = L`Not reached yet: attempt ${num}. ${c.viaTor ? L('Your peer must tap “Continue through Tor” too, and keep their tab open.') : L('Their Ephem must be open in Tor mode.')} It keeps trying; Cancel stops it.`;
 }
@@ -1458,7 +1483,7 @@ function leave(c) {
 /** The peer becomes a contact, under the name they gave themselves; it can be changed in the
  *  contact's pane (Chats → Contacts). */
 function saveContact(c) {
-  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => renderPeer(c));
+  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => { renderPeer(c); wake.saved(c); });
 }
 
 // ---- the controls of one chat (its copy of #t-chat) -------------------------------------------
@@ -1535,6 +1560,7 @@ function wire(c) {
   on('b-continue-tor', () => continueTor(c));
   on('b-slow-tor', () => continueTor(c));
   on('b-resume-tor', () => continueTor(c));
+  on('b-wake', () => wakePeer(c));
   on('b-redial', () => { if (c.remote) c.remote.redial(); else if (TOR) app.tor_redial_now(); else tunnel.hurry(c.id); c.$('peer-state').textContent = L('reconnecting now…'); });
   c.$('c-addr').onchange = () => renderPath(c);
   on('b-resume', () => A(c).create_resume(Number($('s-ttl').value)));
@@ -1603,6 +1629,7 @@ function renderIdentity() {
   bridgesOnIdentity();
   channels.onIdentity();
   if (TOR) device.onIdentity();
+  wake.onIdentity();
 }
 
 // ---- remembered identities (§7.2) and contacts (§7.5) ---------------------------------------
@@ -1643,6 +1670,7 @@ async function renderSlots() {
     forget.onclick = async () => {
       if (!confirm(L`Forget “${slot.label}” on this device? Without a downloaded key file it is gone for good.`)) return;
       await slots.remove(slot.id);
+      wake.forgotten(slot.id);
       renderSlots();
     };
     li.append(forget);
@@ -1805,6 +1833,7 @@ function removeContact() {
   if (!r || app.remove_contact(r.hex) !== 0) return;
   person = null;
   persist();
+  wake.removed(r.hex);
   clearTimeout(undoTimer);
   undoTimer = setTimeout(endUndo, UNDO_MS);
   $('toast-text').textContent = L`${r.name} removed.`;
@@ -2630,6 +2659,9 @@ async function main() {
   });
   channels.init({ TOR, phone, app, copyField, mod: TOR ? mod : null, showPane, paneOnScreen, setTab, setStatus, torFailed: tunnelTorFailed, error, persist, scan, download, notify, notice, ramSections: () => !app.identity_label() });
   boards.init({ TOR, app, copyField, mod: TOR ? mod : null, ch: channels.channelApp(), showPane, paneOnScreen, setTab, error, persist });
+  wake.init({
+    app, A, TOR, ch: channels.channelApp, chats: () => chats, contactRows, persist, error, b64u, unb64u, torReady: () => torReady,
+  });
   device.init({
     app, mod, ch: channels.channelApp, A, chats: () => chats, error, b64u, unb64u, persist, contactRows, setStatus, display, typed, react, saveContact, leave, ended,
     torReady: () => torReady, torStarted: () => torStarted,

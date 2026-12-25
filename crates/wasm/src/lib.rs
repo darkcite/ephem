@@ -151,6 +151,9 @@ pub mod ev {
     pub const FILE_DATA: u32 = 35;
     /// A member's file num that we were loading is not available any more.
     pub const FILE_GONE: u32 = 36;
+    /// The peer told where its devices can be woken (§30); bytes as its page wrote them, empty:
+    /// nowhere any more. Not checked for being a contact.
+    pub const WAKE: u32 = 37;
 }
 
 /// Byte offsets inside the meta block.
@@ -674,6 +677,7 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
         Event::SlowPath => emit(ev::NO_PATH, 0.0, &[]),
         // Handled once the borrow ends (`swap_onions`).
         Event::Device(_) => {}
+        Event::Wake(b) => emit(ev::WAKE, 0.0, b),
         Event::Onion => o.inbox.push((o.link, rtype::ONION, Vec::new())),
         Event::Closed(e) => emit_err(ev::CLOSED, e),
     }
@@ -727,7 +731,7 @@ fn contact_err(e: ContactError) -> ErrorCode {
 
 /// The key-file sections the page may read and write (`App::section`).
 fn settings_section(t: u8) -> bool {
-    matches!(t, contacts::TLV_TOR_BRIDGES | contacts::TLV_FOLLOWS | contacts::TLV_BOARDS)
+    matches!(t, contacts::TLV_TOR_BRIDGES | contacts::TLV_FOLLOWS | contacts::TLV_BOARDS | contacts::TLV_WAKE)
 }
 
 #[inline]
@@ -901,6 +905,8 @@ impl App {
     /// Starts with a fresh temporary identity (§7.2 default).
     #[wasm_bindgen(constructor)]
     pub fn new() -> App {
+        // A panic aborts the module; without this the console says only "unreachable".
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
         App {
             inner: Rc::new(RefCell::new(Inner {
                 id: Identity::generate(),
@@ -1734,6 +1740,25 @@ impl App {
             let now = now_ms();
             on_link!(g, i, |s, k, _t| s.typing(now, active, &mut k));
         }
+    }
+
+    /// Tells the 1:1 peer, a saved contact, where our devices can be woken (§30; empty: nowhere).
+    pub fn send_wake(&self, body: &[u8]) -> u32 {
+        let mut g = self.inner.borrow_mut();
+        let r = match g.primary().filter(|_| g.room.is_none()) {
+            Some(i) if g.saved.as_ref().is_some_and(|s| s.contacts.get(&g.links[i].sess.remote()).is_some()) => {
+                let now = now_ms();
+                on_link!(g, i, |s, k, _t| s.send_wake(now, body, &mut k))
+            }
+            _ => Err(ErrorCode::NotAContact),
+        };
+        drop(g);
+        status(r)
+    }
+
+    /// Who runs the push service at `host`: empty if it is none we know (§30).
+    pub fn push_service(&self, host: &str) -> String {
+        ephem_proto::wake::push_service(host).unwrap_or_default().to_owned()
     }
 
     /// In-band ICE restart (§13 T1) of every connected link: diagnostics button, or the network

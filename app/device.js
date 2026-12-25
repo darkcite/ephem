@@ -11,6 +11,7 @@
 // has the same. So nothing depends on having seen every change, and after a reconnect the home
 // device just describes everything once more. What the user does on the away device is sent as a
 // numbered command, kept until it was carried out. All of it lives in the memory of the two tabs.
+import * as wake from './wake.js';
 import * as files from './files.js';
 import { L, Ln } from './i18n.js';
 
@@ -294,7 +295,7 @@ async function stream(p, kind, id, blob, off, going) {
 // ---- contacts ----------------------------------------------------------------------------------
 
 /** Our contacts, for the other device. */
-const contacts = () => ({ t: 'contacts', now: Math.floor(Date.now() / 1000), tlv: h.b64u(h.app.export_contacts()) });
+const contacts = () => ({ t: 'contacts', now: Math.floor(Date.now() / 1000), tlv: h.b64u(h.app.export_contacts()), wake: wake.section() });
 
 /** They changed here. */
 export function contactsChanged() {
@@ -304,7 +305,8 @@ export function contactsChanged() {
 
 function takeContacts(msg) {
   // Added there before the last time we heard of it, and not here: it was removed here.
-  const news = h.app.merge_contacts(h.unb64u(msg.tlv), set.sync || 0);
+  const people = h.app.merge_contacts(h.unb64u(msg.tlv), set.sync || 0);
+  const news = wake.merge(msg.wake) || people; // after the contacts: addresses of others are not kept
   store({ sync: msg.now });
   if (news) h.persist().then(h.contactsNew);
 }

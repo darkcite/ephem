@@ -8,16 +8,19 @@
 //     both ways; the phone sleeps while Bob writes, and has it when it is back; it leaves the chat.
 //   address: an invite from the phone leads to the phone while the computer answers; the computer
 //     goes away and the phone answers itself; the computer comes back and answers again; a second
-//     device cannot be switched to answer.
+//     device cannot be switched to answer; either device
+//     knows where both can be woken.
 //
 // Usage: node e2e_tor_device.mjs [answers|address]. Needs `lab.sh up` and `./build.sh`.
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { check, finish, launch, msgWith, openCode, PASS, problems, results, toChats, toHome, toSettings, watch } from '../e2e_lib.mjs';
+import { PushService } from '../wake_lib.mjs';
 import { T, connected, dumpLogs, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
 
 const only = process.argv[2];
-const srv = await serveTor();
+const srv = await serveTor(null, true);
+const push = new PushService();
 const base = `http://127.0.0.1:${srv.address().port}/app`;
 const browsers = [];
 const is = (p, f, arg, timeout = T) => p.waitForFunction(f, arg, { timeout }).then(() => true, () => false);
@@ -34,8 +37,9 @@ async function newTab(ctx, who) {
 async function open(who, phone = false) {
   const b = await launch(['--use-fake-device-for-media-stream']);
   browsers.push(b);
-  const ctx = await b.newContext({ acceptDownloads: true, permissions: ['microphone'], ...(phone ? { viewport: { width: 390, height: 800 } } : {}) });
-  return newTab(await torContext(ctx), who);
+  const ctx = await b.newContext({ acceptDownloads: true, permissions: ['microphone', 'notifications'], ...(phone ? { viewport: { width: 390, height: 800 } } : {}) });
+  await push.attach(ctx);
+  return newTab(await torContext(ctx, { push: { host: push.host, root: '' } }), who);
 }
 /** Saves a new identity; its key file as text. */
 async function save(p, nick) {
@@ -263,11 +267,29 @@ async function address() {
 
   // Ephem is reloaded on the computer: its chats are gone, and the phone says so.
   await toChats(phone);
-  await phone.locator('#chats li', { hasText: '💻' }).first().click();
+  await phone.locator('#chats li', { hasText: '💻' }).filter({ hasText: 'Carol' }).click();
+  check('Carol\'s chat is still open there', await phone.isVisible('#chat-slot #v-chat'));
   await pc.reload();
   await torReady(pc, 'pc');
   await signInAgain(pc);
   check('a reload on the computer ends its chats on the phone', await is(phone, () => /restarted on your other device/.test(document.querySelector('#chat-slot #note-text')?.textContent)));
+
+  // Waking (§30): either device knows where both can be woken; a contact removed on a device cannot
+  // wake that one any more.
+  await Promise.all([toSettings(pc), toSettings(phone)]);
+  check('the phone is linked to it again', await linked(phone));
+  await is(pc, () => !!navigator.serviceWorker.controller, null, 30_000);
+  await pc.click('#c-wake');
+  const known = async (p) => Object.values(JSON.parse(await p.evaluate(async () => (await import('./wake.js')).section()) || '{}').own || {}).map((o) => o.e || '').join();
+  const until = async (f) => { for (let i = 0; i < 300; i++) { if (await f()) return true; await new Promise((ok) => setTimeout(ok, 100)); } return false; };
+  const path = () => push.now.get(pc.context())?.path;
+  check('the phone knows where the computer can be woken', await until(async () => path() && (await known(phone)).endsWith(path())), `${await pc.textContent('#wake-state')} / ${await known(phone)}`);
+  const before = path();
+  await toChats(pc);
+  await pc.locator('#contacts li', { hasText: 'Carol' }).click();
+  await pc.click('#b-p-remove');
+  check('Carol, removed on the computer, cannot wake it any more: its address changes', await until(() => path() !== before) && push.subs.get(before).dead === true);
+  check('and the phone knows the new one', await until(async () => (await known(phone)).endsWith(path())));
   await toSettings(phone);
   await phone.uncheck('#c-other');
   check('without the other device, the phone is on its own', await state(phone, 'No other device'));
