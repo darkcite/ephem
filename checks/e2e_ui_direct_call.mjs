@@ -141,20 +141,24 @@ try {
     const codecs = [...sdp.matchAll(/^a=rtpmap:\d+ (\S+)/gm)].map((m) => m[1].toLowerCase());
     row('offer', 'as it arrives', 'Opus and VP8 only, no relay, no address behind the router', codecs.length > 0 && codecs.every((c) => /^(opus\/48000\/2|vp8\/90000|rtx\/90000)$/.test(c)) && !/typ relay|raddr (?!0\.0\.0\.0)/.test(sdp), codecs.join(' '));
     const r = await a.evaluate(async (s) => {
+      const ID = '01234567-0123-4567-89ab-0123456789ab';
       const { clean, onLan } = await import('./call.js');
       const cand = (at) => `a=candidate:1 1 udp 2122260223 ${at} 5000 typ host generation 0`;
-      const x = s.replace(/a=candidate.*\r\n/g, '').replace(/(m=audio.*\r\n)/, `$1${['192.168.1.7', '10.0.0.2', 'fd00::1', 'fe80::1', '203.0.113.5', '2001:db8::5', 'abc.local'].map(cand).join('\r\n')}\r\na=candidate:2 1 udp 1 203.0.113.9 6000 typ srflx raddr 192.168.1.7 rport 5000\r\na=candidate:3 1 udp 1 198.51.100.1 7000 typ relay raddr 1.2.3.4 rport 1\r\n`);
+      const x = s.replace(/a=candidate.*\r\n/g, '').replace(/(m=audio.*\r\n)/, `$1${['192.168.1.7', '10.0.0.2', 'fd00::1', 'fe80::1', '203.0.113.5', '2001:db8::5', `${ID}.local`, 'tracker.example.com', 'abc.local'].map(cand).join('\r\n')}\r\na=candidate:2 1 udp 1 203.0.113.9 6000 typ srflx raddr 192.168.1.7 rport 5000\r\na=candidate:3 1 udp 1 198.51.100.1 7000 typ relay raddr 1.2.3.4 rport 1\r\n`);
+      const all = { near: true, far: true, v6: true };
       const at = (t) => [...t.matchAll(/^a=candidate:\S+ \d udp \d+ (\S+)/gm)].map((m) => m[1]).join(' ');
       return {
-        far: at(clean(x, { local: false, v6: true })), no6: at(clean(x, { local: false, v6: false })), lan: at(clean(x, { local: true, v6: true })), theirs: at(clean(x)),
-        raddr: /raddr 192/.test(clean(x, { local: true, v6: true })),
-        bad: [clean(s.replace(/m=audio/, 'm=application')), clean(s + s), clean('x'), clean(null), clean(s.replace(/a=fingerprint.*\r\n/g, ''))],
-        odd: /evil/.test(clean(`${s}a=evil:1\r\n`)),
+        far: at(clean(x, { near: false, far: true, v6: true })), no6: at(clean(x, { near: false, far: true, v6: false })), lan: at(clean(x, all)), lanOnly: at(clean(x, { near: true, far: false, v6: true })),
+        raddr: /raddr 192/.test(clean(x, all)),
+        bad: [s.replace(/m=audio/, 'm=application'), s + s, 'x', null, s.replace(/a=fingerprint.*\r\n/g, '')].map((t) => clean(t, all)),
+        odd: /evil/.test(clean(`${s}a=evil:1\r\n`, all)),
         paths: [onLan('you host 10.0.0.1:5 ↔ peer host 10.0.0.2:6 (udp)'), onLan('you host 10.0.0.1:5 ↔ peer srflx 203.0.113.5:6 (udp)'), onLan('you host [fe80::1]:5 ↔ peer prflx [fe80::2]:6 (udp)'), onLan('you host ?:5 ↔ peer host ?:6'), onLan(''), onLan('you host [2001:db8::1]:5 ↔ peer srflx [2001:db8::2]:6')],
       };
     }, sdp);
-    row('addresses', 'the chat runs over the Internet', 'no local address leaves', r.far === '203.0.113.5 2001:db8::5 abc.local 203.0.113.9' && r.no6 === '203.0.113.5 abc.local 203.0.113.9' && !r.raddr, r.far);
-    row('addresses', 'the chat runs in the local network', 'local ones too, never a relay', r.lan.startsWith('192.168.1.7 10.0.0.2') && !/198\.51/.test(r.lan) && !/198\.51/.test(r.theirs), r.lan);
+    const ID = '01234567-0123-4567-89ab-0123456789ab.local';
+    row('addresses', 'the chat runs over the Internet', 'no local address leaves', r.far === `203.0.113.5 2001:db8::5 ${ID} 203.0.113.9` && r.no6 === `203.0.113.5 ${ID} 203.0.113.9` && !r.raddr, r.far);
+    row('addresses', '“LAN only”', 'only local ones are tried, and no name is ever looked up', r.lanOnly === `192.168.1.7 10.0.0.2 fd00::1 fe80::1 ${ID}` && !/tracker|abc/.test(r.lan), r.lanOnly);
+    row('addresses', 'the chat runs in the local network', 'local ones too, never a relay', r.lan.startsWith('192.168.1.7 10.0.0.2') && !/198\.51/.test(r.lan), r.lan);
     row('a description from a hostile app', 'data channel, more media, junk, no fingerprint', 'refused, unknown lines cut', r.bad.every((x) => x === '') && !r.odd, JSON.stringify(r.bad.map((x) => x.length)));
     row('local network', 'told from the chat\'s own path', 'right', r.paths.join() === 'true,false,true,true,false,false', r.paths.join());
   });
@@ -237,6 +241,35 @@ try {
     row('b-call', 'to somebody in a call', 'told so; their call goes on', await none(e) && /in another call/.test(await lines(e)) && await on(d) && await on(c), await lines(e));
     await c.click('#b-call-end');
     await none(d);
+  });
+
+  await step('the camera is being turned on when the call ends', async () => {
+    await c.click('#b-call');
+    await ringing(d);
+    await d.click('#b-call-answer');
+    await on(c);
+    await on(d);
+    await d.evaluate(() => {
+      const { replaceTrack } = RTCRtpSender.prototype;
+      RTCRtpSender.prototype.replaceTrack = async function (t) { if (t) await new Promise((r) => setTimeout(r, 1000)); return replaceTrack.call(this, t); };
+      globalThis.__quick = () => { RTCRtpSender.prototype.replaceTrack = replaceTrack; };
+    });
+    const n = await d.evaluate(() => globalThis.__tracks.length);
+    await d.click('#b-call-cam');
+    await holds(d, (k) => globalThis.__tracks.length > k, n);
+    await c.click('#b-call-end');
+    row('b-call-cam', 'the other person hangs up meanwhile', 'the camera is off too', await none(d) && await allOff(d));
+    await d.evaluate(() => globalThis.__quick());
+  });
+
+  await step('the chat loses its connection in a call', async () => {
+    await c.click('#b-call');
+    await ringing(d);
+    await d.click('#b-call-answer');
+    await on(c);
+    await on(d);
+    await c.evaluate(() => { for (const p of globalThis.__pcs) if (p.sctp) p.close(); });
+    row('call bar', 'the chat is cut off', 'the call ends, the microphone is off, the reason is said', await none(d) && await allOff(d) && /cut off/.test(await lines(d)), await lines(d));
   });
 
   await step('a room', async () => {

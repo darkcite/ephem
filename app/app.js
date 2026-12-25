@@ -42,6 +42,7 @@ const PENDING = 0xff;           // member index of a joiner the owner has not ad
 const OWNER = 0;
 const ROLE = [L('owner'), L('member'), L('observer')];
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const FLAG_LAN = 1;
 const FLAG_GROUP = 2;
 const FLAG_TRANSFER = 4;
 const FLAG_OBSERVER = 8;
@@ -129,6 +130,7 @@ class Chat {
     this.label = '';              // status chip
     this.cls = '';
     this.preview = '';            // last message (RAM only, like the chat)
+    this.peerHex = '';            // 1:1: the peer's whole key; a handle alone can be imitated
     this.unread = 0;
     this.at = Date.now();         // last activity (list order)
     this.open = false;            // a chat view is live (connected at least once)
@@ -138,6 +140,7 @@ class Chat {
     this.readSent = 0;
     this.typingTimer = 0;
     this.pathText = '';
+    this.lan = false;             // the invite was for the local network only
     this.lost = false;            // the path is gone; a reconnect may bring it back
     this.calling = false;         // a contact we call and have never reached: messages wait (§13.6)
     this.viaTor = null;           // a direct chat that goes on through Tor (§13.5): { dials }
@@ -887,7 +890,8 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       const d = String(num).padStart(6, '0');
       const digits = d.slice(0, 3) + ' ' + d.slice(3);
       const emoji = Array.from(b.subarray(0, 4), (x) => String.fromCodePoint(0x1f400 + x) + '️').join(' ');
-      const handle = dec.decode(b.subarray(4));
+      const handle = dec.decode(b.subarray(36));
+      if (!c.room) c.peerHex = Array.from(b.subarray(4, 36), (x) => x.toString(16).padStart(2, '0')).join('');
       c.peerNick = '';
       if (c.transferring) {
         later(() => showTransfer(c, digits, emoji));
@@ -1085,6 +1089,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       c.status(L('disconnected'), 'bad');
       c.lost = true;
+      later(() => call.drop(c, true));
       c.$('peer-state').textContent = c.room ? L('owner unreachable') : '';
       if (overTor(c)) {
         // No reconnect codes over Tor: whoever dialled dials the onion again (§28.5); the host
@@ -1740,12 +1745,12 @@ function contactRows() {
 function renderContacts() {
   const saved = !!app.identity_label();
   const rows = contactRows();
-  const inChat = new Set([...chats.values()].filter((c) => !c.room).map((c) => c.$('peer')?.dataset.handle).filter(Boolean));
+  const inChat = new Set([...chats.values()].map((c) => c.peerHex));
   const ul = $('contacts');
   ul.replaceChildren();
   for (const r of rows) {
     // What they left is shown even beside a chat that has ended.
-    if (inChat.has(r.handle) && !mail.count(r.hex)) continue;
+    if (inChat.has(r.hex) && !mail.count(r.hex)) continue;
     const li = document.createElement('li');
     li.dataset.hex = r.hex;
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span><button class="act"></button>';
@@ -1796,8 +1801,8 @@ async function lookAtContacts(now = true) {
     return renderContacts();
   }
   if (looking || !torReady || document.hidden || (!now && Date.now() - looked < LOOK_MS)) return;
-  const inChat = new Set([...chats.values()].map((c) => c.$('peer').dataset.handle));
-  const all = contactRows().filter((r) => r.onion && !inChat.has(r.handle));
+  const inChat = new Set([...chats.values()].map((c) => c.peerHex));
+  const all = contactRows().filter((r) => r.onion && !inChat.has(r.hex));
   if (!all.length) return;
   looking = true;
   looked = Date.now();
@@ -2056,6 +2061,7 @@ function applyCode(raw, scanned, fromLink = false) {
   if (!c) return;
   c.transferring = sending ? 'sender' : null;
   c.room = group ? { owner: false, role: (info >> 8) & FLAG_OBSERVER ? 2 : 1, confirmed: kind === 5 } : null;
+  c.lan = !!((info >> 8) & FLAG_LAN);
   c.myIdx = 1;
   c.title = group ? L('Room (joining)') : L('Chat (connecting)');
   if (kind === 5) {
@@ -2485,10 +2491,9 @@ function showCardRequest(c) {
 
 /** A contact saved before the peer's HELLO has no name yet: give it the nickname it sent. */
 function fillContactNick(c) {
-  const handle = c.$('peer')?.dataset.handle;
-  if (!c.peerNick || !handle || !app.identity_label()) return;
-  const row = app.contacts().split('\n').map((l) => l.split('\t')).find((r) => r[3] === handle);
-  if (row && !row[2] && app.rename_contact(row[0], c.peerNick) === 0) persist();
+  if (!c.peerNick || !c.peerHex || !app.identity_label()) return;
+  const row = contactRows().find((r) => r.hex === c.peerHex);
+  if (row && !row.nick && app.rename_contact(row.hex, c.peerNick) === 0) persist();
 }
 
 function answerCardRequest(c, accept) {
@@ -2514,6 +2519,7 @@ function connectContact(hex, name) {
   c.calling = true;
   c.myIdx = 1;
   c.title = name;
+  c.peerHex = hex;
   c.$('peer').dataset.handle = r?.handle || '';
   c.$('sas').hidden = true;
   openChat(c, L`Calling ${name} through Tor: usually 10–60 seconds, if their Ephem is open in Tor mode and signed in. You can write already: it is sent when they are reached, today or later, as long as this tab stays open. Nothing is stored.`);
@@ -2772,7 +2778,7 @@ async function main() {
     call: (hex) => {
       const r = contactRows().find((x) => x.hex === hex);
       if (!r?.onion) return L('Your other device does not have this contact, or no Tor address for them.');
-      const open = [...chats.values()].find((c) => !c.over && !c.room && c.$('peer').dataset.handle === r.handle);
+      const open = [...chats.values()].find((c) => !c.over && !c.room && c.peerHex === hex);
       if (!open) connectContact(hex, r.name);
       return '';
     },
@@ -2879,7 +2885,7 @@ async function main() {
     can: (c) => (c.remote || overTor(c) || !held(c) ? 0 : app.can_call()),
     send: (c, bytes) => (held(c) && app.send_call(bytes) === 0 ? '' : L('The other person cannot be reached right now.')),
     stun: () => app.stun().split('\n').filter(Boolean),
-    lanOnly: () => $('s-privacy').value === '0',
+    lanOnly: (c) => c.lan || $('s-privacy').value === '0',
     noV6: () => $('c-v6').checked,
     busy: () => voice.stop('keep'),
   });

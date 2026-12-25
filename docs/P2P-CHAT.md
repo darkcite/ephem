@@ -1786,6 +1786,7 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 
 - A call shows both people's addresses to each other, as a direct chat does. **No relay, ever** (P8): relay candidates are cut from both descriptions.
 - A browser that may use the microphone no longer hides the device's addresses in the local network. The app cuts them, unless the chat itself runs inside the local network or **LAN only** is set. **Drop IPv6 addresses** applies to calls as well.
+- **The other side's addresses pass the same settings:** our browser would try them from our own address. LAN only keeps local ones, Drop IPv6 no IPv6 one. A host name is never accepted, only numbers and the `….local` names browsers put in place of an address they hide.
 - **With some VPNs a call can show the real address even when a chat does not**, because the same permission lets the browser use every network connection of the device. The app says so before the first call and asks.
 - The other side's description is untrusted: both directions pass one sieve (`clean`), which keeps only known lines of one sound and one picture stream and at most 24 addresses.
 
@@ -1870,6 +1871,7 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 - **No proof of who wrote:** either side could have made a letter, as in the chat itself.
 - The signing keys are not post-quantum. Breaking one lets somebody delete or fake an event at a relay, never read or forge a letter.
 - **A contact is removed, or the setting goes off:** the chains in both directions are deleted.
+- **Whose keys these are** is decided by the peer's whole key, never by its handle: `anon_` and 24 bits can be imitated within minutes. The version published first (`c92851f`) compared handles, for these keys and for the addresses of §30; fixed the same day.
 
 ### 34.5 Where it is kept
 

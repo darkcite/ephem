@@ -180,6 +180,15 @@ try {
   await b.locator('#slots li', { hasText: 'Bob' }).first().locator('button', { hasText: 'Forget' }).click();
   check('forgetting the identity on this device ends it', await until(() => !push.now.has(b.context())));
 
+  // ---- forgotten by a tab in which nobody signed in ----
+  await save(b, 'Bert');
+  await b.click('#c-wake');
+  await says(b, '^On\\.');
+  await b.reload();
+  await toSettings(b);
+  await b.locator('#slots li', { hasText: 'Bert' }).locator('button', { hasText: 'Forget' }).click();
+  check('also when nobody is signed in', await until(() => !push.now.has(b.context())));
+
   // ---- wiping ----
   await toSettings(a);
   await a.click('#c-wake');

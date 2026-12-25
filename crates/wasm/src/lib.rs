@@ -615,9 +615,11 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
             }
         }
         Event::Connected { sas, peer, resumed } => {
-            let mut b = [0u8; 15];
+            // The whole key as well: a handle is short enough to be made to match.
+            let mut b = [0u8; 47];
             b[..4].copy_from_slice(&sas.emoji);
-            b[4..].copy_from_slice(&peer.handle());
+            b[4..36].copy_from_slice(&peer.0);
+            b[36..].copy_from_slice(&peer.handle());
             o.meta[meta::RESUMED] = resumed as u8;
             // The code of the first connection stands (C-6): a later path never changes it.
             if !resumed {

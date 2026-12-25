@@ -86,6 +86,14 @@ await mine.setOffline(true);
 await toSettings(a);
 await a.click('#erase #b-erase');
 check('it works offline', await waits(a, () => /^Erased/.test(document.querySelector('#state')?.textContent)), await a.textContent('#state').catch(() => a.url()));
+
+// The page opened by hand, with the app still open in another tab.
+await mine.setOffline(false);
+const still = await open(mine, 'third tab');
+await toSettings(still);
+const byHand = await open(mine, 'by hand', 'wipe.html');
+await byHand.click('#b-erase');
+check('opened by hand it makes other tabs leave the app first', await waits(byHand, () => /^Erased/.test(document.querySelector('#state')?.textContent)) && await waits(still, () => /from another tab/.test(document.querySelector('#state')?.textContent)), still.url());
 check('no page errors', !problems.length, problems.slice(0, 5).join(' | '));
 await browser.close();
 srv.close();

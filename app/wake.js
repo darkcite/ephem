@@ -215,7 +215,7 @@ function render() {
 
 // ---- telling contacts --------------------------------------------------------------------------
 
-const rowOf = (c) => h.contactRows().find((r) => r.handle === c.$('peer').dataset.handle);
+const rowOf = (c) => h.contactRows().find((r) => r.hex === c.peerHex);
 
 /** `name`, sealed for our service worker. The IV comes from what is sealed, so it stays the same. */
 async function seal(k, name) {
@@ -310,7 +310,9 @@ export async function removed(hex) {
 
 /** The identity `id` was forgotten on this device. */
 export async function forgotten(id) {
-  if (me?.owner === id && id !== who) await unsubscribe();
+  if (id === who) return on() ? off() : undefined;
+  me ||= await db('readonly', (s) => s.get('me')).catch(() => null);
+  if (me?.owner === id) await unsubscribe();
 }
 
 /** What our other device knows (§7.7). True if it was news: the caller saves the key file. */

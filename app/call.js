@@ -24,7 +24,7 @@ let call = null;               // the call of this tab: see `begin`
 let ringer = 0;
 
 /** `host`: { error, sysLine(c, text), notify(text), display(c), can(c) → 0 no, 1 yes, 2 the other's
- *  version has no calls, send(c, bytes) → error text or '', stun() → [url], lanOnly(), noV6(),
+ *  version has no calls, send(c, bytes) → error text or '', stun() → [url], lanOnly(c), noV6(),
  *  b64u, unb64u, busy() (a recording must stop) }. */
 export function init(host) {
   h = host;
@@ -61,7 +61,7 @@ export function heard(c, bytes) {
   if (!call || call.c !== c || call.id !== m.id) return;
   if (m.k === 'answer' && call.phase === 'calling') answered(m);
   else if (m.k === 'cam') { call.theirCam = m.on === true; draw(); }
-  else if (m.k === 'end') over(call.phase === 'ringing' ? L('Missed call') : ENDED[m.why] || (call.t0 ? '' : ENDED.left));
+  else if (m.k === 'end') over(call.phase === 'ringing' ? L('Missed call') : Object.hasOwn(ENDED, m.why) ? ENDED[m.why] : call.t0 ? '' : ENDED.left);
 }
 
 const ENDED = {
@@ -122,7 +122,7 @@ export async function start(c, video) {
 
 function offered(c, m) {
   const secret = typeof m.s === 'string' && /^[\w-]{43}$/.test(m.s) ? h.unb64u(m.s) : null;
-  const sdp = clean(m.sdp);
+  const sdp = clean(m.sdp, theirs(c));
   if (!secret || !sdp || h.can(c) !== 1) return;
   if (!supported()) {
     h.sysLine(c, L('They called you, but this browser cannot take calls. Update it, or use a current Chrome, Firefox or Safari.'));
@@ -134,7 +134,7 @@ function offered(c, m) {
     const mine = call.c === c && (call.phase === 'calling' || call.phase === 'asking');
     if (!mine) return void say(c, { k: 'end', id: m.id, why: 'busy' });
     if (call.id < m.id) return;
-    const { stream, cam } = call;
+    const { stream, cam, mic } = call;
     call.stream = null;
     stop(call);
     const me = begin(c, m.id, secret, m.v === true, 'ringing');
@@ -142,6 +142,7 @@ function offered(c, m) {
     if (!stream) return ring(me);
     me.stream = stream;
     me.cam = cam;
+    me.mic = mic;
     return void take(me);
   }
   const me = begin(c, m.id, secret, m.v === true, 'ringing');
@@ -222,7 +223,7 @@ async function take(me) {
 
 async function answered(m) {
   const me = call;
-  const sdp = clean(m.sdp);
+  const sdp = clean(m.sdp, theirs(me.c));
   if (!sdp) return failed(me, new Error('answer'));
   clearTimeout(me.timer);
   me.phase = 'connecting';
@@ -244,7 +245,7 @@ function waitForPath(me) {
 // ---- the connection -------------------------------------------------------------------------------
 
 async function connection(me, caller) {
-  const iceServers = h.lanOnly() ? [] : h.stun().map((urls) => ({ urls }));
+  const iceServers = h.lanOnly(me.c) ? [] : h.stun().map((urls) => ({ urls }));
   me.pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
   me.pc.ontrack = ({ track }) => {
     if (call !== me) return;
@@ -267,7 +268,9 @@ async function connection(me, caller) {
       over(me.t0 ? ENDED.lost : L('No direct path for the call between your devices.'));
     }
   };
-  me.worker = new Worker(await workerUrl('call-worker.js', 'ephem-call-worker'));
+  const url = await workerUrl('call-worker.js', 'ephem-call-worker');
+  if (call !== me) throw new Error('ended meanwhile');
+  me.worker = new Worker(url);
   me.worker.onmessage = ({ data }) => { if (call === me) (me.opened ||= {})[data.opened] = true; };
   // Four keys: each direction, sound and picture.
   const from = await crypto.subtle.importKey('raw', me.secret, 'HKDF', false, ['deriveKey']);
@@ -311,12 +314,20 @@ async function gathered(me) {
     await new Promise((r) => setTimeout(r, 50));
   }
   while (call === me && !me.c.pathText && performance.now() - t0 < PATH_WAIT_MS) await new Promise((r) => setTimeout(r, 200));
-  return clean(pc.localDescription.sdp, { local: h.lanOnly() || onLan(me.c.pathText), v6: !h.noV6() });
+  const lan = h.lanOnly(me.c);
+  return clean(pc.localDescription.sdp, { near: lan || onLan(me.c.pathText), far: true, v6: !h.noV6() });
 }
+
+/** Which of the other side's addresses our browser may try. It does so from our own address, so the
+ *  settings that hide ours cut theirs too (as for a chat, §9.7). */
+const theirs = (c) => ({ near: true, far: !h.lanOnly(c), v6: !h.noV6() });
 
 // A browser that may use the microphone no longer hides the device's addresses in the local
 // network. The other person gets them only if the chat itself runs inside that network.
 const PRIVATE = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:|::1$)/i;
+/** What a browser says instead of an address it hides. */
+const HIDDEN = /^[0-9a-f-]{36}\.local$/i;
+const NUMERIC = /^((\d{1,3}\.){3}\d{1,3}|(?=.*:)[0-9a-f:.]{2,45})$/i;
 export function onLan(path) {
   const peer = /peer \S+ (\S+)/.exec(path)?.[1].replace(/^\[|\](:\d+)?$/g, '') || '';
   // A name (`….local`) or `?` stands for an address the browser hides: a local one.
@@ -330,9 +341,10 @@ const LINES = [
 ];
 
 /** A description of a call, cut down to what one needs: no codec but ours, no relay, nothing we do
- *  not know. '' if that leaves no call. `mine`: ours, going out: { local, v6 } what of our addresses
- *  may be in it. The other side's goes through the same sieve when it arrives. */
-export function clean(sdp, mine) {
+ *  not know. '' if that leaves no call. What addresses stay in it: `near`, those of a local network;
+ *  `far`, all others; `v6`, IPv6 ones. Ours goes through this before it is sent, the other side's
+ *  when it arrives. */
+export function clean(sdp, { near, far, v6 }) {
   if (typeof sdp !== 'string' || sdp.length > 64_000) return '';
   const all = sdp.split(/\r?\n/);
   const kept = new Set();
@@ -358,8 +370,11 @@ export function clean(sdp, mine) {
     else if ((m = /^a=(rtpmap|fmtp|rtcp-fb):(\d{1,3}) [\w/=;, -]{1,200}$/.exec(l))) {
       if (kept.has(m[2])) out.push(l);
     } else if ((m = /^a=candidate:(\S{1,40}) ([12]) udp (\d{1,10}) (\S{1,60}) (\d{1,5}) typ (host|srflx|prflx)\b/i.exec(l))) {
-      const v6 = m[4].includes(':');
-      if ((mine && ((PRIVATE.test(m[4]) && !mine.local) || (v6 && !mine.v6))) || ++candidates > MAX_CANDIDATES) continue;
+      const name = HIDDEN.test(m[4]);
+      // Any other name would be looked up, and tell whoever runs it that we are here.
+      if (!name && !NUMERIC.test(m[4])) continue;
+      if (!name && !(PRIVATE.test(m[4]) ? near : far)) continue;
+      if ((m[4].includes(':') && !v6) || ++candidates > MAX_CANDIDATES) continue;
       // Without `raddr`, the address behind the router.
       out.push(`a=candidate:${m[1]} ${m[2]} udp ${m[3]} ${m[4]} ${m[5]} typ ${m[6]}${m[6] === 'host' ? '' : ' raddr 0.0.0.0 rport 9'}`);
     } else if (/^c=/.test(l)) out.push('c=IN IP4 0.0.0.0');
@@ -438,12 +453,14 @@ async function film(me) {
     const s = await navigator.mediaDevices.getUserMedia({ video: picture(me.facing) });
     if (call !== me) return off(s), false;
     const [t] = s.getVideoTracks();
+    me.stream.addTrack(t); // from here on the end of the call turns it off
     await videoSender()?.replaceTrack(t);
-    me.stream.addTrack(t);
+    if (call !== me) return false;
     me.cam = true;
     return true;
   } catch (e) {
     if (call === me) {
+      for (const t of me.stream.getVideoTracks()) { t.stop(); me.stream.removeTrack(t); }
       me.cam = false;
       h.error(why(e));
       tell({ k: 'cam', on: false });
@@ -500,9 +517,9 @@ function hangUp() {
   over(ringing ? L('You declined a call.') : '');
 }
 
-/** Chat `c` is over, or goes on through Tor: so is its call. */
-export function drop(c) {
-  if (call?.c === c) over('');
+/** Chat `c` is over, goes on through Tor, or (`lost`) has no connection: so its call ends. */
+export function drop(c, lost = false) {
+  if (call?.c === c) over(lost ? ENDED.lost : '');
 }
 
 // ---- the call bar --------------------------------------------------------------------------------------

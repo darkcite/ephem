@@ -87,13 +87,21 @@ try {
   await bob.waitForTimeout(3000);
   check('while both are there, nothing goes to the relay', letters().length === 0, `${letters().length}`);
 
+  // ---- a stranger with Bob's handle (24 bits: easily made) but another key ----
+  await alice.evaluate(async () => {
+    const m = await import('./mail.js');
+    const { handle } = document.querySelector('#peer').dataset;
+    const stranger = { open: true, peerHex: '5'.repeat(64), msgs: new Map(), $: () => ({ dataset: { handle } }) };
+    m.heard(stranger, new TextEncoder().encode(JSON.stringify({ d: 'AAAAAAAA', k: 'B'.repeat(43) })));
+  });
+
   // ---- Bob goes, Alice writes and goes too ----
   const [actx, bctx] = [alice.context(), bob.context()];
   await bob.close();
   await alice.click('#b-again', { timeout: 60_000 }); // Bob said goodbye: that chat is over
   await call(alice, 'Bob');
   await say(alice, 'one');
-  check('Bob is gone: what Alice writes is left for him', await posted(alice, 'one') && letters().length === 1, `${letters().length} letters`);
+  check('Bob is gone: what Alice writes is left for him, and not for a stranger who imitates his handle', await posted(alice, 'one') && letters().length === 1, `${letters().length} letters`);
   await say(alice, 'two, a longer one');
   await posted(alice, 'two, a longer one');
   check('she is told that she can close the tab', await is(alice, () => /You can close this tab/.test(document.querySelector('#log').textContent), null, 5000));

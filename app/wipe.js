@@ -51,7 +51,8 @@ const STEPS = [
 async function erase() {
   $('ask').hidden = true;
   $('state').textContent = 'Erasing…';
-  // Other tabs are leaving the app at this moment.
+  // Other tabs leave the app, also when this page was not opened from it.
+  if (globalThis.BroadcastChannel) new BroadcastChannel(MARK).postMessage('all');
   await new Promise((ok) => setTimeout(ok, 500));
   const left = [];
   for (const [what, step] of STEPS) await step().catch(() => left.push(what));

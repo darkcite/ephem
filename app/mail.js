@@ -36,7 +36,7 @@ const $ = (id) => document.getElementById(id);
 
 let h = null;                        // what app.js lends us (init)
 let who = '';                        // lock name of the signed-in identity
-let state = { rx: {}, tx: {} };      // rx: contact → [chain]: letters to us; tx: contact → { device: chain }
+let state = { v: 2, rx: {}, tx: {} };      // rx: contact → [chain]: letters to us; tx: contact → { device: chain }
 const inbox = new Map();             // contact → Map(place → letter found, not shown yet)
 const skip = new Set();              // ids (their start) of letters that arrived in a chat after all
 let looking = false;
@@ -60,9 +60,10 @@ const plain = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? o : {});
 function parse(text) {
   try {
     const s = plain(JSON.parse(text));
-    return { on: s.on, dev: s.dev, rx: plain(s.rx), tx: plain(s.tx) };
+    // Keys to write with from before `v` 2 may be a stranger's who imitated a contact's handle.
+    return { v: 2, on: s.on, dev: s.dev, rx: plain(s.rx), tx: s.v === 2 ? plain(s.tx) : {} };
   } catch {
-    return { rx: {}, tx: {} };
+    return { v: 2, rx: {}, tx: {} };
   }
 }
 
@@ -113,7 +114,7 @@ async function turn(want) {
     return say(L('Sign in with a saved identity that this device remembers first: the keys for these messages stay on this device.'));
   }
   if (id !== who) return;
-  state = { on: want, dev: state.dev || uid(6), rx: {}, tx: {} };
+  state = { v: 2, on: want, dev: state.dev || uid(6), rx: {}, tx: {} };
   inbox.clear();
   for (const c of h.chats().values()) c.mailMine = null;
   await save();
@@ -129,7 +130,7 @@ export function forgotten(id) {
 
 // ---- keys, in the chat ------------------------------------------------------------------------
 
-const rowOf = (c) => h.contactRows().find((r) => r.handle === c.$('peer').dataset.handle);
+const rowOf = (c) => h.contactRows().find((r) => r.hex === c.peerHex);
 
 /** Tells the saved contact of a connected 1:1 chat how to write to this device, and which messages
  *  they may also find at relays. */

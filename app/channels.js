@@ -1297,7 +1297,8 @@ function found() {
   const add = (l, by, ts) => {
     if (known.has(l.n)) return;
     const e = all.get(l.n) || { ...l, by: new Set(), ts: 0 };
-    if (ts > e.ts) Object.assign(e, { o: l.o, q: l.q, what: l.what || e.what, ts });
+    // The newest link and its text, and its author named first: nobody's words under another's name.
+    if (ts > e.ts) Object.assign(e, { o: l.o, q: l.q, what: l.what, ts, by: new Set([by, ...e.by]) });
     e.by.add(by);
     all.set(l.n, e);
   };

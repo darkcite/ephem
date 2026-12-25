@@ -458,7 +458,7 @@ function describe(p, c) {
 function headOf(c) {
   const $ = (id) => c.$(id);
   return {
-    me: c.myIdx, title: c.title, handle: $('peer').dataset.handle || '', nick: c.peerNick, label: c.label, cls: c.cls,
+    me: c.myIdx, title: c.title, handle: $('peer').dataset.handle || '', peer: c.peerHex, nick: c.peerNick, label: c.label, cls: c.cls,
     state: $('peer-state').textContent, ttl: $('s-chat-ttl').value, ttlOff: $('s-chat-ttl').disabled,
     sas: $('sas').hidden ? null : [$('sas-digits').textContent, $('sas-emoji').textContent, $('sas-help').textContent, $('sas').classList.contains('optional')],
     ver: [$('verified').textContent, $('verified').className], ask: !!c.cardRequest, calling: c.calling,
@@ -748,7 +748,7 @@ function acts(c) {
     knows: () => c.head.knows,
     takes_files: () => c.head.files,
     peer_contact: () => {
-      const r = h.contactRows().find((x) => x.handle === c.head.handle);
+      const r = h.contactRows().find((x) => x.hex === c.peerHex);
       return r ? `${r.flags}\t${r.nick}` : '';
     },
     impersonates: () => c.head.imp,
@@ -811,6 +811,7 @@ function head(c, d) {
   c.peerNick = d.nick;
   c.at = d.at;
   c.calling = d.calling;
+  c.peerHex = d.peer || '';
   $('peer').dataset.handle = d.handle;
   if (!$('peer').textContent) $('peer').textContent = d.handle;
   $('peer-state').textContent = d.state;
