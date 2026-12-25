@@ -328,6 +328,8 @@ input.short { width: 12em; }
 .posts .gt { color: #8fbf5a; }
 .posts .ref { all: unset; color: var(--acc); cursor: pointer; }
 .posts .ref:focus-visible { outline: 2px solid var(--acc); }
+/* A link to a channel or board inside a post. */
+.chlink { padding: 2px 10px; font-size: 13px; }
 .posts .mod { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
 .posts .mod button { margin: 0; padding: 2px 8px; font-size: 11px; }
 .rows li.board .avatar::after { content: "▦"; }

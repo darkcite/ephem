@@ -154,6 +154,12 @@
       <li><b>Read without Tor…</b> fetches it from a public IPFS gateway, which sees your IP address. It works only if someone mirrors the channel to public IPFS.</li>
       <li>Anyone can also read a channel in Tor Browser at its onion address: a plain page, no scripts.</li>
     </ul>
+    <h3>Finding channels and boards</h3>
+    <ul>
+      <li>Ephem has no directory. Channels and boards you follow can recommend others: <b>Following → ＋ Follow a channel or board</b> lists them under <b>Found through what you follow</b>, with who recommends each. Start with a link from someone you trust.</li>
+      <li>A link inside a channel post is a button: tap it to open the channel or board. <b>Copy link</b> on any channel or board lets you pass it on.</li>
+      <li><strong>To publish a list yourself,</strong> create a channel and use <b>Recommend a channel or board</b> under its post box. Whoever follows it sees your entries. Delete a post to take an entry off.</li>
+    </ul>
     <h3>Running your own channel</h3>
     <ul>
       <li><b>My channels → ＋ New channel</b>. It needs a saved identity and a desktop browser, because the tab serves the channel. Consider <b>Use a separate identity for channels…</b> so the channel is not linked to your chats.</li>
@@ -173,6 +179,7 @@
       <li><b>sage</b> replies without bumping the thread.</li>
       <li>Write <code>&gt;&gt;123</code> to quote post No. 123: it becomes a link, and that post shows who quoted it. A line that starts with <code>&gt;</code> is shown as a quotation.</li>
       <li>A <b>trip label</b> (optional) signs your posts with a key derived from your saved identity, so others can tell your posts apart without knowing who you are. Without one, each post gets a fresh anonymous key.</li>
+      <li><b>⋯</b> next to a post: <b>Report</b> it to the board's owner (only they see the report, and not who sent it), or <b>Delete my post</b> if you wrote it in this tab or under the trip you typed.</li>
       <li>If a board does not answer, it may be offline (the owner's tab is closed). <b>Try again on a fresh connection</b> helps when the host has just moved to another device.</li>
       <li><b>Mirror this board</b> keeps it readable while its host is offline. You then serve everything on it: <b>Stop mirroring</b>, or unfollowing the board, ends that.</li>
       <li>Titles, subjects and posts that contain invisible characters or text-direction tricks are refused, so nothing can look like something else.</li>
@@ -182,6 +189,8 @@
       <li><b>My channels → ▦ New board</b>. Hosting needs <strong>desktop Chrome or Firefox</strong> with the tab kept open: phones, Safari and the installed app pause background tabs. The board accepts posts only while that tab is open; readers can still read it from mirrors.</li>
       <li><strong>You publish whatever your board accepts</strong> and are responsible for it where you live. Spam and illegal content will arrive; only you can remove it, and only while the tab is open.</li>
       <li>Moderation: delete posts (with <b>Undo</b>), <b>Mass delete</b> from a post number on, lock and pin threads, ban trips (<b>Unban</b> is under <b>Settings</b>), answer as <b>## Owner</b> in a thread you opened, and the switches under <b>Settings</b>: <b>Pause posting</b>, <b>New threads closed</b>, <b>Trips only</b>, <b>Approved trips only</b>, <b>Pre-moderation</b> (hold every post until you approve it), and an automatic flood response.</li>
+      <li><b>Helpers:</b> open a post written under a trip and choose <b>Make helper</b>. That person ticks <b>I help moderate here</b> next to their trip label and can then delete posts, lock threads and ban trips while your tab is open. They cannot touch your posts, change settings or undo a ban. What they do is in the public moderation log under their trip. Remove them under <b>Settings</b>.</li>
+      <li><b>Reported posts</b> appear at the top of your board with the reader's reason. <b>Blocked words</b> (under <b>Settings</b>) refuse posts that contain them, or hold them for your approval.</li>
       <li><b>Proof of work per post</b> raises the cost of posting when you are flooded. <b>Mirrors you vouch for</b> and <b>See also</b> (links to other boards) are signed by the board.</li>
       <li>One device hosts a board at a time; <b>Host this board here</b> moves it, with its posts, bans and switches.</li>
     </ul>
@@ -237,6 +246,7 @@
       <dt>“No direct path between you and your peer”</dt><dd>Some networks (a VPN, a strict company or mobile network) cannot connect directly, and Ephem never uses a relay. Both of you tap <b>Continue through Tor</b>: the chat goes on without a new code. Or try another network.</dd>
       <dt>Tor mode stays at “Connecting to Tor through Snowflake…”</dt><dd>The first connection can take a minute or two. If it never finishes, Tor may be blocked where you are: add your own Snowflake bridge lines in <b>Settings</b>.</dd>
       <dt>“Ephem could not start” or an <b>Update</b> bar appears</dt><dd>A new version was published. Tap <b>Update</b>. If no bar appears, reload the page after a minute; if that does not help, open Ephem in a private window. Clearing this site's data also works, but it <strong>deletes the identities remembered here, your channels and your boards</strong>: only do it if you have your key file and a channel backup.</dd>
+      <dt>Is this really the published app?</dt><dd>The build id is at the bottom of <b>Settings</b>. Anyone with Python can compare the live site with the public source code, file by file, and rebuild it: the steps are in the <a href="https://github.com/darkcite/ephem#check-the-live-app" rel="noreferrer">project's README</a>. The check covers what the site serves to the computer that runs it.</dd>
       <dt>A code does not work</dt><dd>It may have expired (5 minutes by default) or been used already: ask for a new one. An answer or reconnect code must be opened in the tab that is waiting for it.</dd>
       <dt>A channel or board does not load</dt><dd>Its owner's tab is probably closed. You see the last verified copy; turn on <b>Tell me when a channel or board I follow comes back online</b>. A first read through Tor can take up to a minute.</dd>
       <dt>A contact cannot be reached</dt><dd>Their Ephem has to be open in Tor mode, signed in with the identity you know, and you have to be in their contacts as well. If you only have their contact card, it works for the first connection until it expires or they reset it.</dd>

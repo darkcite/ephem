@@ -1233,6 +1233,27 @@ export class BoardApp {
         wasm.__wbg_boardapp_free(ptr, 0);
     }
     /**
+     * The trip of post `no` may delete, lock and ban from now on (G.9).
+     * @param {number} index
+     * @param {number} no
+     * @param {string} name
+     */
+    add_helper(index, no, name) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.boardapp_add_helper(retptr, this.__wbg_ptr, index, no, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Approves held post `i`: it is numbered and published. Returns its number.
      * @param {number} index
      * @param {number} i
@@ -1507,6 +1528,57 @@ export class BoardApp {
         }
     }
     /**
+     * The poster deletes post `no`: `draft` made it in this tab.
+     * @param {Draft} draft
+     * @param {number} no
+     * @returns {Promise<any>}
+     */
+    delete_mine(draft, no) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(draft, Draft);
+            wasm.boardapp_delete_mine(retptr, this.__wbg_ptr, draft.__wbg_ptr, no);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The same for a post under this identity's trip `label` (made anywhere).
+     * @param {string} name
+     * @param {string} onion
+     * @param {number} no
+     * @param {string} label
+     * @returns {Promise<any>}
+     */
+    delete_mine_trip(name, onion, no, label) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(onion, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passStringToWasm0(label, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len2 = WASM_VECTOR_LEN;
+            wasm.boardapp_delete_mine_trip(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, no, ptr2, len2);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Mass delete: every post since `since_s` (Unix seconds). Returns how many.
      * @param {number} index
      * @param {number} since_s
@@ -1549,16 +1621,36 @@ export class BoardApp {
         }
     }
     /**
+     * The reports of post `no` are dealt with.
+     * @param {number} index
+     * @param {number} no
+     */
+    dismiss_report(index, no) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.boardapp_dismiss_report(retptr, this.__wbg_ptr, index, no);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Opens a reply box (G.6.1 step 1): `GET /pow` from the board's onion, and the poster key:
      * a fresh one per post, or with `trip` (a label, signed in) the identity's trip key for
-     * this board and label (G.4). `thread` 0 = a new thread.
+     * this board and label (G.4). `thread` 0 = a new thread. `report`: `thread` is a post to
+     * report ([`BoardApp::report`]), under a fresh key.
      * @param {string} name
      * @param {string} onion
      * @param {number} thread
      * @param {string} trip
+     * @param {boolean} report
      * @returns {Promise<any>}
      */
-    draft(name, onion, thread, trip) {
+    draft(name, onion, thread, trip, report) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
@@ -1567,7 +1659,7 @@ export class BoardApp {
             const len1 = WASM_VECTOR_LEN;
             const ptr2 = passStringToWasm0(trip, wasm.__wbindgen_export, wasm.__wbindgen_export2);
             const len2 = WASM_VECTOR_LEN;
-            wasm.boardapp_draft(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, thread, ptr2, len2);
+            wasm.boardapp_draft(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, thread, ptr2, len2, report);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -1575,6 +1667,55 @@ export class BoardApp {
                 throw takeObject(r1);
             }
             return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The word filters, one a line.
+     * @param {number} index
+     * @returns {string}
+     */
+    filters(index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.boardapp_filters(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Whether a match waits for approval (instead of being refused).
+     * @param {number} index
+     * @returns {boolean}
+     */
+    filters_hold(index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.boardapp_filters_hold(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return r0 !== 0;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -1590,6 +1731,69 @@ export class BoardApp {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.boardapp_held(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * A helper's action (`act`: 1 delete, 2 lock, 3 unlock, 4 ban) on post `no`, signed with the
+     * trip key of `label`.
+     * @param {string} name
+     * @param {string} onion
+     * @param {number} no
+     * @param {string} label
+     * @param {number} act
+     * @param {string} why
+     * @returns {Promise<any>}
+     */
+    help(name, onion, no, label, act, why) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(onion, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passStringToWasm0(label, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len2 = WASM_VECTOR_LEN;
+            const ptr3 = passStringToWasm0(why, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len3 = WASM_VECTOR_LEN;
+            wasm.boardapp_help(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, no, ptr2, len2, act, ptr3, len3);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The board's helpers: `[{k: hex, trip, name}]`.
+     * @param {number} index
+     * @returns {string}
+     */
+    helpers(index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.boardapp_helpers(retptr, this.__wbg_ptr, index);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -2039,6 +2243,84 @@ export class BoardApp {
         }
     }
     /**
+     * @param {number} index
+     * @param {string} key_hex
+     */
+    remove_helper(index, key_hex) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(key_hex, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.boardapp_remove_helper(retptr, this.__wbg_ptr, index, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Reports the post `draft` was opened for, with its proof of work done.
+     * @param {Draft} draft
+     * @param {string} why
+     * @param {Uint8Array} n
+     * @param {Uint8Array} solution
+     * @returns {Promise<any>}
+     */
+    report(draft, why, n, solution) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            _assertClass(draft, Draft);
+            const ptr0 = passStringToWasm0(why, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passArray8ToWasm0(n, wasm.__wbindgen_export);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passArray8ToWasm0(solution, wasm.__wbindgen_export);
+            const len2 = WASM_VECTOR_LEN;
+            wasm.boardapp_report(retptr, this.__wbg_ptr, draft.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The reported posts, most reported first: `[{no, count, at, why, sub, body, trip, t}]`.
+     * @param {number} index
+     * @returns {string}
+     */
+    reports(index) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.boardapp_reports(retptr, this.__wbg_ptr, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeObject(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Sends the same submit again (a dropped stream): the host answers with the original
      * `{no, seq}` if it was published.
      * @param {Draft} draft
@@ -2100,6 +2382,26 @@ export class BoardApp {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
             wasm.boardapp_set_efforts(retptr, this.__wbg_ptr, index, reply, thread);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {number} index
+     * @param {string} lines
+     * @param {boolean} hold
+     */
+    set_filters(index, lines, hold) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(lines, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.boardapp_set_filters(retptr, this.__wbg_ptr, index, ptr0, len0, hold);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             if (r1) {
@@ -2217,7 +2519,7 @@ export class BoardApp {
     }
     /**
      * The owner's view of board `index`: `{name, onion, seq, threads, next_no, paused,
-     * threads_closed, closed_notice, effort_reply, effort_thread, blocks, held, pending_deletes, bans, base_reply, base_thread}`.
+     * threads_closed, closed_notice, effort_reply, effort_thread, blocks, held, pending_deletes, bans, base_reply, base_thread, reports}`.
      * @param {number} index
      * @returns {string}
      */
@@ -2298,6 +2600,40 @@ export class BoardApp {
             return takeObject(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The trip this identity has on board `name` under `label` (what posts show).
+     * @param {string} name
+     * @param {string} label
+     * @returns {string}
+     */
+    trip_of(name, label) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(label, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len1 = WASM_VECTOR_LEN;
+            wasm.boardapp_trip_of(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr3 = r0;
+            var len3 = r1;
+            if (r3) {
+                ptr3 = 0; len3 = 0;
+                throw takeObject(r2);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred4_0, deferred4_1, 1);
         }
     }
     /**
@@ -3749,7 +4085,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_7019(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7091(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3850,7 +4186,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_7019_210(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7091_223(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3880,7 +4216,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_7019_211(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7091_224(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -4084,17 +4420,17 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 843, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_6990);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_7062);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 670, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5690);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5762);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 376, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3404);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3476);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -4126,30 +4462,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_3404(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3404(arg0, arg1);
+function __wasm_bindgen_func_elem_3476(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_3476(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_5690(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_5690(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_5762(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_5762(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_7019(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_7019(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7091(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7091(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_7019_210(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_7019_210(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7091_223(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7091_223(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_7019_211(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_7019_211(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7091_224(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7091_224(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6990(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_7062(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_6990(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_7062(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

@@ -33,7 +33,7 @@ const COVER = new Map([
     i-ch-file i-ch-pass b-signin i-title i-about c-understood b-create i-import bn-title bn-about bn-rules bn-understood b-board-create
     b-ba-host b-ba-continue bo-link b-bo-copy b-bo-open b-bo-undo bo-from b-bo-from summary:modlog bo-sub bo-body b-bo-post b-bo-new summary:bo-settings
     bs-paused bs-threads_closed bs-trips_only bs-approved_only bs-premod bs-panic_trips bo-eff-reply bo-eff-thread b-bo-efforts bo-mirrors b-bo-mirrors
-    bo-see b-bo-see bo-ipfs summary:bd-rules-box b-bd-fresh b-bd-follow b-bd-unfollow b-bd-refresh b-bd-catalog b-bd-mirror b-bd-unmirror bd-mirror-ipfs b-bd-new
+    bo-see b-bo-see bo-filters bo-filters-hold b-bo-filters bd-help bo-ipfs b-r-copy r-link b-bd-copy bd-link summary:o-rec rec-pick rec-link rec-what b-rec summary:bd-rules-box b-bd-fresh b-bd-follow b-bd-unfollow b-bd-refresh b-bd-catalog b-bd-mirror b-bd-unmirror bd-mirror-ipfs b-bd-new
     bd-sort bd-search bd-sub bd-body bd-sage bd-trip b-bd-post b-takeover o-link b-copy b-export b-publish i-mirrors b-mirrors t-post b-post
     summary:own-diag`),
 ]);

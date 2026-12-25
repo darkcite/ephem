@@ -3,7 +3,8 @@
 # Copyright 2026 Anton (darkcite)
 # Builds the Ephem web app into app/pkg/ (committed, served by GitHub Pages), and app/tor.html.
 # Needs: rustup target wasm32-unknown-unknown, wasm-bindgen-cli matching crates/wasm (=0.2.129).
-# Optional: wasm-opt (binaryen) shrinks the module further.
+# Reproducible (docs/P2P-CHAT.md §17.2): the toolchain is pinned (rust-toolchain.toml, tools/toolchain.txt),
+# no build path gets into the modules. `tools/verify.py --build` compares a build with the published one.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -32,6 +33,21 @@ if [[ -z "${CC_wasm32_unknown_unknown:-}" ]]; then
   fi
 fi
 
+# The same source gives the same bytes wherever it is built: paths are named after what they are.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+remap=(--config "target.wasm32-unknown-unknown.rustflags=[\"--remap-path-prefix=$PWD=/ephem\",\"--remap-path-prefix=$cargo_home=/cargo\"]")
+export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -ffile-prefix-map=$PWD=/ephem -ffile-prefix-map=$cargo_home=/cargo"
+target=${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release
+used=$(
+  rustc --version
+  wasm-bindgen --version
+  "$CC_wasm32_unknown_unknown" --version | head -1 | grep -oE 'clang version [0-9]+\.[0-9]+\.[0-9]+'
+)
+if [[ "$used" != "$(cat tools/toolchain.txt)" ]]; then
+  echo "note: not the toolchain of the published build, so the modules may differ from it:" >&2
+  diff tools/toolchain.txt <(echo "$used") >&2 || true
+fi
+
 # Two builds of the same adapter (§28.2): direct (index.html) and Tor (tor.html, cargo feature
 # `tor`: arti + Snowflake inside, and public channels). The direct page downloads the Tor build
 # only if its user opens a channel tab (Appendix F.3.3).
@@ -39,24 +55,18 @@ rm -rf app/pkg
 for variant in ephem:"" ephem_tor:"--features tor"; do
   name=${variant%%:*}
   # shellcheck disable=SC2086
-  cargo build --release --locked --target wasm32-unknown-unknown -p ephem-wasm ${variant#*:}
+  cargo build --release --locked "${remap[@]}" --target wasm32-unknown-unknown -p ephem-wasm ${variant#*:}
   wasm-bindgen --target web --no-typescript --out-dir app/pkg --out-name "$name" \
-    target/wasm32-unknown-unknown/release/ephem_wasm.wasm
-  if command -v wasm-opt >/dev/null; then
-    wasm-opt -Os --enable-bulk-memory --enable-nontrapping-float-to-int -o "app/pkg/${name}_bg.wasm" "app/pkg/${name}_bg.wasm"
-  fi
+    "$target/ephem_wasm.wasm"
 done
 # The boards' proof-of-work solver for Web Workers (crates/pow): a raw module with no imports and
 # no JS glue; pages fetch it with its SHA-384 and hand the compiled module to their Workers.
-cargo build --release --locked --target wasm32-unknown-unknown -p ephem-pow
-cp target/wasm32-unknown-unknown/release/ephem_pow.wasm app/pkg/ephem_pow.wasm
+cargo build --release --locked "${remap[@]}" --target wasm32-unknown-unknown -p ephem-pow
+cp "$target/ephem_pow.wasm" app/pkg/ephem_pow.wasm
 # Workers instantiate it with no imports: a dependency that pulls in JS glue breaks every post.
 if grep -q "__wbindgen" app/pkg/ephem_pow.wasm; then
   echo "app/pkg/ephem_pow.wasm imports JS glue (a dependency of crates/pow needs a feature off)" >&2
   exit 1
-fi
-if command -v wasm-opt >/dev/null; then
-  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int -o app/pkg/ephem_pow.wasm app/pkg/ephem_pow.wasm
 fi
 python3 tools/stamp.py
 ls -l app/pkg

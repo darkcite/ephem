@@ -6,7 +6,8 @@
 //! and padded to 4 KiB steps; others see only its padded size.
 //!
 //! `own = nonce(24) ‖ XChaCha20-Poly1305(key, AAD = "ephem-board-own-v1" ‖ board pk,
-//!        u32 len ‖ dag-cbor {v, bans, approved, known, held, sw, efforts} ‖ zero padding)`,
+//!        u32 len ‖ dag-cbor {v, bans, approved, known, held, sw, efforts, filters, hold, helpers,
+//!        reports} ‖ zero padding)`,
 //! the nonce random for each seal (BC-13).
 //!
 //! **Known trips (BC-5):** a trip counts for trips-only once it has posted in two different
@@ -16,6 +17,7 @@
 
 use crate::board::cap;
 use crate::limits;
+use crate::note;
 use crate::pipeline::Efforts;
 use crate::post::Signed;
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
@@ -36,6 +38,27 @@ pub const QUALIFY_HOURS: u8 = 2;
 pub const REGULAR_H: u32 = 24;
 /// Posts held for approval (pre-moderation).
 pub const HELD: usize = 8;
+/// Helpers: trips that may delete, lock and ban (BD-5b).
+pub const HELPERS: usize = 8;
+pub const HELPER_NAME: usize = 32;
+/// Reported posts.
+pub const REPORTS: usize = 64;
+
+/// A reported post: how often, when last, and the last reason given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    pub no: u64,
+    pub count: u32,
+    pub at: u64,
+    pub why: String,
+}
+
+/// A trip the owner trusts to moderate, with the owner's name for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Helper {
+    pub k: [u8; 32],
+    pub name: String,
+}
 
 /// A post held for the owner's approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,11 +110,17 @@ pub struct Own {
     pub held: Vec<Held>,
     pub sw: Switches,
     pub efforts: Efforts,
+    /// Word filters, folded ([`crate::note::filters`]); `hold`: a match waits for approval
+    /// instead of being refused.
+    pub filters: Vec<String>,
+    pub hold: bool,
+    pub helpers: Vec<Helper>,
+    pub reports: Vec<Report>,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Own { bans: Vec::new(), approved: Vec::new(), known: Vec::new(), held: Vec::new(), sw: Switches::default(), efforts: Efforts::DEFAULT }
+        Own { bans: Vec::new(), approved: Vec::new(), known: Vec::new(), held: Vec::new(), sw: Switches::default(), efforts: Efforts::DEFAULT, filters: Vec::new(), hold: false, helpers: Vec::new(), reports: Vec::new() }
     }
 }
 
@@ -137,7 +166,32 @@ impl Own {
         self.known.push(Known { k: *k, first: hour, last: hour, hours: 1 });
     }
 
+    /// Notes a report of post `no`. A full list drops the post reported least, then longest ago.
+    pub fn report(&mut self, no: u64, why: &str, now_s: u64) {
+        if let Some(r) = self.reports.iter_mut().find(|r| r.no == no) {
+            (r.count, r.at) = (r.count.saturating_add(1), now_s);
+            if !why.is_empty() {
+                why.clone_into(&mut r.why);
+            }
+            return;
+        }
+        if self.reports.len() == REPORTS {
+            let (i, _) = self.reports.iter().enumerate().min_by_key(|(_, r)| (r.count, r.at)).expect("a full list");
+            self.reports.remove(i);
+        }
+        self.reports.push(Report { no, count: 1, at: now_s, why: why.to_owned() });
+    }
+
+    pub fn is_helper(&self, k: &[u8; 32]) -> bool {
+        self.helpers.iter().any(|h| h.k == *k)
+    }
+
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_with(self.reports.len())
+    }
+
+    /// With the last `reports` reports only.
+    fn encode_with(&self, reports: usize) -> Vec<u8> {
         let sw = &self.sw;
         cbor::map(vec![
             ("v", Value::Uint(1)),
@@ -165,6 +219,15 @@ impl Own {
                 ]),
             ),
             ("efforts", cbor::map(vec![("reply", Value::Uint(u64::from(self.efforts.reply))), ("thread", Value::Uint(u64::from(self.efforts.thread)))])),
+            ("filters", Value::Array(self.filters.iter().map(|f| Value::Text(f.clone())).collect())),
+            ("hold", Value::Bool(self.hold)),
+            ("helpers", Value::Array(self.helpers.iter().map(|h| Value::Array(vec![Value::Bytes(h.k.to_vec()), Value::Text(h.name.clone())])).collect())),
+            (
+                "reports",
+                Value::Array(
+                    self.reports[self.reports.len() - reports..].iter().map(|r| Value::Array(vec![Value::Uint(r.no), Value::Uint(u64::from(r.count)), Value::Uint(r.at), Value::Text(r.why.clone())])).collect(),
+                ),
+            ),
         ])
         .encode()
     }
@@ -205,7 +268,28 @@ impl Own {
         let f = |k: &str| sw.get(k).and_then(Value::boolean);
         let e = v.get("efforts")?;
         let u = |k: &str| e.get(k).and_then(Value::uint).and_then(|x| u32::try_from(x).ok()).filter(|x| *x > 0);
+        // Since BD-5b; absent in older blocks.
+        let list = |k: &str, max: usize| v.get(k).map_or(Some(&[][..]), |a| a.array().filter(|a| a.len() <= max));
+        let filters = list("filters", note::FILTERS)?.iter().map(|f| f.text().filter(|t| t.len() <= note::FILTER_LEN).map(str::to_owned)).collect::<Option<_>>()?;
+        let helpers = list("helpers", HELPERS)?
+            .iter()
+            .map(|h| match h.array()? {
+                [k, name] => Some(Helper { k: k.bytes()?.try_into().ok()?, name: name.text().filter(|t| t.len() <= HELPER_NAME)?.to_owned() }),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let reports = list("reports", REPORTS)?
+            .iter()
+            .map(|r| match r.array()? {
+                [no, count, at, why] => Some(Report { no: no.uint()?, count: u32_of(count)?, at: at.uint()?, why: why.text().filter(|t| t.len() <= note::WHY)?.to_owned() }),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
         Some(Own {
+            filters,
+            hold: v.get("hold").and_then(Value::boolean).unwrap_or(false),
+            helpers,
+            reports,
             bans: read_keys(&v, "bans", BANS)?,
             approved: read_keys(&v, "approved", APPROVED)?,
             known,
@@ -216,13 +300,20 @@ impl Own {
     }
 
     /// The sealed block for board key `pk`, with a fresh `nonce`; `None` if it would exceed
-    /// [`limits::OWN`] (the caps above keep it well under).
+    /// [`limits::OWN`]. The caps above keep it under; only when every list is full, the oldest
+    /// reports are left out.
     pub fn seal(&self, key: &[u8; 32], pk: &[u8; 32], nonce: &[u8; NONCE]) -> Option<Vec<u8>> {
-        let body = self.encode();
-        let total = (NONCE + TAG + 4 + body.len()).div_ceil(STEP) * STEP;
-        if total > limits::OWN {
-            return None;
+        let size = |body: &[u8]| (NONCE + TAG + 4 + body.len()).div_ceil(STEP) * STEP;
+        let mut reports = self.reports.len();
+        let mut body = self.encode();
+        while size(&body) > limits::OWN {
+            if reports == 0 {
+                return None;
+            }
+            reports /= 2;
+            body = self.encode_with(reports);
         }
+        let total = size(&body);
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(nonce);
         out.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -310,7 +401,15 @@ mod tests {
         assert_eq!(o.known.len(), KNOWN);
         let h = o.held[0].clone();
         o.held = vec![Held { s: Signed { body: "x".repeat(limits::BODY), ..h.s }, ..h }; HELD];
+        o.filters = vec!["f".repeat(note::FILTER_LEN); note::FILTERS];
+        o.helpers = vec![Helper { k: [4; 32], name: "n".repeat(HELPER_NAME) }; HELPERS];
+        for no in 0..REPORTS as u64 + 5 {
+            o.report(no, &"w".repeat(note::WHY), 1_790_000_000 + no);
+        }
+        assert_eq!(o.reports.len(), REPORTS);
         let sealed = o.seal(&[9; 32], &[10; 32], &[11; NONCE]).expect("within the 64 KiB cap");
-        assert_eq!(Own::open(&[9; 32], &[10; 32], &sealed), Some(o));
+        let back = Own::open(&[9; 32], &[10; 32], &sealed).unwrap();
+        assert!(o.reports.ends_with(&back.reports), "the newest reports that fit");
+        assert_eq!(Own { reports: o.reports.clone(), ..back }, o);
     }
 }

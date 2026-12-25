@@ -19,6 +19,7 @@ pub mod board;
 pub mod gateway;
 #[cfg(feature = "host")]
 pub mod host;
+pub mod note;
 pub mod own;
 pub mod page;
 pub mod pipeline;

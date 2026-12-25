@@ -143,7 +143,7 @@ Application backend, WebSocket or HTTP signalling, TURN, chat relay, message dat
 | Party | What we trust it for | Mitigation |
 |---|---|---|
 | Out-of-band channel (in person, messenger, …) | Integrity of the invite and answer: they carry the DTLS fingerprints and static keys | SAS comparison (§10.4). In-person QR scanning is strongest. |
-| Static host / repository owner | Serving honest code | CSP, SRI, a service worker that pins the accepted version and asks before updating (§17; it cannot stop a hostile `sw.js` from the host, §17.1); reproducible builds with published hashes are planned (§17.2) |
+| Static host / repository owner | Serving honest code | CSP, SRI, a service worker that pins the accepted version and asks before updating (§17; it cannot stop a hostile `sw.js` from the host, §17.1); reproducible builds, checked against the live site by `tools/verify.py` (§17.2) |
 | Browser and OS | Everything | Out of scope (§21) |
 | STUN operator | Nothing about security. It learns metadata only | Configurable list, and a LAN-only mode |
 | Embedded Tor client (Tor mode only, §28) | Correct Tor protocol behaviour, built from upstream arti with a small patch set | Our code; reviewed and fuzzed like the rest of the WASM (§28.9) |
@@ -1002,7 +1002,11 @@ Wallet authentication is not in any current phase (§7.4). Identity comes only f
 
 - `index.html` is the root of trust, pinned by the service worker. `tools/stamp.py` (run by `./build.sh`) writes into it: SRI on `app.css` and `app.js`; an **import map with `integrity`** for every JS module (`app.js`, `pkg/ephem.js`), whose own SHA-256 is allowed in the CSP `script-src`; and the SHA-384 of `ephem_bg.wasm`, which `app.js` passes to `fetch(…, { integrity })`. A tampered wasm or `app.js` is refused (APP-E2E). Browsers without import-map integrity still check `app.js` and the wasm.
 - The build id (first 12 hex digits of SHA-256 over the stamped hashes) is the service-worker cache version and is shown in the app footer.
-- **Planned, not built yet** (security audit W-7): reproducible builds (a pinned toolchain, `--remap-path-prefix`; today the wasm still carries build paths) with the hash of each build published in GitHub Releases. Today the build id is shown in the app footer and is the only thing to compare.
+- **Reproducible builds (security audit W-7, built 2026-12-25):**
+  - The same source gives the same bytes in any directory and on any account. The compiler is pinned (`rust-toolchain.toml`), `tools/toolchain.txt` names everything that matters (rustc, wasm-bindgen, clang for ring's C code), `build.sh` says when a build uses something else, and paths are remapped (`/ephem`, `/cargo`).
+  - `tools/verify.py` compares the live site with a checkout, file by file: `sw.js` and every file it names. It needs only Python. `tools/verify.py --build` rebuilds the modules in a temporary copy and compares them with `app/pkg`. Both together: the live app is what the public source says.
+  - The public record of each build is its commit (`app/sw.js` holds the build id and the SHA-384 of every file). The build id is at the bottom of Settings.
+  - **Limits:** the check shows what the site served to the computer that ran it, not what it serves to one chosen person. A different clang or operating system may give other bytes; checked on x86-64 Linux only.
 
 ### 17.3 CSP (set in a `<meta>` tag, because GitHub Pages cannot set headers)
 
@@ -1357,6 +1361,8 @@ Legend: ✅ passed · ⚠️ caveat · ❌ failed · 🔬 established from sourc
 | APP-E2E-VOICE | Voice messages (§11.8): recorded from the browser's test microphone, sent, heard, saved, refused | ✅ **Direct 33/33** (`checks/e2e_ui_direct_voice.mjs`): the microphone goes off on every way out, one player at a time, nothing plays by itself, self-destruct after it was heard, a web page and damaged sound sent as voice messages are not played, no local address in a Snowflake offer (the page's real one replaced by 192.168.1.23). The previous version gets an ordinary file and the chat goes on. **Tor lab:** see APP-E2E-FILES. Not tested: Safari, Firefox, a phone's microphone | 🤖 | §11.8 |
 | APP-E2E-DEVICE | Does a computer answer for a sleeping phone (§7.7)? | ✅ **Lab, 33/33** (`checks/tor-lab/e2e_tor_device.mjs`): a computer, a phone and two contacts. Messages, edits, reactions, replies, deletion, timers, photos, voice messages and files both ways; messages while the phone's tab is closed; a contact called from the phone; the phone's own invites; the computer gone (the phone answers after 90 s) and back; a second home device refused; the computer reloaded. Not run on the public Tor network or on a real phone |
 | APP-E2E-WIPE | Is Ephem gone from the device after erasing (§17.6)? | ✅ **10/10** (`checks/e2e_wipe.mjs`): every store checked, another site's data on the same origin kept, other tabs leave, a link alone only asks, works offline |
+| APP-E2E-LISTS | Can channels and boards be found without a directory (§27.1)? | ✅ **Lab, 11/11** (`checks/tor-lab/e2e_tor_lists.mjs`): a channel recommends another channel and a board; its follower finds both, opens them from the found list and from the posts, copies their links; a followed board's “see also” counts too |
+| REPRO | Does the public source give the published bytes (§17.2)? | ✅ **Two clean builds, in two directories with two cargo homes, gave identical modules** (x86-64 Linux, `tools/toolchain.txt`), and no build path is left in them. `tools/verify.py` against the live site: 30 of 30 files the same; one changed byte is reported |
 | APP-E2E-LATE-ANSWER | Does an answer applied late still connect? | ✅ **Chromium, 5/5** (`checks/e2e_late_answer.mjs`): the answering browser reports `failed` after 15 s, the chat keeps waiting, the answer is applied after 25 s, both chats open. The version before closed the answerer's chat | 🤖 | §12 |
 | APP-E2E-TOR-MULTI | Several chats over one onion? | ✅ **Lab, 6/6** (`checks/tor-lab/e2e_tor_multi.mjs`): two Tor invites of one onion reach their own chats; a redial in Bob's chat leaves Carol's untouched; a contact dials while Alice is in another chat: a new chat appears in her list (Bob's stays on screen) and opens on a tap | 🤖 lab | App. F.3.2 |
 | CH-INTEROP | Are our channel formats what IPFS software expects? | ✅ **6/6** (`checks/channel_interop.mjs`): the name is a libp2p-key CIDv1 (`k51…`); **the js-ipns reference validator accepts our records** (V1 + V2 fields); the record points at the CAR's root; every block hashes to its CID and decodes as strict DAG-CBOR in `cborg` | 🤖 | App. D |
@@ -1454,6 +1460,15 @@ None.
 - Details and phases: Appendix D.
 - **As built (v1.1):** `app/channel.html` + `channel.js` with its own wasm and CSP, one channel per identity. Details under each part of Appendix D ("As built").
 - **As built (v1.2, Appendix F.3.3):** channels are two tabs of the app, **Following** and **My channels** (`app/channels.js`). The channel code (`crates/channel-web`) is part of the Tor build, so in Tor mode chats and channels share one Tor client (a shared `TorSlot`) and the chat identity owns the channels (`App::bind_channels`; channel keys stay derived and unlinkable in public; a separate identity on request). The direct page loads the Tor build only when a channel tab is first used, with its own Tor client and a one-time passphrase to own channels. An identity owns up to 16 channels (indices 0–15), found by their stored files, each online on its own onion while the tab is open; serving is idempotent per channel and always serves its latest version. The follow list lives in the key file (TLV 0x06) and is refreshed when the tab opens and every 10 minutes, four channels at a time, with new-post counts. `channel.html` only redirects old links (`#c=…`) into the app.
+
+### 27.1 Lists: finding channels and boards (built 2026-12-25)
+
+- **A list is an ordinary channel whose posts hold links** to channels (`#c=…`) and boards (`#B=…`). Anyone can publish one and anyone can follow it. The format did not change: older versions show the link as text, and the plain pages in Tor Browser do too.
+- **Ephem has no list of its own** and suggests nothing at first start. A default list would make its author the gatekeeper; that is a decision of the owner of this project, not a technical one.
+- **Following → ＋ Follow a channel or board** shows “Found through what you follow”: every link in the posts of followed channels and every “see also” of followed boards read in this tab, without what is already followed or owned. Most recommended first, then newest, at most 100. It is computed in the page (`app/channels.js` `found()`) from posts that were already verified; nothing is asked of anybody.
+- The text next to a found entry is what the recommending author wrote (the line before the link), so the entry names who recommends it. The real title shows once it is opened and verified.
+- Owners recommend with a form (pick something followed, or paste a link). Readers can copy the link of any channel or board they read. `app/links.js` reads and writes the links; `checks/tor-lab/e2e_tor_lists.mjs`.
+- Links in **board posts** and chats stay text: on a board anyone can post one.
 
 ## 28. Tor mode (a second, separate transport, built into the WASM app)
 

@@ -35,7 +35,7 @@ It extends Appendix D of `docs/P2P-CHAT.md` and follows every principle there, P
 | Greentext (`>` at line start) | **Yes**, render-only | Bodies are plain text, escaped everywhere |
 | Poster IDs per thread | **Owner flag** `ids`, **off by default** (B5); IDs-on is built after v1 | On: one random key per thread per tab, shown as an 8-character ID |
 | Tripcodes | **Yes, as signed keys** ("trip keys") | Unforgeable; shown with 16 characters (G.4) |
-| Capcodes | **Owner** in v1; janitors later (BD-5b) | Signed by the board key or a listed janitor key |
+| Capcodes | **Owner** only | Signed by the board key. Janitors ("helpers" in the app, BD-5b) post under their trip, without a capcode |
 | Bump order, bump limit, sage | **Yes** | A reply bumps its thread unless `sage` or past the bump limit |
 | Pages, pruning, archive | **Yes** | Oldest-bump pruned, with **prune protection** (G.8); a text-only archive, pinned (G.5) |
 | Sticky, locked | **Yes** | Owner actions |
@@ -76,7 +76,7 @@ It extends Appendix D of `docs/P2P-CHAT.md` and follows every principle there, P
 | Poster key, IDs off | Random Ed25519 **per post**, RAM only | Poster | Signs one post |
 | Poster key, IDs on | Random Ed25519 per (board, thread) per tab | Poster | The thread ID is `base32(BLAKE2b-40("ephem-board-id" ‖ board ‖ thread ‖ pk))` |
 | Trip key (optional) | `HKDF(seed, "p2pchat/board-trip/" ‖ board name ‖ label)` | Poster, signed in | A stable name on one board, shown `!` + **16** base32 characters (80 bits; 10 characters were GPU-grindable, A-m2) and the full key on tap |
-| Janitor key (BD-5b) | `HKDF(seed, "p2pchat/board-janitor/" ‖ board name)` | Janitor | Listed in the manifest with rights |
+| Janitor key (BD-5b) | The janitor's **trip key** on this board (a separate key was planned; the trip is what the owner sees and picks) | Janitor | Listed in the sealed `own` block, not in the manifest |
 
 **Signing domains are separate per kind** (A-M10): `"ephem-board-post-v1:"` (post), `"ephem-board-act-v1:"` (owner or janitor action), `"ephem-board-del-v1:"` (self-delete), `"ephem-board-report-v1:"` (report), `"ephem-board-manifest-v1:"`. A signature for one kind never verifies as another.
 
@@ -249,19 +249,19 @@ The channel gateway and the chat onion adopt the same loop (they share `Tor::lau
 
 | Action | Owner (v1) | Janitor (BD-5b) | Poster (own post, same tab) |
 |---|---|---|---|
-| Delete post | ✓ | ✓ | ✓ (self-delete, kind 3, signs `{b, no, k}` under its own prefix, low effort) |
+| Delete post | ✓ | ✓ | ✓ (self-delete, kind 3, under its own prefix; no work: only the post's own key gets that far) |
 | **Mass delete:** all posts since T; all in a thread; all with this ID (IDs on) | ✓ | — | — |
 | Lock, sticky, prune thread | ✓ | lock only | — |
 | Ban a **trip key**, or a poster key in an IDs-on thread | ✓ | ✓ | — |
 | Pause, new threads closed, trips-only, approved trips, **pre-moderation** | ✓ | — | — |
 | Word filters, efforts, janitors, rules | ✓ (filters and janitors in BD-5b) | — | — |
-| Approve held posts, read reports | ✓ | ✓ | — |
+| Approve held posts, read reports | ✓ | — (both are sealed to the owner) | — |
 
 - **Owner actions are local in v1** (the owner's own tab applies them), so they have no replay surface. **Janitor actions (BD-5b)** are kind 5 maps `{b, e: epoch, n: 16 B, no, act, why}` under `"ephem-board-act-v1:"`, and the host keeps a replay set for them (A-M10).
 - **Bans are weak, and the UI says so.** With IDs off (the default) every post has a fresh key, so "ban this key" is shown only for trips and IDs-on threads (B-M9). The brakes are the budgets, the switches, pre-moderation and mass delete.
 - **Undo:** an owner delete waits 5 s before the publish batch, with Undo (CONTACTS-UX conventions; no browser dialogs).
 - **Filters and bans live in the encrypted `own` block** (G.5.1), unreadable to spammers, carried across devices.
-- **Reports** (kind 4, a small PoW) go to a ring of 256, shown in the owner view.
+- **Reports** (kind 4, a small PoW) are counted per post (≤ 64 posts), shown in the owner view.
 
 **As built (BD-5, 2026-10-03):**
 - **Trips are flagged in `s`** (`trip: bool`, signed): readers show `!` + 16 base32 characters of `BLAKE2b-80("ephem-board-trip" ‖ k)` only for flagged posts; a per-post key is never shown as a trip. A trip key is `HKDF(seed, "p2pchat/board-trip/" ‖ board name ‖ "/" ‖ label)`.
@@ -272,6 +272,17 @@ The channel gateway and the chat onion adopt the same loop (they share `Tor::lau
 - **R8's panic mode** turns on trips-only instead of closing new threads when the owner chose so (`panic_trips`).
 - **`own`** is sealed at each publish where it changed: `nonce(24) ‖ XChaCha20-Poly1305(HKDF(seed, "p2pchat/board-own/" ‖ index), AAD "ephem-board-own-v1" ‖ board pk, u32 len ‖ dag-cbor ‖ zeros)`, 4 KiB steps, ≤ 64 KiB at every cap. A reopen restores bans, approvals, known trips, held posts, switches and efforts.
 - **Readers keep the deletion lists they saw** (per board, ≤ 4 096 hashes) and apply them to any older root a stale mirror serves later (`verify(…, known_dels)`).
+
+**As built (BD-5b, 2026-12-25):** `crates/board/src/note.rs`; `Host::note`.
+- **One body for kinds 3, 4 and 5:** `{b, no, act, why, k, n, e}` (strict, ≤ 200 B of reason), signed under the prefix of its kind, `thread` in the header = `no`. `act`: 0 none, 1 delete, 2 lock, 3 unlock, 4 ban the post's trip.
+- **`/pow` byte 55, bit 0** says that the host takes them; an older host leaves it 0 and the page says `E_BOARD_OLD` instead of sending.
+- **Reports** cost half a reply's work under a fresh key, and are taken on a paused board. The owner sees the post, how often it was reported and the last reason; a report goes when its post does. A full list drops the post reported least.
+- **Actions and own deletions cost no work:** the header's key must be a janitor's, or the post's own, before a body byte is read. The key is public, so the signature is still checked after the body.
+- **Replay:** the header's `(k, n, epoch)` stays in the replay set for the two epochs in which it is valid; the same bytes are answered as the first time and change nothing. An unlock sent before a lock cannot undo it later.
+- **A janitor cannot** touch the owner's or another janitor's posts, ban a post without a trip, undo a ban, or act more than 30 times in 10 minutes (`E_BOARD_BUSY`). Banning a janitor's trip ends the role.
+- **Public log:** each action is listed as `helper !trip: reason`. Who is a janitor is otherwise known only to the owner (`own`).
+- **Word filters:** ≤ 32 words or phrases of ≤ 48 bytes; compared in lower case with every run of white space as one space, over subject and body together, anywhere in the text. A match is refused with `E_BOARD_REFUSED` (the reply box says that a blocked word is one of the reasons), or held for approval. They do not stop somebody who spells around them.
+- **`own`** gained `filters`, `hold`, `helpers`, `reports` (optional when read, so older blocks open). At every cap the oldest reports are left out to stay ≤ 64 KiB.
 
 ### G.9.2 Illegal content (CSAM and the like)
 
@@ -451,7 +462,7 @@ Revision 1 relied on the identity-wide vault lease, which is taken silently once
 | BD-6 | Reader UI (catalog from buckets, thread, reply box solving while typing, drafts, confirmation), cached catalog, Following (`k: board`), `#B=` links, the plain page, text-only board mirrors (pull ≤ 1/10 s, deletion list, unexpired re-`PUT`), "see also" links shown on the board page | Lab E2E: owner offline → read from a mirror, posting says `E_BOARD_OFFLINE` and keeps the draft; plain page through a C Tor client; stale mode after expiry ✅ **Built 2026-10-03** except as noted: `crates/board/src/page.rs` (catalog in 10 pages, threads; decoded from the served blocks), mirrors in `BoardApp` (pull every 10 s, only changed threads fetched and verified, read-only, `E_BOARD_OFFLINE` for `/pow` and `/submit`), `verify_stale`, the screens in `app/boards.js` (My channels: New board, the owner view with every BD-5 action; Following: ▦ rows, catalog, threads, the reply box solving on focus, its draft kept per thread in `sessionStorage`, Follow, Mirror this board). Reads try every address at once, newest wins. Lab E2E `checks/tor-lab/e2e_tor_board_ui.mjs` **13/13** (owner offline → read from the mirror in 27 s; posting says `E_BOARD_OFFLINE`, the draft stays; plain pages through the lab's C Tor client, from the owner's onion and the mirror's). Stale mode runs natively (`stale_mode_after_expiry`). Done since (2026-10-03): the last verified catalog kept across visits (`localStorage`, no thread bodies), mirrors restarted when Ephem opens, the optional routing `PUT` (owner's record, or a mirror's while valid; opt-in, at most every 10 minutes, through a Tor exit), "see also" links (`<name>@<onion>`, signed into the manifest, shown in the app and on the plain page), catalog sort (bump, new, replies) and search |
 | BD-7 | Several devices (G.13): vault v2, per-board lease, host-capable flag, no silent takeover, fencing, `next_no` bound, `own` restore | Lab E2E: take over on B explicitly; numbers continue; bans survive; a phone never becomes host; two writers → one stops ✅ **Built 2026-10-03**: vault v2 (`crates/channel/src/vault.rs`: board entries with their own leases; a vault of a newer version is refused, `E_VAULT_NEWER`, and never overwritten; board lease publishes read the vault first), `BoardApp.take_over` (the whole board, the `own` block included, which mirrors now keep, read from the board's onion or its mirrors), `continue_board` (no source: an empty catalog, numbers from the bound), fencing every 30 s (`fence_loop`: the record from the mirrors and the board's own onion on a fresh circuit; newer → stop, the page says why), `canHost()` (desktop Chrome and Firefox only), automatic takeover only two renewal periods after a lease ran out, otherwise "Host this board here". **Numbers after a takeover jump by the G.13.6 bound** (120 per minute of the old lease left: up to 1 800 with the 15-minute lease) so that posts the old device took before it stopped never collide; numbers are never reused, gaps are expected. Lab E2E `checks/tor-lab/e2e_tor_board_devices.mjs` |
 | BD-8 (v1.5) | Mirrors as the front door; restricted-discovery writer (after B-P12); writer onion rotation sent to mirrors encrypted, never in the public manifest | Lab E2E: posts via a mirror; the writer unreachable without a mirror key; a rotation under a flood |
-| BD-5b (v2) | Janitors (actions with epoch and nonce), word filters, reports | Lab E2E: a janitor deletes; a replayed action is refused |
+| BD-5b | Janitors (actions with epoch and nonce), word filters, reports, posters' own deletions | Lab E2E: a janitor deletes; a replayed action is refused ✅ **Built 2026-12-25** (as built: G.9.1): `checks/tor-lab/e2e_tor_board_helpers.mjs`, `crates/board/tests/host.rs` |
 | BD-9/10, BD-12, BD-14 (v2) | Discovery card and crawl (G.17), helpers (G.18), event log | Separate designs when their time comes |
 
 ## G.17 Optional public discovery (v2; the owner's request of 2026-09-30)

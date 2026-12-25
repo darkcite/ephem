@@ -6,10 +6,11 @@
 //! these bytes over Tor streams.
 
 use ed25519_dalek::SigningKey;
-use ephem_board::board::Board;
+use ephem_board::board::{Board, Entry, del};
 use ephem_board::gateway::{self, Answer, Route, SHORT};
-use ephem_board::host::Host;
-use ephem_board::pipeline::{Efforts, Intake, Next, PowInfo, Refusal, submission};
+use ephem_board::host::{HELPER_ACTIONS, Host};
+use ephem_board::note::{Note, act};
+use ephem_board::pipeline::{Efforts, Intake, Next, PowInfo, Refusal, note_submission, report_effort, submission};
 use ephem_board::post::Signed;
 use ephem_board::pow::{self, Challenge};
 use ephem_board::submit::{HEADER_LEN, kind};
@@ -414,4 +415,164 @@ fn see_also_links() {
     assert_eq!(v.manifest.see_also, vec![other], "signed into the manifest, verified by readers");
     let page = String::from_utf8(serve(&mut h, &get("/"), ms)).unwrap();
     assert!(page.contains(&format!("<a href=\"http://{onion}/\">")));
+}
+
+/// A note of kind `k` about post `no`, as its sender submits it; a report brings its work.
+fn noted(h: &mut Host, now_ms: u64, key: &SigningKey, k: u8, no: u64, what: u8, why: &str, nonce: u8) -> Vec<u8> {
+    let info = PowInfo::read(body(&serve(h, &get("/pow"), now_ms)).as_slice().try_into().unwrap());
+    assert!(info.notes, "the host says it takes notes");
+    let name = h.served.name.clone();
+    let pk = key.verifying_key().to_bytes();
+    let mut n = [nonce; 16];
+    let (mut effort, mut solution) = (0, [0; pow::SOLUTION_LEN]);
+    if k == kind::REPORT {
+        effort = report_effort(info.effort_reply);
+        let mut c = Challenge::new(&name.to_bytes(), &info.seed, k, no, &pk, &n, effort).unwrap();
+        solution = pow::solve(&mut c, &mut n, effort, &mut SolverMemory::new(), 10_000).unwrap();
+    }
+    let note = Note { b: name.to_text(), no, act: what, why: why.into(), k: pk, n, e: info.epoch };
+    gateway::submit_request("board.onion", &note_submission(&note, k, key, effort, solution).unwrap())
+}
+
+fn answer(h: &mut Host, req: &[u8], now_ms: u64) -> Answer {
+    gateway::parse_answer(&serve(h, req, now_ms)).unwrap()
+}
+
+const REFUSED: Answer = Answer::Refused { status: 409, code: 0x0072 };
+
+/// How post `no` of the thread was deleted (0: it was not).
+fn deleted(v: &View, no: u64) -> u8 {
+    v.threads[0].entries.iter().find_map(|e| match e {
+        Entry::Tomb { no: n, del, .. } if *n == no => Some(*del),
+        _ => None,
+    }).unwrap_or(0)
+}
+
+fn board() -> Host {
+    let board = Board::new(&[1; 32], &ephem_channel::onion::address(&[0xAA; 32]), "/test/", "", "", T0).unwrap();
+    let intake = Intake::new(board.name(), [2; 32], LOW, T0);
+    let mut h = Host::new(board, intake, [8; 32], T0 * 1000);
+    h.publish(T0 * 1000);
+    h
+}
+
+#[test]
+fn helpers_act_within_their_limits_and_a_replayed_action_is_refused() {
+    let mut h = board();
+    let mut now = T0 * 1000 + 5_000;
+    let (anon, helper, troll) = (Poster(SigningKey::from_bytes(&[1; 32]), false), Poster(SigningKey::from_bytes(&[2; 32]), true), Poster(SigningKey::from_bytes(&[3; 32]), true));
+    let mut post = |h: &mut Host, p: &Poster, t: u64, sub: &str, text: &str| {
+        now += 61_000;
+        posted(p.post(h, now, t, sub, text, false)).0
+    };
+    let t = post(&mut h, &anon, 0, "Thread", "first");
+    let hello = post(&mut h, &helper, t, "", "I could help");
+    let spam = post(&mut h, &troll, t, "", "spam");
+    let more = post(&mut h, &troll, t, "", "more spam");
+    let owners = h.post_owner(0, "Rules", "by the owner", false, now / 1000).unwrap();
+    now += 60_000;
+    h.publish(now);
+
+    // Not a helper yet: refused before the body.
+    let req = noted(&mut h, now, &helper.0, kind::ACTION, spam, act::DELETE, "spam", 1);
+    assert_eq!(answer(&mut h, &req, now), REFUSED);
+    assert!(h.add_helper(t, "x").is_err(), "a post without a trip names nobody");
+    h.add_helper(hello, "Sam").unwrap();
+    assert_eq!(posted(answer(&mut h, &req, now)).0, spam);
+    let v = read(&mut h, now, &[t]);
+    assert_eq!(deleted(&v, spam), del::JANITOR);
+    assert!(v.modlog.iter().any(|m| m.act == "delete" && m.no == spam && m.why.starts_with("helper !") && m.why.ends_with(": spam")));
+    // The same bytes again, now and in a later epoch: nothing happens twice.
+    let log = h.board.modlog.len();
+    assert_eq!(posted(answer(&mut h, &req, now)).0, spam);
+    assert!(matches!(answer(&mut h, &req, now + 2 * pow::EPOCH_S * 1000), Answer::Refused { .. }));
+    assert_eq!(h.board.modlog.len(), log);
+
+    // Lock, by a reply of the thread; an unlock replayed later in the same epoch does not undo a lock.
+    let lock = noted(&mut h, now, &helper.0, kind::ACTION, more, act::LOCK, "", 2);
+    let unlock = noted(&mut h, now, &helper.0, kind::ACTION, t, act::UNLOCK, "", 3);
+    let again = noted(&mut h, now, &helper.0, kind::ACTION, t, act::LOCK, "", 4);
+    posted(answer(&mut h, &lock, now));
+    assert!(read(&mut h, now, &[]).catalog.iter().find(|c| c.no == t).unwrap().locked);
+    posted(answer(&mut h, &unlock, now));
+    posted(answer(&mut h, &again, now));
+    posted(answer(&mut h, &unlock, now));
+    assert!(read(&mut h, now, &[]).catalog.iter().find(|c| c.no == t).unwrap().locked);
+
+    // Ban: the troll's trip posts no more. Not the owner's posts, not a trip that is not there.
+    let ban = noted(&mut h, now, &helper.0, kind::ACTION, more, act::BAN, "spam", 5);
+    posted(answer(&mut h, &ban, now));
+    assert_eq!(h.own.bans, [troll.0.verifying_key().to_bytes()]);
+    assert_eq!(troll.post(&mut h, now, owners, "", "back", false), REFUSED);
+    for (no, what, n) in [(owners, act::DELETE, 6), (t, act::BAN, 7), (9_999, act::DELETE, 8), (t, act::NONE, 9)] {
+        let r = noted(&mut h, now, &helper.0, kind::ACTION, no, what, "", n);
+        assert_eq!(answer(&mut h, &r, now), REFUSED, "{no} {what}");
+    }
+    // A forged signature under the helper's (public) key.
+    let mut forged = noted(&mut h, now, &helper.0, kind::ACTION, t, act::DELETE, "", 10);
+    let at = head_end(&forged) + HEADER_LEN - 1;
+    forged[at] ^= 1;
+    assert_eq!(answer(&mut h, &forged, now), REFUSED);
+
+    // At most so many in ten minutes; and none once the owner takes the role back.
+    let mut n = 11;
+    let refused = loop {
+        let r = noted(&mut h, now, &helper.0, kind::ACTION, t, act::LOCK, "", n);
+        if !matches!(answer(&mut h, &r, now), Answer::Posted { .. }) {
+            break n;
+        }
+        n += 1;
+    };
+    assert!(u32::from(refused) <= 11 + HELPER_ACTIONS);
+    now += pow::EPOCH_S * 1000;
+    let r = noted(&mut h, now, &helper.0, kind::ACTION, t, act::DELETE, "", 90);
+    h.remove_helper(&helper.0.verifying_key().to_bytes());
+    assert_eq!(answer(&mut h, &r, now), REFUSED);
+    assert!(h.board.find(t).is_some());
+}
+
+#[test]
+fn reports_filters_and_own_deletions() {
+    let mut h = board();
+    let mut now = T0 * 1000 + 5_000;
+    let (a, b) = (Poster(SigningKey::from_bytes(&[1; 32]), false), Poster(SigningKey::from_bytes(&[2; 32]), false));
+    let t = posted(a.post(&mut h, now, 0, "Thread", "first", false)).0;
+    now += 60_000;
+    let r1 = posted(b.post(&mut h, now, t, "", "a reply", false)).0;
+
+    // Reports: counted per post, with the last reason; they need their work, and work on a paused board.
+    let sw = h.switches();
+    h.set_switches(ephem_board::own::Switches { paused: true, ..sw });
+    for (i, why) in ["rude", ""].into_iter().enumerate() {
+        let key = SigningKey::from_bytes(&[50 + i as u8; 32]);
+        let r = noted(&mut h, now, &key, kind::REPORT, r1, act::NONE, why, 1);
+        assert_eq!(posted(answer(&mut h, &r, now)).0, r1);
+        assert_eq!(posted(answer(&mut h, &r, now)).0, r1, "a repeated report counts once");
+    }
+    h.set_switches(sw);
+    assert_eq!(h.own.reports.len(), 1);
+    assert_eq!((h.own.reports[0].no, h.own.reports[0].count, h.own.reports[0].why.as_str()), (r1, 2, "rude"));
+    let none = noted(&mut h, now, &SigningKey::from_bytes(&[60; 32]), kind::REPORT, 777, act::NONE, "", 1);
+    assert_eq!(answer(&mut h, &none, now), REFUSED);
+
+    // A poster deletes its own post, and no other; its report goes with it.
+    let theft = noted(&mut h, now, &a.0, kind::SELF_DELETE, r1, act::NONE, "", 1);
+    assert_eq!(answer(&mut h, &theft, now), REFUSED);
+    let own = noted(&mut h, now, &b.0, kind::SELF_DELETE, r1, act::NONE, "", 2);
+    posted(answer(&mut h, &own, now));
+    let v = read(&mut h, now, &[t]);
+    assert_eq!(deleted(&v, r1), del::POSTER);
+    assert!(h.own.reports.is_empty());
+
+    // Word filters: refused, or held for the owner.
+    now += 60_000;
+    h.set_filters("Cheap  Pills\n", false).unwrap();
+    assert_eq!(b.post(&mut h, now, t, "", "CHEAP\npills here", false), REFUSED);
+    h.set_filters("Cheap  Pills\n", true).unwrap();
+    assert_eq!(posted(b.post(&mut h, now, t, "", "cheap pills there", false)).0, 0, "held: no number yet");
+    assert_eq!(h.own.held.len(), 1);
+    posted(b.post(&mut h, now, t, "", "a clean reply", false));
+    assert_eq!(h.own.held.len(), 1);
+    let no = h.approve(0, now / 1000).unwrap();
+    assert!(h.board.find(no).is_some());
 }

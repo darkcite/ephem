@@ -19,9 +19,10 @@
 
 use crate::board::{Board, cap, del};
 use crate::gateway::Served;
-use crate::own::{self, Held, Own, Switches};
+use crate::note::{self, Note, act};
+use crate::own::{self, Held, Helper, Own, Switches};
 use crate::pipeline::{HELD, Intake, Next, Refusal, Ticket, caps};
-use crate::post::Signed;
+use crate::post::{Signed, trip_text};
 use crate::submit::{HEADER_LEN, Header, kind};
 use crate::BoardError;
 use ephem_channel::car::Block;
@@ -36,6 +37,9 @@ pub const REPUBLISH_MS: u64 = 24 * 3600 * 1000;
 pub const UNDO_MS: u64 = 5_000;
 /// Answers kept for submitters still waiting.
 const ANSWERS: usize = 2 * caps::RING;
+/// What one helper may do in ten minutes: a stolen or hostile helper key is slow, too.
+pub const HELPER_ACTIONS: u32 = 30;
+const HELPER_WINDOW_S: u64 = 600;
 
 /// A post admitted, waiting for the next publish.
 struct Pending {
@@ -44,6 +48,8 @@ struct Pending {
     s: Signed,
     sig: [u8; 64],
     cap: u8,
+    /// A word filter matched, and matches wait for approval.
+    hold: bool,
 }
 
 /// What the store must write and delete since it last asked.
@@ -75,6 +81,12 @@ pub struct Host {
     /// Owner deletes waiting for their undo window: `(no, publish at, ms)`, and their numbers.
     deletes: Vec<(u64, u64)>,
     queued: std::collections::HashSet<u64>,
+    /// Per helper key: the ten minutes it acted in last, and how often.
+    spent: Vec<([u8; 32], u64, u32)>,
+    /// Notes carried out since the last publish: `(answer id, post)`.
+    noted: Vec<(u64, u64)>,
+    /// The text a filter looks at (reused).
+    folded: String,
 }
 
 /// A fresh nonce for the sealed `own` block (BC-13: random, so no two seals can share one).
@@ -99,12 +111,21 @@ impl Host {
         let record = board.record(&root, now_ms);
         let delta = Delta { record: record.clone(), added: blocks.clone(), removed: Vec::new() };
         let served = Served::new(board.name().clone(), root, record, blocks, crate::page::Served::Owner).expect("the owner's own board");
-        Self { board, intake, served, pending: Vec::with_capacity(caps::RING), answers: std::collections::VecDeque::with_capacity(ANSWERS), batch: [None; caps::RING], last_ms: now_ms, dirty: false, delta, own, own_key, own_dirty: false, deletes: Vec::new(), queued: std::collections::HashSet::new() }
+        Self { board, intake, served, pending: Vec::with_capacity(caps::RING), answers: std::collections::VecDeque::with_capacity(ANSWERS), batch: [None; caps::RING], last_ms: now_ms, dirty: false, delta, own, own_key, own_dirty: false, deletes: Vec::new(), queued: std::collections::HashSet::new(), spent: Vec::with_capacity(own::HELPERS), noted: Vec::with_capacity(caps::RING), folded: String::with_capacity(crate::limits::BODY + crate::limits::SUBJECT + 1) }
     }
 
     /// G.6.2 steps 2–4 from the 188 header bytes: `(header, Next)` or the refusal.
     pub fn submit_header(&mut self, head: &[u8; HEADER_LEN], content_length: usize, now_s: u64) -> Result<(Header, Next), Refusal> {
         let h = Header::parse(head).ok_or(Refusal::Refused)?;
+        // A helper's action, a poster's own deletion: the key is what counts.
+        let known = match h.kind {
+            kind::ACTION => Some(self.own.is_helper(&h.k)),
+            kind::SELF_DELETE => Some(self.board.find(h.thread).is_none_or(|p| p.s.k == h.k)),
+            _ => None,
+        };
+        if let Some(ok) = known {
+            return if ok { self.intake.check_key_note(&h, content_length, now_s).map(|n| (h, n)) } else { Err(Refusal::Refused) };
+        }
         match self.intake.check_header(&h, content_length, now_s)? {
             // A held post (pre-moderation) has no number yet: answered as 0.
             Next::Done { no: HELD, seq } => Ok((h, Next::Done { no: 0, seq })),
@@ -114,7 +135,11 @@ impl Host {
 
     /// Steps 5–9: the body, then the publish ring. Returns the ticket to wait on.
     pub fn submit_body(&mut self, h: &Header, slot: u32, body: &[u8], now_s: u64) -> Result<u64, Refusal> {
+        if matches!(h.kind, kind::REPORT | kind::ACTION | kind::SELF_DELETE) {
+            return self.note(h, slot, body, now_s);
+        }
         let s = self.intake.check_body(h, body)?;
+        let mut hold = false;
         let cap = if h.kind == kind::CAPCODE { cap::OWNER } else { cap::ANON };
         if cap == cap::OWNER && s.k != self.board.manifest.pk {
             return Err(Refusal::Refused);
@@ -133,14 +158,93 @@ impl Host {
             if self.intake.trips_only && !(s.trip && self.own.trip_ok(&s.k)) {
                 return Err(Refusal::Paused);
             }
+            if note::filtered(&self.own.filters, &s.sub, &s.body, &mut self.folded) {
+                if !self.own.hold {
+                    return Err(Refusal::Refused);
+                }
+                hold = true;
+            }
         }
         let (ticket, evicted) = self.intake.admit(h, slot, now_s)?;
         if let Some(e) = evicted {
             self.pending.retain(|p| p.id != e.id);
             self.answered(e.id, Err(Refusal::Busy));
         }
-        self.pending.push(Pending { id: ticket.id, ticket, s, sig: h.sig, cap });
+        self.pending.push(Pending { id: ticket.id, ticket, s, sig: h.sig, cap, hold });
         Ok(ticket.id)
+    }
+
+    /// A report, a helper's action or a poster's own deletion (BD-5b), carried out at once.
+    fn note(&mut self, h: &Header, slot: u32, body: &[u8], now_s: u64) -> Result<u64, Refusal> {
+        let n = self.intake.check_note(h, body)?;
+        let p = self.board.find(n.no).ok_or(Refusal::Refused)?;
+        if h.kind == kind::ACTION {
+            self.helper_may(&n, &p)?;
+        } else if h.kind == kind::SELF_DELETE && p.s.k != n.k {
+            return Err(Refusal::Refused);
+        }
+        // Remembered first: whatever is carried out is carried out once.
+        let id = self.intake.settle(h, slot, self.board.seq, now_s)?;
+        match h.kind {
+            kind::REPORT => {
+                self.own.report(n.no, &n.why, now_s);
+                self.own_dirty = true;
+                self.dirty = true;
+            }
+            kind::SELF_DELETE => {
+                self.board.delete_many(&[n.no], del::POSTER, 0, now_s);
+                self.dirty = true;
+            }
+            _ => self.helped(&n, &p, now_s)?,
+        }
+        // Answered with the publish that shows it.
+        self.noted.push((id, n.no));
+        Ok(id)
+    }
+
+    /// Whether a helper may do this: not against the owner or another helper, and not too often.
+    fn helper_may(&mut self, n: &Note, p: &crate::board::Post) -> Result<(), Refusal> {
+        let shielded = p.cap == cap::OWNER || (p.s.k != n.k && self.own.is_helper(&p.s.k));
+        let window = u64::from(n.e) * crate::pow::EPOCH_S / HELPER_WINDOW_S;
+        if shielded || n.act == act::NONE || (n.act == act::BAN && !p.s.trip) {
+            return Err(Refusal::Refused);
+        }
+        let i = self.spent.iter().position(|(k, ..)| *k == n.k).unwrap_or_else(|| {
+            let helpers = &self.own.helpers;
+            self.spent.retain(|(k, ..)| helpers.iter().any(|h| h.k == *k));
+            self.spent.push((n.k, window, 0));
+            self.spent.len() - 1
+        });
+        let s = &mut self.spent[i];
+        if s.1 != window {
+            (s.1, s.2) = (window, 0);
+        }
+        if s.2 == HELPER_ACTIONS {
+            return Err(Refusal::Busy);
+        }
+        s.2 += 1;
+        Ok(())
+    }
+
+    /// A helper's action, in the public log under the helper's trip.
+    fn helped(&mut self, n: &Note, p: &crate::board::Post, now_s: u64) -> Result<(), Refusal> {
+        let refused = |_: BoardError| Refusal::Refused;
+        let why = if n.why.is_empty() { format!("helper {}", trip_text(&n.k)) } else { format!("helper {}: {}", trip_text(&n.k), n.why) };
+        match n.act {
+            act::DELETE => {
+                self.board.delete_many(&[n.no], del::JANITOR, 0, now_s);
+                self.logged(now_s, "delete", n.no, &why);
+            }
+            act::BAN => {
+                self.ban(n.no, &why, now_s).map_err(refused)?;
+            }
+            _ => {
+                let (on, no) = (n.act == act::LOCK, if p.s.t == 0 { p.no } else { p.s.t });
+                self.board.set_locked(no, on).map_err(refused)?;
+                self.logged(now_s, if on { "lock" } else { "unlock" }, no, &why);
+            }
+        }
+        Ok(())
     }
 
     fn answered(&mut self, id: u64, o: Outcome) {
@@ -255,6 +359,8 @@ impl Host {
             }
             self.own.bans.push(k);
         }
+        // A banned helper is none any more.
+        self.own.helpers.retain(|h| h.k != k);
         self.own_dirty = true;
         self.logged(now_s, "ban", no, why);
         Ok(k)
@@ -262,6 +368,48 @@ impl Host {
 
     pub fn unban(&mut self, key: &[u8; 32]) {
         self.own.bans.retain(|k| k != key);
+        self.own_dirty = true;
+        self.dirty = true;
+    }
+
+    /// Makes the trip of post `no` a helper (or renames it).
+    pub fn add_helper(&mut self, no: u64, name: &str) -> Result<(), BoardError> {
+        let p = self.board.find(no).ok_or(BoardError::NotFound)?;
+        if !p.s.trip || p.cap == cap::OWNER {
+            return Err(BoardError::Refused);
+        }
+        if name.len() > own::HELPER_NAME || !ephem_proto::text::line_ok(name) {
+            return Err(BoardError::TooLong);
+        }
+        self.own.helpers.retain(|h| h.k != p.s.k);
+        if self.own.helpers.len() == own::HELPERS {
+            return Err(BoardError::Busy);
+        }
+        self.own.bans.retain(|k| *k != p.s.k);
+        self.own.helpers.push(Helper { k: p.s.k, name: name.to_owned() });
+        self.own_dirty = true;
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn remove_helper(&mut self, key: &[u8; 32]) {
+        self.own.helpers.retain(|h| h.k != *key);
+        self.own_dirty = true;
+        self.dirty = true;
+    }
+
+    /// The word filters, one a line; `hold`: matching posts wait for approval.
+    pub fn set_filters(&mut self, lines: &str, hold: bool) -> Result<(), BoardError> {
+        self.own.filters = note::filters(lines)?;
+        self.own.hold = hold;
+        self.own_dirty = true;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// The owner looked at the reports of post `no`.
+    pub fn dismiss_report(&mut self, no: u64) {
+        self.own.reports.retain(|r| r.no != no);
         self.own_dirty = true;
         self.dirty = true;
     }
@@ -350,8 +498,8 @@ impl Host {
             let Some(t) = self.batch[i].take() else { continue };
             let Some(j) = self.pending.iter().position(|p| p.id == t.id) else { continue };
             let p = self.pending.swap_remove(j);
-            if self.intake.premod && p.cap == cap::ANON {
-                // Held for the owner (pre-moderation): no number yet. A full queue keeps the
+            if p.hold || (self.intake.premod && p.cap == cap::ANON) {
+                // Held for the owner (pre-moderation, or a word filter): no number yet. A full queue keeps the
                 // highest efforts, as the publish ring (BC-6); the same text is held once.
                 let effort = p.ticket.effort;
                 let r = if self.own.held.iter().any(|x| x.s.body == p.s.body && x.s.t == p.s.t && x.s.sub == p.s.sub) {
@@ -397,6 +545,11 @@ impl Host {
                 self.board.log(now_s, "delete", no, "");
             }
         }
+        // A report of a post that is gone is done with.
+        let (reports, board) = (&mut self.own.reports, &self.board);
+        let open = reports.len();
+        reports.retain(|r| board.find(r.no).is_some());
+        self.own_dirty |= reports.len() != open;
         // R8 may have switched something on in a tick: keep the sealed copy in step.
         let sw = self.switches();
         if sw != self.own.sw {
@@ -424,6 +577,9 @@ impl Host {
             self.delta.removed.push(c);
         }
         self.delta.record = record;
+        while let Some((id, no)) = self.noted.pop() {
+            self.answered(id, Ok((no, seq)));
+        }
         for (t, r) in done {
             let r = r.map(|(no, _)| (no, seq));
             match r {

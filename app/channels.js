@@ -10,6 +10,7 @@
 // needs the passphrase once (the direct build cannot hand its identity across).
 import * as slots from './slots.js';
 import * as bridges from './bridges.js';
+import { linksIn, linkTo, textWithLinks } from './links.js';
 import { avatar, rowButton } from './ui.js';
 
 // Readers without Tor: channels mirrored to public IPFS (§D.6.3).
@@ -339,6 +340,7 @@ async function saveFollows() {
 const highWater = (n) => follows.find((f) => f.n === n)?.s || sessionHw.get(n) || 0;
 
 function renderFollows() {
+  if (!$('v-follow-new').hidden) renderFound();
   const ul = $('follows');
   ul.replaceChildren();
   let fresh = 0;
@@ -472,7 +474,8 @@ function take(f, r) {
 
 // ---- reader -----------------------------------------------------------------------------------
 async function showReader(n, onions) {
-  current = { read: n };
+  current = { read: n, o: onions };
+  $('r-link').hidden = true;
   ctx.showPane('v-read');
   const f = follows.find((x) => x.n === n);
   $('b-follow').hidden = !!f;
@@ -672,8 +675,7 @@ async function resumeMirror(f) {
 }
 
 // ---- owner ------------------------------------------------------------------------------------
-const linkBase = () => new URL('tor.html', location.href).href;
-const linkFor = (o, v) => `${linkBase()}#c=${o.n}&o=${[o.onion, ...(v?.mirrors || [])].filter(Boolean).join(',')}`;
+const linkFor = (o, v) => linkTo({ n: o.n, o: [o.onion, ...(v?.mirrors || [])].filter(Boolean) });
 
 // The channels this identity owns: every index whose channel is in the store (no list to keep).
 async function scanOwned() {
@@ -765,6 +767,7 @@ function renderOwn(o) {
   $('o-missing').hidden = !v.missing;
   $('o-missing').textContent = v.missing ? `${v.missing} older post${v.missing === 1 ? ' is' : 's are'} not on this device yet: they join when your other device, a mirror or a backup has them. New posts continue the same channel.` : '';
   renderPosts($('o-posts'), v, o);
+  fillPick(o);
 }
 
 function renderServing(o) {
@@ -1222,6 +1225,66 @@ function showAway(o) {
   renderOwned();
 }
 
+// ---- lists: what the followed channels and boards recommend (§27.1) ---------------------------
+
+/** Opens a link from a post or from the found list. */
+function openFound(l) {
+  if (l.board) return boardsLink?.(linkTo(l));
+  ctx.setTab('follow');
+  showReader(l.n, l.o);
+}
+
+/** Links in the posts of followed channels and the “see also” of followed boards, without those
+ *  already followed or owned: most recommended first, then newest. */
+function found() {
+  const known = new Set([...follows, ...owned].map((x) => x.n));
+  const all = new Map();
+  const add = (l, by, ts) => {
+    if (known.has(l.n)) return;
+    const e = all.get(l.n) || { ...l, by: new Set(), ts: 0 };
+    if (ts > e.ts) Object.assign(e, { o: l.o, what: l.what || e.what, ts });
+    e.by.add(by);
+    all.set(l.n, e);
+  };
+  for (const f of follows) {
+    const by = f.t || `…${f.n.slice(-6)}`;
+    if (!isChannel(f)) {
+      for (const s of f.see || []) add({ board: true, n: s.split('@')[0], o: [s.split('@')[1]], what: '' }, by, 1);
+      continue;
+    }
+    const r = readings.get(f.n);
+    if (r) for (const p of JSON.parse(r.json).posts) if (!p.deleted) for (const l of linksIn(p.body)) add(l, by, p.ts);
+  }
+  return [...all.values()].sort((a, b) => b.by.size - a.by.size || b.ts - a.ts).slice(0, 100);
+}
+
+function renderFound() {
+  const list = found();
+  $('found-none').hidden = !!list.length;
+  $('found').replaceChildren(...list.map((l) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
+    const title = l.what || `${l.board ? 'Board' : 'Channel'} …${l.n.slice(-6)}`;
+    avatar(li, title);
+    li.querySelector('b').textContent = `${l.board ? '▦ ' : ''}${title}`;
+    li.querySelector('.sub').textContent = `${l.board ? 'board' : 'channel'} · recommended by ${[...l.by].slice(0, 3).join(', ')}${l.by.size > 3 ? ` and ${l.by.size - 3} more` : ''}`;
+    rowButton(li, () => openFound(l));
+    return li;
+  }));
+}
+
+/** What the owner can recommend without pasting a link: what they follow, and their other channels. */
+function fillPick(o) {
+  const at = $('rec-pick').value;
+  const options = [
+    ...follows.filter((f) => f.o?.length).map((f) => ({ board: !isChannel(f), n: f.n, o: f.o, t: f.t })),
+    ...owned.filter((x) => x.i !== o.i && x.onion).map((x) => ({ board: false, n: x.n, o: [x.onion], t: x.t })),
+  ];
+  $('rec-pick').replaceChildren(new Option('Paste a link below', ''), ...options.map((l) => new Option(`${l.board ? '▦ ' : ''}${l.t || `…${l.n.slice(-6)}`}`, linkTo(l))));
+  $('rec-pick').value = at;
+  if ($('rec-pick').selectedIndex < 0) $('rec-pick').value = '';
+}
+
 function renderPosts(ol, view, owner) {
   ol.replaceChildren();
   const bySeq = new Map(view.posts.map((p) => [p.seq, p]));
@@ -1240,7 +1303,8 @@ function renderPosts(ol, view, owner) {
     }
     const body = document.createElement('div');
     body.className = 'body';
-    body.textContent = p.deleted ? '(deleted by the owner)' : p.body;
+    if (p.deleted) body.textContent = '(deleted by the owner)';
+    else textWithLinks(body, p.body, openFound);
     if (p.deleted) li.classList.add('deleted');
     li.append(body);
     if (owner && !p.deleted) {
@@ -1270,9 +1334,16 @@ function wire() {
     renderFollows();
     if (on) probeAll();
   };
-  $('b-follow-new').onclick = async () => { ctx.setTab('follow'); if (await ready()) { current = null; ctx.showPane('v-follow-new'); renderFollows(); } };
+  $('b-follow-new').onclick = async () => { ctx.setTab('follow'); if (await ready()) { current = null; ctx.showPane('v-follow-new'); renderFollows(); refreshAll(); } };
   $('b-channel-open').onclick = () => openLink($('t-channel').value.trim());
   $('b-channel-scan').onclick = () => ctx.scan((t) => openLink(t));
+  $('b-r-copy').onclick = () => {
+    const r = readings.get(current?.read);
+    const o = follows.find((f) => f.n === current?.read)?.o || current?.o || [];
+    $('r-link').value = linkTo({ n: current.read, o: [...new Set([...o, ...(r ? JSON.parse(r.json).mirrors : [])])] });
+    $('r-link').hidden = false;
+    ctx.copyField($('r-link'), $('b-r-copy'));
+  };
   $('b-dl-car').onclick = () => { const r = readings.get(current?.read); if (r) ctx.download(r.car(), 'channel.car'); };
   $('b-dl-record').onclick = () => { const r = readings.get(current?.read); if (r) ctx.download(r.record(), 'record.bin'); };
   $('b-gateway').onclick = () => { $('gateway-warn').hidden = !$('gateway-warn').hidden; };
@@ -1303,5 +1374,22 @@ function wire() {
     const text = $('t-post').value.trim();
     if (!o || !text) return;
     change(o, () => { ch.post(o.i, text, 0); $('t-post').value = ''; });
+  };
+  $('rec-pick').onchange = () => {
+    const at = $('rec-pick').selectedOptions[0];
+    $('rec-link').value = at.value;
+    $('rec-what').value = at.value ? at.textContent.replace(/^▦ /, '') : '';
+  };
+  $('f-rec').onsubmit = (e) => {
+    e.preventDefault();
+    const o = own();
+    const l = linksIn($('rec-link').value)[0];
+    if (!o) return;
+    if (!l) return ctx.error('Paste the link of a channel (#c=…) or board (#B=…).');
+    const what = $('rec-what').value.trim();
+    change(o, () => {
+      ch.post(o.i, `${what ? `${what}\n` : ''}${linkTo(l)}`, 0);
+      for (const id of ['rec-pick', 'rec-link', 'rec-what']) $(id).value = '';
+    });
   };
 }
