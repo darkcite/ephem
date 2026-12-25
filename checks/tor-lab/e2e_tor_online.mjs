@@ -98,6 +98,22 @@ try {
   await r.waitForFunction(() => !document.querySelector('#v-read').hidden && document.querySelector('#r-title')?.textContent === 'Comes and goes', null, { timeout: T });
   check('a tap on the notice opens the channel', true);
 
+  // ---- a link opened before the address can be found: the first two reads find nothing ----
+  const early = await page('early');
+  await early.goto(`${base}/tor.html`);
+  await early.waitForSelector('#v-start:not([hidden])');
+  await early.evaluate(async () => {
+    const { ChannelApp } = await import('./pkg/ephem_tor.js');
+    const real = ChannelApp.prototype.read;
+    let left = 2;
+    ChannelApp.prototype.read = function (...a) { return left-- > 0 ? Promise.reject(new Error('Onion Service not found')) : real.apply(this, a); };
+  });
+  await early.evaluate((f) => { location.hash = f; }, link.slice(link.indexOf('#')));
+  check('a channel that nobody delivers yet: the page says that it keeps trying',
+    await early.waitForFunction(() => /keeps trying/.test(document.querySelector('#r-source')?.textContent), null, { timeout: T }).then(() => true, () => false), await early.textContent('#r-source'));
+  check('…and it is read without a tap',
+    await early.waitForFunction(() => /Verified/.test(document.querySelector('#r-source')?.textContent), null, { timeout: T }).then(() => true, () => false));
+
   // ---- the setting off: no probes, no offline marks ----
   await toSettings(r);
   await r.uncheck('#c-online');

@@ -103,10 +103,13 @@
     <ul>
       <li>En un chat directo con una sola persona, toca <b>📞</b> para una llamada de voz o <b>🎥</b> para una videollamada. La otra persona toca <b>Responder</b>, <b>Responder con cámara</b> o <b>Rechazar</b>. Suena durante 45 segundos, y solo mientras su Ephem está abierto.</li>
       <li>Durante una llamada: <b>Silenciar</b>, <b>Encender cámara</b> o <b>Apagar cámara</b>, <b>Más grande</b> para llenar la ventana, <b>Colgar</b>. Puedes seguir escribiendo en el chat. El micrófono y la cámara solo están encendidos mientras se ve la barra de la llamada.</li>
-      <li>Las llamadas van cifradas de extremo a extremo con claves de tu chat, y nunca pasan por un servidor. No se graba nada.</li>
+      <li>Las llamadas van cifradas de extremo a extremo con claves de tu chat, y van directamente a la otra persona, o por un <a href="#relay">servidor de retransmisión</a> que indicó una de las dos. No se graba nada.</li>
       <li><b>Las llamadas muestran tu dirección IP</b> a la otra persona, igual que el propio modo directo. Con algunas VPN, una llamada puede mostrar tu dirección real aunque los chats no lo hagan. Ephem te pide confirmación una vez, antes de tu primera llamada.</li>
       <li>No hay llamadas en modo Tor, que es demasiado lento para ellas, ni en las salas. Ambas partes necesitan una versión actual de Chrome, Edge, Firefox o Safari. Si se corta la conexión, la llamada termina: vuelve a llamar.</li>
     </ul>
+    <h3 id="intro">Presentar a dos personas</h3>
+    <p>Si ahora mismo chateas con ambas, toca <b>🤝</b> en uno de los chats y elige a la otra persona. Primero se pregunta a cada una, y ve el nombre que usas para la otra. Si ambas tocan <b>Aceptar</b>, se abre un chat entre ellas, sin ti y sin códigos que enviar. Funciona en ambos modos; todas las personas necesitan la versión más reciente de Ephem.</p>
+    <p class="note">Las dos deberían comparar su <b>Código de seguridad</b>. Hasta entonces confían en tu palabra: quien presenta a otras personas podría ponerse en medio. En modo directo, cada una ve la dirección IP de la otra.</p>
     <h3 id="away">Escribir a alguien que no está</h3>
     <p>En modo Tor, toca <b>Conectar</b> junto a un contacto y escribe, aunque no esté en línea. Tus mensajes esperan (🕓) y se envían en cuanto ambas partes estén en línea, minutos u horas después. <strong>Solo existen en tu pestaña abierta</strong>: mantenla abierta. Todavía puedes editarlos o eliminarlos. Si cierras la pestaña, desaparecen, salvo que uses el siguiente ajuste.</p>
     <p id="relays"><b>Para cerrar tu pestaña y que tus mensajes lleguen igualmente,</b> ambas partes activan <b>Ajustes → Los mensajes pueden esperar en relés públicos mientras uno de los dos no está</b>, y luego chatean una vez más para que sus dispositivos intercambien claves. A partir de entonces, lo que le escribes mientras no está también espera, cifrado, en servidores públicos (relés de Nostr). 📮 junto a un mensaje indica que está allí. La otra persona ve “1 mensaje para ti” cuando abre Ephem en modo Tor, y toca <b>Leer ahora</b>.</p>
@@ -182,6 +185,13 @@
       <li>Abre un contacto y compara su número en persona o en una llamada; luego toca <b>Coincide: marcar como verificado</b>.</li>
       <li><b>Restablecer mi tarjeta de contacto</b> hace que todas las tarjetas que compartiste dejen de servir para nuevos primeros contactos. Los contactos que ya tienes siguen funcionando.</li>
     </ul>
+    <h3 id="lock">Código de bloqueo y frase de pánico</h3>
+    <ul>
+      <li><b>Ajustes → Bloqueo de la app</b> cubre la pantalla tras 1, 5, 15 o 60 minutos sin tocarla, o cuando tocas <b>🔒</b>. Debajo, los chats y las llamadas continúan. Ephem pide entonces tu código de bloqueo, también al iniciarse. Detiene a quien coja tu dispositivo, no a un programa que se ejecute en él.</li>
+      <li>Si olvidas el código de bloqueo, la única salida es borrar Ephem del dispositivo. Guarda tu archivo de clave en otro lugar.</li>
+      <li>La <b>Frase de pánico</b> es para el caso de que alguien te obligue a abrir Ephem. Escríbela en lugar de tu frase de contraseña o tu código de bloqueo: <strong>todo lo que Ephem guarda en este dispositivo se borra sin decir nada</strong>, y se abre con identidades nuevas y vacías con los nombres de antes. Solo un archivo de clave guardado en otro lugar recupera las verdaderas.</li>
+      <li>Ephem nunca muestra si hay una frase de pánico. No puede borrar lo que tienen otras personas, tus otros dispositivos ni los archivos descargados, y un experto puede ver que se borró algo.</li>
+    </ul>
   </section>
 
   <section id="channels">
@@ -218,6 +228,7 @@
       <li><b>Exportar copia de seguridad</b> guarda el canal completo. <b>Espejos que avalas</b> es la lista, firmada por ti, de otras direcciones onion que lo sirven.</li>
       <li><b>Permitir que cualquiera lo encuentre al buscar</b> anuncia el título, la descripción y el enlace de tu canal en servidores públicos, a través de Tor, y lo repite cada semana. Al principio está desactivado. Si lo desactivas, se pide a los servidores que eliminen el anuncio, pero pueden quedar copias. Los tablones tienen el mismo ajuste.</li>
       <li id="lookup"><b>Permitir que los seguidores busquen sus direcciones en un directorio público</b> ayuda cuando un enlace es antiguo o cambian tus espejos: los seguidores encuentran entonces las direcciones actuales por sí solos. Al principio está desactivado, porque el directorio es público: quien lo observe puede ver que tu canal existe, aunque no quién eres. Los tablones tienen el mismo ajuste.</li>
+      <li id="tips"><b>Permitir que los lectores te escriban en privado</b>: así cualquiera puede enviarte un mensaje de texto privado a través de Tor, sin nombre. Los lectores encuentran <b>✉ Escribir en privado al propietario</b> encima de tus publicaciones. Desactivado al principio. Tu pestaña tiene que estar abierta, y solo puedes responder mientras la otra persona tenga su página abierta. No se guarda nada: cuando cierras la pestaña, los mensajes desaparecen. Si eres tú quien escribe a un propietario, recuerda que tu estilo y lo que cuentes pueden delatarte.</li>
     </ul>
   </section>
 
@@ -259,6 +270,7 @@
       <dt>Los mensajes pueden esperar en relés públicos mientras uno de los dos no está</dt><dd>Consulta <a href="#relays">más arriba</a>. Desactivado, salvo que lo actives. La línea de debajo dice cuántos relés respondieron en la última consulta.</dd>
       <dt>Avisarme cuando un canal o tablón que sigo vuelva a estar en línea</dt><dd>Comprueba la dirección de su propietario a través de Tor cada 2 minutos mientras está sin conexión. En modo directo, esto empieza cuando abres <b>Siguiendo</b> o <b>Mis canales</b>.</dd>
       <dt>Direcciones en mis códigos</dt><dd>Modo directo: lo que revelan tus códigos. <b>Solo LAN</b> para la misma red, <b>Omitir las direcciones IPv6</b> si tu VPN solo cubre IPv4.</dd>
+      <dt id="relay">Servidor de retransmisión propio</dt><dd>Modo directo. Algunas redes no permiten un camino directo. Si tú o alguien que conoces tiene un servidor TURN, escribe aquí su dirección, nombre de usuario y contraseña: los chats y llamadas nuevos pasan por él cuando nada más funciona. Basta con que lo tenga una de las dos personas. Ve ambas direcciones IP y cuándo habláis, nunca qué. Ephem no tiene ningún servidor así ni propone ninguno.</dd>
       <dt>Conexión a Tor</dt><dd><b>Automática</b> usa el Snowflake del Proyecto Tor. <b>Mis propios puentes</b> admite líneas de puente de Snowflake (de bridges.torproject.org, elige snowflake, o de quien administre el puente). En una página web solo funciona Snowflake. <b>Compartir mis puentes</b> da a tus amistades un enlace con ellos.</dd>
       <dt>Mostrar qué contactos están en línea</dt><dd>Modo Tor. Al comprobar si tus contactos están en línea, su Ephem se entera de que hay alguien que conoce su dirección, no de quién es. Desactívalo si no quieres eso.</dd>
       <dt>Cargar de inmediato las fotos y los mensajes de voz de personas que conozco</dt><dd>Contactos guardados y personas cuyo código de seguridad confirmaste. Desactivado: cada foto y cada mensaje de voz espera a que lo toques.</dd>
@@ -299,7 +311,7 @@
   <section id="trouble">
     <h2>10 · Cuando algo sale mal</h2>
     <dl>
-      <dt>“No hay un camino directo entre tú y la otra persona”</dt><dd>Algunas redes (una VPN, una red de empresa o móvil estricta) no pueden conectarse directamente, y Ephem nunca usa un servidor de retransmisión. Las dos personas tocan <b>Continuar a través de Tor</b>: el chat continúa sin un código nuevo. O prueba con otra red.</dd>
+      <dt>“No hay un camino directo entre tú y la otra persona”</dt><dd>Algunas redes (una VPN, una red de empresa o móvil estricta) no pueden conectarse directamente. Las dos personas tocan <b>Continuar a través de Tor</b>: el chat continúa sin un código nuevo. O prueba con otra red, o con un <a href="#relay">servidor de retransmisión</a> propio.</dd>
       <dt>El modo Tor se queda en “Conectando a Tor a través de Snowflake…”</dt><dd>La primera conexión puede tardar uno o dos minutos. Si no termina nunca, puede que Tor esté bloqueado donde estás: añade tus propias líneas de puente de Snowflake en <b>Ajustes</b>.</dd>
       <dt>“Ephem no pudo iniciarse” o aparece una barra con <b>Actualizar</b></dt><dd>Se publicó una versión nueva. Toca <b>Actualizar</b>. Si no aparece ninguna barra, recarga la página después de un minuto; si eso no ayuda, abre Ephem en una ventana privada. Borrar los datos de este sitio también funciona, pero <strong>elimina las identidades recordadas aquí, tus canales y tus tablones</strong>: hazlo solo si tienes tu archivo de clave y una copia de seguridad del canal.</dd>
       <dt>¿De verdad es esta la app publicada?</dt><dd>El identificador de la compilación está al final de <b>Ajustes</b>. Cualquiera que tenga Python puede comparar el sitio en vivo con el código fuente público, archivo por archivo, y volver a compilarlo: los pasos están en el <a href="https://github.com/darkcite/ephem#check-the-live-app" rel="noreferrer">README del proyecto</a>. La comprobación cubre lo que el sitio sirve a la computadora que la ejecuta.</dd>

@@ -1085,15 +1085,7 @@ impl Draft {
     /// What a Worker solves: `{name, seed, thread, k, kind, effort}` (the page adds a random
     /// starting nonce per Worker).
     pub fn params(&self) -> Result<js_sys::Object, JsValue> {
-        let o = js_sys::Object::new();
-        let set = |k: &str, v: JsValue| js_sys::Reflect::set(&o, &k.into(), &v);
-        set("name", js_sys::Uint8Array::from(self.name.to_bytes().as_slice()).into())?;
-        set("seed", js_sys::Uint8Array::from(&self.info.seed[..]).into())?;
-        set("thread", JsValue::from(self.thread as f64))?;
-        set("k", js_sys::Uint8Array::from(&self.by.key.verifying_key().to_bytes()[..]).into())?;
-        set("kind", JsValue::from(self.kind()))?;
-        set("effort", JsValue::from(self.effort()))?;
-        Ok(o)
+        pow_params(&self.name, &self.info.seed, self.thread, &self.by.key.verifying_key().to_bytes(), self.kind(), self.effort())
     }
 
     #[wasm_bindgen(getter)]
@@ -1164,6 +1156,19 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
         *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
     }
     Some(out)
+}
+
+/// A puzzle as `pow-worker.js` takes it.
+pub(crate) fn pow_params(name: &Cid, seed: &[u8; 32], thread: u64, k: &[u8; 32], kind: u8, effort: u32) -> Result<js_sys::Object, JsValue> {
+    let o = js_sys::Object::new();
+    let set = |k: &str, v: JsValue| js_sys::Reflect::set(&o, &k.into(), &v);
+    set("name", js_sys::Uint8Array::from(name.to_bytes().as_slice()).into())?;
+    set("seed", js_sys::Uint8Array::from(&seed[..]).into())?;
+    set("thread", JsValue::from(thread as f64))?;
+    set("k", js_sys::Uint8Array::from(&k[..]).into())?;
+    set("kind", JsValue::from(kind))?;
+    set("effort", JsValue::from(effort))?;
+    Ok(o)
 }
 
 fn submit(tor: Rc<Tor>, onion: String, req: Vec<u8>) -> js_sys::Promise {

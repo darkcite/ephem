@@ -1266,6 +1266,7 @@ dependencies = [
  "ephem-mail",
  "ephem-pqsig",
  "ephem-proto",
+ "ephem-tip",
  "ephem-tor",
  "futures",
  "futures-rustls",
@@ -1343,6 +1344,20 @@ name = "ephem-snowflake"
 version = "0.1.0"
 dependencies = [
  "tungstenite",
+]
+
+[[package]]
+name = "ephem-tip"
+version = "0.1.0"
+dependencies = [
+ "blake2 0.10.6",
+ "ephem-board",
+ "ephem-channel",
+ "ephem-crypto",
+ "ephem-pqsig",
+ "ephem-proto",
+ "equix",
+ "zeroize",
 ]
 
 [[package]]

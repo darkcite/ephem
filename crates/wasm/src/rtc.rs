@@ -19,12 +19,12 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    MessageEvent, RtcBundlePolicy, RtcConfiguration, RtcDataChannel, RtcDataChannelInit, RtcDataChannelType, RtcIceConnectionState,
-    RtcIceGatheringState, RtcIceServer, RtcIceTransportPolicy, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
+    MessageEvent, RtcBundlePolicy, RtcConfiguration, RtcDataChannel, RtcDataChannelInit, RtcDataChannelType, RtcIceCandidateInit,
+    RtcIceConnectionState, RtcIceGatheringState, RtcIceServer, RtcIceTransportPolicy, RtcOfferOptions, RtcPeerConnection, RtcPeerConnectionIceEvent,
     RtcPeerConnectionState, RtcSdpType, RtcSessionDescriptionInit,
 };
 
-/// Default STUN list (§9.3): two operators. Never TURN (§9.2).
+/// Default STUN list (§9.3): two operators. No relay server is ever built in (§9.2).
 pub const STUN: [&str; 2] = ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"];
 const _: () = {
     let mut i = 0;
@@ -38,7 +38,7 @@ const _: () = {
 /// The most STUN servers a user may set.
 pub const MAX_STUN: usize = 4;
 
-/// The user's STUN list (setup path): `stun:host[:port]` only (never `turn:`, §9.2), each at
+/// The user's STUN list (setup path): `stun:host[:port]` only (`turn:` has a field of its own), each at
 /// most 128 bytes of host characters; empty = the default list. `None` if any entry is invalid.
 pub fn parse_stun(list: &str) -> Option<Vec<String>> {
     let v: Vec<String> = list.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()).map(str::to_owned).collect();
@@ -52,14 +52,45 @@ pub fn parse_stun(list: &str) -> Option<Vec<String>> {
     (v.len() <= MAX_STUN && v.iter().all(valid)).then_some(v)
 }
 
+/// The relay server a user entered (§9.6).
+#[derive(Clone)]
+pub(crate) struct Relay {
+    url: String,
+    user: String,
+    pass: String,
+}
+
+impl Relay {
+    /// `turn:` or `turns:host[:port][?transport=udp|tcp]` with its name and password; `None` if
+    /// that cannot be right.
+    pub fn new(url: &str, user: &str, pass: &str) -> Option<Self> {
+        let rest = url.strip_prefix("turn:").or_else(|| url.strip_prefix("turns:"))?;
+        let host = rest.strip_suffix("?transport=udp").or_else(|| rest.strip_suffix("?transport=tcp")).unwrap_or(rest);
+        let named = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b));
+        let sized = url.len() <= 128 && [user, pass].iter().all(|s| (1..=256).contains(&s.len()));
+        (named && sized).then(|| Self { url: url.to_owned(), user: user.to_owned(), pass: pass.to_owned() })
+    }
+}
+
 /// Gathering for a code (§9.5).
 const GATHER_AFTER_SRFLX_MS: f64 = 1500.0;
 const GATHER_CAP_MS: f64 = 3000.0;
+/// A relay server (§9.6) answers after two round trips, over TLS after more.
+const GATHER_RELAY_CAP_MS: f64 = 6000.0;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum Step {
     Offer,
     Answer,
+}
+
+/// What gathering has found so far (§9.5).
+#[derive(Default)]
+pub(crate) struct Found {
+    /// When the first public address came; 0 = none yet.
+    srflx_at: Cell<f64>,
+    /// The address at our user's relay server (§9.6) is still awaited.
+    relay_due: Cell<bool>,
 }
 
 /// The RTCPeerConnection of one link path. Its callbacks carry the path's link id: once the link
@@ -69,7 +100,11 @@ pub(crate) struct Rtc {
     /// For callbacks and async work spawned from inside a core event (§13 T1).
     weak: Weak<RefCell<Inner>>,
     id: u32,
-    srflx_at: Rc<Cell<f64>>,
+    found: Rc<Found>,
+    /// This connection may use our user's relay server (§9.6).
+    relay: bool,
+    /// Rounds of [`knock`] so far.
+    knocks: Cell<usize>,
     /// Perfect negotiation (§13): an in-band re-offer of ours is in flight.
     making_offer: Cell<bool>,
     restarts: Cell<u32>,
@@ -170,19 +205,28 @@ fn progress(g: &mut Inner, i: usize, n: f64) {
     emit(ev::PROGRESS, n, &[]);
 }
 
-fn build(inner: &Shared, id: u32, privacy: Privacy, srflx_at: Rc<Cell<f64>>) -> Result<Rtc, JsValue> {
-    let srflx = srflx_at.clone();
+fn build(inner: &Shared, id: u32, privacy: Privacy, found: Rc<Found>) -> Result<Rtc, JsValue> {
     let cfg = RtcConfiguration::new();
     let servers = js_sys::Array::new();
+    let mut relay = false;
     if privacy != Privacy::LanOnly {
         // Links start outside any core call, so the state is free to borrow here.
         let g = inner.try_borrow();
         debug_assert!(g.is_ok(), "rtc::build inside a borrow of the state");
-        let stun: Vec<String> = g.map_or_else(|_| STUN.iter().map(|&u| u.to_owned()).collect(), |g| g.stun.clone());
+        let (stun, own): (Vec<String>, Option<Relay>) =
+            g.map_or_else(|_| (STUN.iter().map(|&u| u.to_owned()).collect(), None), |g| (g.stun.clone(), g.relay.clone()));
         for url in &stun {
             let s = RtcIceServer::new();
             s.set_urls_str(url);
             servers.push(&s);
+        }
+        if let Some(r) = own {
+            let s = RtcIceServer::new();
+            s.set_urls_str(&r.url);
+            s.set_username(&r.user);
+            s.set_credential(&r.pass);
+            servers.push(&s);
+            relay = true;
         }
     }
     cfg.set_ice_servers(&servers);
@@ -199,12 +243,14 @@ fn build(inner: &Shared, id: u32, privacy: Privacy, srflx_at: Rc<Cell<f64>>) -> 
 
     let weak = Rc::downgrade(inner);
 
+    let f = found.clone();
     let on_ice = Closure::<dyn FnMut(RtcPeerConnectionIceEvent)>::new(move |e: RtcPeerConnectionIceEvent| {
-        if let Some(c) = e.candidate()
-            && srflx_at.get() == 0.0
-            && c.candidate().contains(" typ srflx")
-        {
-            srflx_at.set(js_sys::Date::now());
+        let Some(c) = e.candidate().map(|c| c.candidate()) else { return };
+        if f.srflx_at.get() == 0.0 && c.contains(" typ srflx") {
+            f.srflx_at.set(js_sys::Date::now());
+        }
+        if c.contains(" typ relay") {
+            f.relay_due.set(false);
         }
     });
     pc.set_onicecandidate(Some(on_ice.as_ref().unchecked_ref()));
@@ -287,7 +333,9 @@ fn build(inner: &Shared, id: u32, privacy: Privacy, srflx_at: Rc<Cell<f64>>) -> 
         pc,
         weak,
         id,
-        srflx_at: srflx,
+        found,
+        relay,
+        knocks: Cell::new(0),
         making_offer: Cell::new(false),
         restarts: Cell::new(0),
         dc,
@@ -314,15 +362,15 @@ pub(crate) fn start(inner: Shared, id: u32, privacy: Privacy, step: Step) {
         }
         return;
     }
-    let srflx_at = Rc::new(Cell::new(0.0));
-    let rtc = match build(&inner, id, privacy, srflx_at.clone()) {
+    let found = Rc::new(Found::default());
+    let rtc = match build(&inner, id, privacy, found.clone()) {
         Ok(r) => r,
         Err(_) => {
             emit_err(ev::ERROR, ErrorCode::BrowserUnsupported);
             return;
         }
     };
-    let pc = rtc.pc.clone();
+    let (pc, relay) = (rtc.pc.clone(), rtc.relay);
     {
         let mut g = inner.borrow_mut();
         let Some(i) = g.find(id) else {
@@ -333,7 +381,7 @@ pub(crate) fn start(inner: Shared, id: u32, privacy: Privacy, step: Step) {
         progress(&mut g, i, 1.0);
     }
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(e) = negotiate(&inner, id, &pc, &srflx_at, step).await {
+        if let Err(e) = negotiate(&inner, id, &pc, &found, relay, step).await {
             fail(&inner, id, e);
         }
     });
@@ -386,23 +434,25 @@ async fn sleep(ms: i32) {
     let _ = JsFuture::from(p).await;
 }
 
-/// Waits for gathering per §9.5: complete, or 1.5 s after the first srflx, capped at 3 s.
-async fn gather(pc: &RtcPeerConnection, srflx_at: &Cell<f64>) {
+/// Waits for gathering per §9.5: complete, or 1.5 s after the first srflx, capped at 3 s. With a relay
+/// server until its address is there too, capped at 6 s.
+async fn gather(pc: &RtcPeerConnection, found: &Found) {
     let start = js_sys::Date::now();
     loop {
         if pc.ice_gathering_state() == RtcIceGatheringState::Complete {
             return;
         }
         let now = js_sys::Date::now();
-        let s = srflx_at.get();
-        if (s > 0.0 && now - s >= GATHER_AFTER_SRFLX_MS) || now - start >= GATHER_CAP_MS {
+        let s = found.srflx_at.get();
+        let enough = (s > 0.0 && now - s >= GATHER_AFTER_SRFLX_MS) || now - start >= GATHER_CAP_MS;
+        if (enough && !found.relay_due.get()) || now - start >= GATHER_RELAY_CAP_MS {
             return;
         }
         sleep(100).await;
     }
 }
 
-async fn negotiate(inner: &Shared, id: u32, pc: &RtcPeerConnection, srflx_at: &Cell<f64>, step: Step) -> Result<(), ErrorCode> {
+async fn negotiate(inner: &Shared, id: u32, pc: &RtcPeerConnection, found: &Found, relay: bool, step: Step) -> Result<(), ErrorCode> {
     let local_ty = match step {
         Step::Offer => RtcSdpType::Offer,
         Step::Answer => {
@@ -416,7 +466,7 @@ async fn negotiate(inner: &Shared, id: u32, pc: &RtcPeerConnection, srflx_at: &C
         Step::Answer => pc.create_answer(),
     })
     .await?;
-    let local_sdp = set_local(pc, local_ty, &local, srflx_at).await?;
+    let local_sdp = set_local(pc, local_ty, &local, found, relay).await?;
 
     // The code is copied out of the session (≤ MAX_CODE_LEN bytes, stack) so the room layer can
     // seal it after the borrow ends.
@@ -447,9 +497,31 @@ async fn negotiate(inner: &Shared, id: u32, pc: &RtcPeerConnection, srflx_at: &C
 /// Seconds between getStats checks while connected.
 const STATS_EVERY_S: u8 = 5;
 
-/// §9.2 point 3 and §18: reads the selected candidate pair of every link. A relay on either side
-/// closes that link with `E_RELAY_REJECTED`; otherwise the pair is reported (PATH) when it
-/// changes. Diagnostics path: runs every few seconds, allocations here are acceptable.
+/// §9.7: while an answer waits to be applied, our router lets the other side in only as long as we keep
+/// sending to it. A browser that has given up on the addresses it got is told them again, under
+/// new labels: it skips those it knows. Setup path, at most once in 15 s per link.
+pub(crate) fn knock(inner: &Shared) {
+    let g = inner.borrow();
+    for l in &g.links {
+        let Some(r) = l.rtc.as_ref() else { continue };
+        let gave_up = matches!(r.pc.ice_connection_state(), RtcIceConnectionState::Disconnected | RtcIceConnectionState::Failed);
+        if !gave_up || !l.sess.awaits_offerer() {
+            continue;
+        }
+        r.knocks.set(r.knocks.get() + 1);
+        l.sess.knock(r.knocks.get(), |c| {
+            let init = RtcIceCandidateInit::new(c);
+            init.set_sdp_mid(Some("0"));
+            // An address the browser does not take is no worse than not knocking.
+            let done = JsFuture::from(r.pc.add_ice_candidate_with_opt_rtc_ice_candidate_init(Some(&init)));
+            wasm_bindgen_futures::spawn_local(async move { drop(done.await) });
+        });
+    }
+}
+
+/// §9.2 point 3 and §18: reads the selected candidate pair of every link. A relay that neither side
+/// entered (§9.6) closes that link with `E_RELAY_REJECTED`; otherwise the pair is reported (PATH,
+/// num 1 = through a relay server) when it changes. Diagnostics path: runs every few seconds, allocations here are acceptable.
 pub(crate) fn check_paths(inner: &Shared) {
     let due: Vec<(RtcPeerConnection, u32)> = {
         let g = inner.borrow();
@@ -475,7 +547,8 @@ pub(crate) fn check_paths(inner: &Shared) {
             let mut g = inner.borrow_mut();
             let Some(i) = g.find(id) else { return };
             g.meta[meta::MEMBER] = g.links[i].member;
-            if relay {
+            let named = g.links[i].sess.peer_relayed() || g.links[i].rtc.as_ref().is_some_and(|r| r.relay);
+            if relay && !named {
                 emit(ev::PATH, 1.0, text.as_bytes());
                 abort(&mut g, i, ErrorCode::RelayRejected);
                 return;
@@ -490,7 +563,7 @@ pub(crate) fn check_paths(inner: &Shared) {
             });
             drop(g);
             if changed {
-                emit(ev::PATH, 0.0, text.as_bytes());
+                emit(ev::PATH, relay as u8 as f64, text.as_bytes());
             }
         });
     }
@@ -552,11 +625,12 @@ fn selected_pair(report: &js_sys::Map) -> Option<(String, bool)> {
 }
 
 /// Sets a created offer/answer as local description, gathers (§9.5) and returns the full SDP.
-async fn set_local(pc: &RtcPeerConnection, ty: RtcSdpType, created: &JsValue, srflx_at: &Cell<f64>) -> Result<String, ErrorCode> {
+async fn set_local(pc: &RtcPeerConnection, ty: RtcSdpType, created: &JsValue, found: &Found, relay: bool) -> Result<String, ErrorCode> {
     let sdp = js_sys::Reflect::get(created, &JsValue::from_str("sdp")).ok().and_then(|v| v.as_string()).ok_or(ErrorCode::IceFailed)?;
-    srflx_at.set(0.0);
+    found.srflx_at.set(0.0);
+    found.relay_due.set(relay);
     wait(pc.set_local_description(&description(ty, &sdp))).await?;
-    gather(pc, srflx_at).await;
+    gather(pc, found).await;
     pc.local_description().map(|d| d.sdp()).ok_or(ErrorCode::IceFailed)
 }
 
@@ -564,7 +638,7 @@ async fn set_local(pc: &RtcPeerConnection, ty: RtcSdpType, created: &JsValue, sr
 /// Our side of an in-band ICE restart (§13 T1): re-offer with new credentials over the channel.
 /// Triggered by a path stuck in `disconnected`, a network change, or the diagnostics button.
 pub(crate) fn restart(inner: Shared, id: u32) {
-    let (pc, srflx) = {
+    let (pc, found, relay) = {
         let mut g = inner.borrow_mut();
         let Some(i) = g.find(id) else { return };
         let l = &g.links[i];
@@ -572,7 +646,7 @@ pub(crate) fn restart(inner: Shared, id: u32) {
             Some(r) if l.sess.state() == State::Connected && !r.making_offer.get() => {
                 r.making_offer.set(true);
                 r.restarts.set(r.restarts.get() + 1);
-                (r.pc.clone(), r.srflx_at.clone())
+                (r.pc.clone(), r.found.clone(), r.relay)
             }
             _ => return,
         }
@@ -582,7 +656,7 @@ pub(crate) fn restart(inner: Shared, id: u32) {
             let opts = RtcOfferOptions::new();
             opts.set_ice_restart(true);
             let offer = wait(pc.create_offer_with_rtc_offer_options(&opts)).await?;
-            let sdp = set_local(&pc, RtcSdpType::Offer, &offer, &srflx).await?;
+            let sdp = set_local(&pc, RtcSdpType::Offer, &offer, &found, relay).await?;
             let mut g = inner.borrow_mut();
             let Some(i) = g.find(id) else { return Ok(()) };
             let now = now_ms();
@@ -602,7 +676,7 @@ pub(crate) fn restart(inner: Shared, id: u32) {
 /// rule for glare: the polite peer (greater `PeerId`) rolls back its own offer, the other ignores
 /// the colliding one.
 async fn handle_signal(inner: &Shared, id: u32, offer: bool, ice: IceParams) -> Result<(), ErrorCode> {
-    let (pc, srflx, desc, polite, colliding) = {
+    let (pc, found, relay, desc, polite, colliding) = {
         let mut g = inner.borrow_mut();
         let Some(i) = g.find(id) else { return Ok(()) };
         let me = g.id.peer_id();
@@ -616,7 +690,7 @@ async fn handle_signal(inner: &Shared, id: u32, offer: bool, ice: IceParams) -> 
         let mut sdp = [0u8; MAX_SDP_LEN];
         let text = sess.render_signal(&ice, offer, &mut sdp)?;
         let ty = if offer { RtcSdpType::Offer } else { RtcSdpType::Answer };
-        (r.pc.clone(), r.srflx_at.clone(), description(ty, text), polite, colliding)
+        (r.pc.clone(), r.found.clone(), r.relay, description(ty, text), polite, colliding)
     };
     if colliding && polite {
         wait(pc.set_local_description(&RtcSessionDescriptionInit::new(RtcSdpType::Rollback))).await?;
@@ -630,7 +704,7 @@ async fn handle_signal(inner: &Shared, id: u32, offer: bool, ice: IceParams) -> 
         return Ok(());
     }
     let answer = wait(pc.create_answer()).await?;
-    let sdp = set_local(&pc, RtcSdpType::Answer, &answer, &srflx).await?;
+    let sdp = set_local(&pc, RtcSdpType::Answer, &answer, &found, relay).await?;
     let mut g = inner.borrow_mut();
     let Some(i) = g.find(id) else { return Ok(()) };
     if colliding && let Some(r) = g.links[i].rtc.as_ref() {

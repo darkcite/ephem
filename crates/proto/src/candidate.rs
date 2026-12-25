@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-//! Packed ICE candidates (§8.4). Only UDP, component 1, `host` and `srflx` are ever carried.
+//! Packed ICE candidates (§8.4): UDP, component 1, `host` and `srflx`, and `relay` from a relay
+//! server that a user entered (§9.6).
 
 use crate::buf::{Buf, Rd};
 use core::fmt::Write;
@@ -15,6 +16,8 @@ pub enum Tag {
     HostMdns = 2,
     SrflxV4 = 3,
     SrflxV6 = 4,
+    RelayV4 = 5,
+    RelayV6 = 6,
 }
 
 impl Tag {
@@ -26,6 +29,8 @@ impl Tag {
             2 => Self::HostMdns,
             3 => Self::SrflxV4,
             4 => Self::SrflxV6,
+            5 => Self::RelayV4,
+            6 => Self::RelayV6,
             _ => return None,
         })
     }
@@ -33,7 +38,7 @@ impl Tag {
     #[inline(always)]
     pub const fn addr_len(self) -> usize {
         match self {
-            Self::HostV4 | Self::SrflxV4 => 4,
+            Self::HostV4 | Self::SrflxV4 | Self::RelayV4 => 4,
             _ => 16,
         }
     }
@@ -43,9 +48,15 @@ impl Tag {
         matches!(self, Self::SrflxV4 | Self::SrflxV6)
     }
 
+    /// An address of a relay server (§9.6).
+    #[inline(always)]
+    pub const fn is_relay(self) -> bool {
+        matches!(self, Self::RelayV4 | Self::RelayV6)
+    }
+
     #[inline(always)]
     pub const fn is_v6(self) -> bool {
-        matches!(self, Self::HostV6 | Self::SrflxV6)
+        matches!(self, Self::HostV6 | Self::SrflxV6 | Self::RelayV6)
     }
 
     #[inline(always)]
@@ -103,22 +114,23 @@ impl CandidateBin {
     }
 
     /// Parses the address/port/type of an SDP `a=candidate` line into a packed candidate.
-    /// `typ` must be `host` or `srflx`; anything else (relay, prflx) is refused (§9.2).
+    /// `typ` must be `host`, `srflx` or `relay`; anything else (prflx) is refused (§9.2).
     pub fn from_sdp_parts(addr: &str, port: &str, typ: &str) -> Option<Self> {
         let port = u16::from_str(port).ok().filter(|p| *p != 0)?;
-        let srflx = match typ {
-            "host" => false,
-            "srflx" => true,
+        let [v4_tag, v6_tag] = match typ {
+            "host" => [Tag::HostV4, Tag::HostV6],
+            "srflx" => [Tag::SrflxV4, Tag::SrflxV6],
+            "relay" => [Tag::RelayV4, Tag::RelayV6],
             _ => return None,
         };
         let mut out = [0u8; 16];
         let tag = if let Ok(v4) = Ipv4Addr::from_str(addr) {
             out[..4].copy_from_slice(&v4.octets());
-            if srflx { Tag::SrflxV4 } else { Tag::HostV4 }
+            v4_tag
         } else if let Ok(v6) = Ipv6Addr::from_str(addr) {
             out = v6.octets();
-            if srflx { Tag::SrflxV6 } else { Tag::HostV6 }
-        } else if !srflx {
+            v6_tag
+        } else if v4_tag == Tag::HostV4 {
             out = parse_mdns(addr)?;
             Tag::HostMdns
         } else {
@@ -130,13 +142,17 @@ impl CandidateBin {
     /// Renders `a=candidate:...` (without line ending) using the RFC 8445 priority formula.
     /// `index` makes the foundation and local preference unique.
     pub fn render_sdp(&self, index: usize, b: &mut Buf<'_>) -> Result<(), ()> {
-        let (typ, pref): (&str, u32) = if self.tag.is_srflx() { ("srflx", 100) } else { ("host", 126) };
+        let (typ, pref): (&str, u32) = match self.tag {
+            Tag::SrflxV4 | Tag::SrflxV6 => ("srflx", 100),
+            Tag::RelayV4 | Tag::RelayV6 => ("relay", 0),
+            _ => ("host", 126),
+        };
         let local_pref = 65535u32 - index as u32;
         let priority = (pref << 24) | (local_pref << 8) | (256 - 1);
         write!(b, "a=candidate:{typ}{index} 1 udp {priority} ").map_err(|_| ())?;
         self.render_addr(b)?;
         write!(b, " {} typ {typ}", self.port).map_err(|_| ())?;
-        if self.tag.is_srflx() {
+        if self.tag.is_srflx() || self.tag.is_relay() {
             write!(b, " raddr 0.0.0.0 rport 0").map_err(|_| ())?;
         }
         Ok(())
@@ -144,11 +160,11 @@ impl CandidateBin {
 
     pub fn render_addr(&self, b: &mut Buf<'_>) -> Result<(), ()> {
         match self.tag {
-            Tag::HostV4 | Tag::SrflxV4 => {
+            Tag::HostV4 | Tag::SrflxV4 | Tag::RelayV4 => {
                 let v4 = Ipv4Addr::new(self.addr[0], self.addr[1], self.addr[2], self.addr[3]);
                 write!(b, "{v4}").map_err(|_| ())
             }
-            Tag::HostV6 | Tag::SrflxV6 => write!(b, "{}", Ipv6Addr::from(self.addr)).map_err(|_| ()),
+            Tag::HostV6 | Tag::SrflxV6 | Tag::RelayV6 => write!(b, "{}", Ipv6Addr::from(self.addr)).map_err(|_| ()),
             Tag::HostMdns => {
                 const HEX: &[u8; 16] = b"0123456789abcdef";
                 let mut s = [0u8; 36];
@@ -239,8 +255,21 @@ mod tests {
     }
 
     #[test]
-    fn refuses_relay_and_bad() {
-        assert!(CandidateBin::from_sdp_parts("1.2.3.4", "1", "relay").is_none());
+    fn relay_is_marked() {
+        let c = CandidateBin::from_sdp_parts("192.0.2.9", "50000", "relay").unwrap();
+        assert!(c.tag == Tag::RelayV4 && c.tag.is_relay() && !c.tag.is_srflx() && !c.tag.is_raw_host());
+        let mut out = [0u8; 128];
+        let mut b = Buf::new(&mut out);
+        c.render_sdp(9, &mut b).unwrap();
+        let n = b.len();
+        assert_eq!(&out[..n], b"a=candidate:relay9 1 udp 16774911 192.0.2.9 50000 typ relay raddr 0.0.0.0 rport 0");
+        assert!(CandidateBin::from_sdp_parts("2001:db8::1", "5", "relay").unwrap().tag.is_v6());
+    }
+
+    #[test]
+    fn refuses_bad() {
+        assert!(CandidateBin::from_sdp_parts("1.2.3.4", "1", "prflx").is_none());
+        assert!(CandidateBin::from_sdp_parts("x.local", "9", "relay").is_none());
         assert!(CandidateBin::from_sdp_parts("1.2.3.4", "0", "host").is_none());
         assert!(CandidateBin::from_sdp_parts("x.local", "9", "host").is_none());
     }

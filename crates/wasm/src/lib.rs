@@ -162,6 +162,8 @@ pub mod ev {
     pub const MAIL: u32 = 39;
     /// About calls without a code (§35), like MAIL.
     pub const RING: u32 = 40;
+    /// An introduction (§37); bytes = what the peer's page wrote. From anybody we chat with.
+    pub const INTRO: u32 = 41;
 }
 
 /// Byte offsets inside the meta block.
@@ -355,6 +357,8 @@ pub(crate) struct Inner {
     scan: Vec<u8>,
     /// STUN servers of direct mode (§9.3): the default list, or the user's own.
     pub(crate) stun: Vec<String>,
+    /// The relay server the user entered (§9.6).
+    pub(crate) relay: Option<rtc::Relay>,
     /// Tor build: arti and our onion service (§28).
     #[cfg(feature = "tor")]
     tor: tor::TorState,
@@ -702,6 +706,7 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
             match kind {
                 rtype::MAIL => ev::MAIL,
                 rtype::RING => ev::RING,
+                rtype::INTRO => ev::INTRO,
                 _ => ev::WAKE,
             },
             0.0,
@@ -979,6 +984,7 @@ impl App {
                 meta: Box::new([0; meta::LEN]),
                 scan: Vec::new(),
                 stun: rtc::STUN.iter().map(|&u| u.to_owned()).collect(),
+                relay: None,
                 #[cfg(feature = "tor")]
                 tor: tor::TorState::default(),
             })),
@@ -997,6 +1003,26 @@ impl App {
     pub fn lock_name(&self) -> String {
         let l = self.inner.borrow().id.peer_id().lock_name();
         String::from_utf8_lossy(&l).into_owned()
+    }
+
+    /// The marks of a lock code and panic passphrase (§38, §39); empty if `salt` is not 16 bytes.
+    /// `pass` is wiped on return.
+    pub fn pass_marks(&self, pass: &mut [u8], salt: &[u8]) -> Vec<u8> {
+        let m = salt.try_into().ok().and_then(|s| keyfile::marks(pass, s).ok()).map_or_else(Vec::new, |m| m.to_vec());
+        pass.fill(0);
+        m
+    }
+
+    /// The label of key file `blob`, which anybody can read; empty if it is not one.
+    pub fn key_label(&self, blob: &[u8]) -> String {
+        keyfile::label(blob).map(|l| String::from_utf8_lossy(l).into_owned()).unwrap_or_default()
+    }
+
+    /// Whether `pass` opens key file `blob`. `pass` is wiped on return.
+    pub fn key_opens(&self, blob: &[u8], pass: &mut [u8]) -> bool {
+        let ok = keyfile::open(blob, pass).is_ok();
+        pass.fill(0);
+        ok
     }
 
     /// Label of the saved identity in use, or empty for a temporary identity.
@@ -1348,7 +1374,7 @@ impl App {
     /// The user's own STUN servers (§9.3, where the defaults are blocked): up to
     /// [`rtc::MAX_STUN`] `stun:host[:port]` URLs, separated by commas, spaces or new lines;
     /// empty = the default list. Used by links started from now on. Returns how many are used, or
-    /// 0 if one is not a valid `stun:` URL (then nothing changes: TURN is never accepted, §9.2).
+    /// 0 if one is not a valid `stun:` URL (then nothing changes).
     pub fn set_stun(&self, list: &str) -> u32 {
         match rtc::parse_stun(list) {
             Some(v) => {
@@ -1434,10 +1460,11 @@ impl App {
         rtc::start(self.inner.clone(), id, privacy, rtc::Step::Offer);
     }
 
-    /// `kind | flags << 8` of a code without applying it (0 if it is not a valid code), so the UI
-    /// can ask before answering an identity-transfer or room invite.
+    /// `kind | flags << 8 | relayed << 16` of a code without applying it (0 if it is not a valid
+    /// code), so the UI can ask before answering an identity-transfer or room invite, or one that
+    /// names a relay server (§9.6).
     pub fn code_info(&self, text: &str) -> u32 {
-        decode_text(text).and_then(|(bin, n)| Code::decode(&bin[..n]).ok()).map_or(0, |c| c.kind as u32 | (c.flags as u32) << 8)
+        decode_text(text).and_then(|(bin, n)| Code::decode(&bin[..n]).ok()).map_or(0, |c| c.kind as u32 | (c.flags as u32) << 8 | (c.ice.relayed() as u32) << 16)
     }
 
     /// Whether the 1:1 chat is an identity transfer (§7.6).
@@ -1797,12 +1824,13 @@ impl App {
         }
     }
 
-    /// A word to the page of the 1:1 peer, a saved contact: record WAKE (§30: where our devices can
-    /// be woken) or MAIL (§34: letters for someone who is away).
+    /// A word to the page of the 1:1 peer: record INTRO (§37: an introduction) or, to a saved contact
+    /// only, WAKE (§30: where our devices can be woken), MAIL (§34: letters for someone who is away)
+    /// or RING (§35: calls without a code).
     pub fn send_note(&self, kind: u8, body: &[u8]) -> u32 {
         let mut g = self.inner.borrow_mut();
         let r = match g.primary().filter(|_| g.room.is_none()) {
-            Some(i) if g.saved.as_ref().is_some_and(|s| s.contacts.get(&g.links[i].sess.remote()).is_some()) => {
+            Some(i) if kind == rtype::INTRO || g.saved.as_ref().is_some_and(|s| s.contacts.get(&g.links[i].sess.remote()).is_some()) => {
                 let now = now_ms();
                 on_link!(g, i, |s, k, _t| s.send_note(now, kind, body, &mut k))
             }
@@ -1810,6 +1838,13 @@ impl App {
         };
         drop(g);
         status(r)
+    }
+
+    /// Whether the person in the selected chat can be introduced to somebody (§37): a connected 1:1
+    /// chat, and a version that knows it.
+    pub fn can_introduce(&self) -> bool {
+        let g = self.inner.borrow();
+        g.room.is_none() && g.primary().map(|i| &g.links[i].sess).is_some_and(|s| s.state() == State::Connected && s.takes_intros())
     }
 
     /// Whether the selected chat can have a call now (§32): 1 yes, 0 no (not a connected direct 1:1
@@ -1834,6 +1869,18 @@ impl App {
         };
         drop(g);
         status(r)
+    }
+
+    /// The user's own relay server (§9.6): `turn:`/`turns:host[:port][?transport=tcp]` with its name
+    /// and password; an empty `url` = none. Used by links started from now on. False if it cannot be
+    /// right (then nothing changes).
+    pub fn set_relay(&self, url: &str, user: &str, pass: &str) -> bool {
+        let r = rtc::Relay::new(url, user, pass);
+        let ok = r.is_some() || url.is_empty();
+        if ok {
+            self.inner.borrow_mut().relay = r;
+        }
+        ok
     }
 
     /// The STUN servers in use, one per line.
@@ -1897,6 +1944,7 @@ impl App {
                 g.reap_unconfirmed(now);
             }
             rtc::check_paths(&self.inner);
+            rtc::knock(&self.inner);
             #[cfg(feature = "tor")]
             {
                 self.redial_lapsed();
@@ -2059,10 +2107,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn own_relay_server() {
+        let ok = |u: &str| rtc::Relay::new(u, "me", "secret").is_some();
+        assert!(ok("turn:relay.example") && ok("turn:192.0.2.1:3478?transport=udp") && ok("turns:[2001:db8::1]:443?transport=tcp"));
+        assert!(!ok("stun:relay.example") && !ok("turn:") && !ok("turn:?transport=tcp") && !ok("turn:a b") && !ok("turn:a?transport=tls"));
+        assert!(rtc::Relay::new("turn:relay.example", "", "secret").is_none() && rtc::Relay::new("turn:relay.example", "me", "").is_none());
+    }
+
+    #[test]
     fn own_stun_servers() {
         assert_eq!(rtc::parse_stun("").unwrap().len(), rtc::STUN.len(), "empty: the defaults");
         assert_eq!(rtc::parse_stun(" stun:a.example:3478,\nstun:[2001:db8::1]:3478 ").unwrap(), ["stun:a.example:3478", "stun:[2001:db8::1]:3478"]);
-        assert!(rtc::parse_stun("turn:relay.example:3478").is_none(), "never TURN");
+        assert!(rtc::parse_stun("turn:relay.example:3478").is_none(), "a relay has a field of its own");
         assert!(rtc::parse_stun("stun:a stun:b stun:c stun:d stun:e").is_none(), "at most 4");
         assert!(rtc::parse_stun("stun:a?transport=tcp").is_none());
         assert!(rtc::parse_stun("stun:").is_none());

@@ -30,32 +30,44 @@ fn key(me: &Identity, peer: &PeerId, context: &[u8]) -> [u8; 32] {
 /// Seals `plain` for `peer`, bound to `context` (e.g. room id ‖ sender idx ‖ receiver idx).
 pub fn seal(me: &Identity, peer: &PeerId, context: &[u8], plain: &[u8]) -> Vec<u8> {
     let mut k = key(me, peer, context);
+    let out = seal_with(&k, context, plain);
+    k.zeroize();
+    out
+}
+
+/// The same with a key both have already.
+pub fn seal_with(k: &[u8; 32], context: &[u8], plain: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; 12];
     crate::random(&mut nonce);
     let mut out = Vec::with_capacity(OVERHEAD + plain.len());
     out.extend_from_slice(&nonce);
     out.extend_from_slice(plain);
-    let tag = ChaCha20Poly1305::new(Key::from_slice(&k))
+    let tag = ChaCha20Poly1305::new(Key::from_slice(k))
         .encrypt_in_place_detached(Nonce::from_slice(&nonce), context, &mut out[12..])
         .expect("in-memory encryption cannot fail");
     out.extend_from_slice(&tag);
-    k.zeroize();
     out
 }
 
 /// Opens a box sealed by `peer` for us with the same `context`; `None` if altered or not for us.
 pub fn open(me: &Identity, peer: &PeerId, context: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let mut k = key(me, peer, context);
+    let out = open_with(&k, context, sealed);
+    k.zeroize();
+    out
+}
+
+/// Opens what [`seal_with`] made with the same key and context.
+pub fn open_with(k: &[u8; 32], context: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     if sealed.len() < OVERHEAD {
         return None;
     }
-    let mut k = key(me, peer, context);
     let (nonce, rest) = sealed.split_at(12);
     let (ct, tag) = rest.split_at(rest.len() - 16);
     let mut plain = ct.to_vec();
-    let ok = ChaCha20Poly1305::new(Key::from_slice(&k))
+    let ok = ChaCha20Poly1305::new(Key::from_slice(k))
         .decrypt_in_place_detached(Nonce::from_slice(nonce), context, &mut plain, Tag::from_slice(tag))
         .is_ok();
-    k.zeroize();
     ok.then_some(plain)
 }
 

@@ -17,7 +17,7 @@ const by = (where, ids) => ids.trim().split(/\s+/).map((id) => [id, where]);
 const COVER = new Map([
   ...by('shell', `b-update b-update-later b-back a:brand a:b-tor b-code t-code b-apply b-scan b-code-close b-scan-cancel
     tab-chats tab-follow tab-own tab-settings b-new i-people b-invite b-go-add b-room b-scan-card a:bigmode go:identity-card go:settings go:language go:about go:erase b-erase
-    t-stun s-lang s-ttl c-notify c-online c-hud b-disp-copy summary:perf summary:disp a:guide a:license a:source
+    t-stun t-relay t-relay-user t-relay-pass s-lang s-ttl c-notify c-online c-hud b-disp-copy summary:perf summary:disp a:guide a:license a:source
     b-follow-new b-own-new b-board-new t-channel b-channel-open b-channel-scan b-card-save b-ch-separate b-cancel`),
   ...by('chat', `b-sas-ok b-sas-bad s-chat-ttl b-info b-leave c-addr b-restart b-composing-x t-msg b-send c-read c-typing b-again`),
   ...by('net', `s-privacy c-v6 .link .copy .share .drop-v6 t-answer b-answer b-scan-answer b-drop b-resume b-scan-resume t-resume b-resume-apply`),
@@ -31,6 +31,9 @@ const COVER = new Map([
   // e2e_wake.mjs and tor-lab/e2e_tor_wake.mjs
   ...by('wake', `c-wake c-wake-name b-wake-test b-wake`),
   ...by('tor-lab/e2e_tor_mail', `c-mail`),
+  ...by('intro', `b-intro b-intro-x b-intro-yes b-intro-no`),
+  ...by('lock', `b-lock i-unlock submit:f-unlock b-forgot s-lock i-lock i-lock2 b-lock-set b-lock-off i-panic i-panic2 b-panic-set b-panic-off`),
+  ...by('tor-lab/e2e_tor_tips', `b-tip t-tip b-tip-send b-tip-end o-tips`),
   ...by('ring', `c-ring b-ring-yes b-ring-no`),
   ...by('tor-lab/e2e_tor_find', `i-find b-find b-find-rest o-find bo-find`),
   ...by('tor-lab/e2e_tor_where', `o-where bo-where`),
@@ -76,7 +79,7 @@ try {
     row('inventory', `${all.length} controls in app/index.html`, 'each is claimed by a test', !missing.length && !stale.length, `missing: ${missing.join(', ') || 'none'}; stale: ${stale.join(', ') || 'none'}`);
     const src = fs.readFileSync(path.join(ROOT, 'app/app.js'), 'utf8');
     const made = [...src.matchAll(/createElement\('(button|input|select|textarea|a)'\)/g)].length;
-    row('inventory', 'controls created by app.js', '8 places: message menu, picker, member Remove, slot Sign in / passphrase / Forget, contact note, download link', made === 8, String(made));
+    row('inventory', 'controls created by app.js', '9 places: whom to introduce, message menu, picker, member Remove, slot Sign in / passphrase / Forget, contact note, download link', made === 9, String(made));
   });
 
   // ---- tabs, header ----
@@ -235,6 +238,21 @@ try {
       const t = await stun(bad);
       row('t-stun', bad, 'refused, not stored', /Not used/.test(t) && await p.evaluate(() => localStorage.getItem('ephem-stun')) === null, t);
     }
+    const relay = async (url, user, pass) => {
+      for (const [id, v] of [['t-relay', url], ['t-relay-user', user], ['t-relay-pass', pass]]) {
+        await p.evaluate(([i, x]) => { document.getElementById(i).value = x; }, [id, v]);
+        await p.dispatchEvent(`#${id}`, 'change');
+      }
+      return p.textContent('#relay-state');
+    };
+    const stored = () => p.evaluate(() => localStorage.getItem('ephem-relay'));
+    row('t-relay', 'empty', 'no name and password asked for', await p.isHidden('#relay-login') && await relay('', '', '') === '');
+    for (const [url, user, pass] of [['turn:relay.example:3478', '', ''], ['turn:relay.example:3478', 'me', ''], ['stun:relay.example:3478', 'me', 'pw'], ['http://relay.example', 'me', 'pw'], ['nonsense', 'me', 'pw']]) {
+      const t = await relay(url, user, pass);
+      row('t-relay t-relay-user t-relay-pass', `${url} ${user} ${pass}`, 'refused, not stored', /Not used yet/.test(t) && await stored() === null, t);
+    }
+    const t3 = await relay('turn:relay.example:3478', 'me', 'pw');
+    row('t-relay t-relay-user t-relay-pass', 'a server with its login', 'used and stored', /go through this server/.test(t3) && /relay\.example/.test(await stored()) && await p.isVisible('#relay-login'), t3);
     const t2 = await stun('stun:one.example:3478, stun:two.example');
     row('t-stun', 'two servers', 'used and stored', /these 2 STUN servers/.test(t2), t2);
     await p.reload();
@@ -242,6 +260,9 @@ try {
     await toSettings(p);
     const kept = await p.evaluate(() => ({ hud: document.querySelector('#c-hud').checked, notify: document.querySelector('#c-notify').checked, online: document.querySelector('#c-online').checked, stun: document.querySelector('#t-stun').value, state: document.querySelector('#stun-state').textContent }));
     row('c-hud c-notify c-online t-stun', 'reload', 'all four kept', kept.hud && kept.notify && kept.online && /two\.example/.test(kept.stun) && /these 2/.test(kept.state), JSON.stringify(kept));
+    row('t-relay t-relay-user t-relay-pass', 'reload', 'kept', await p.inputValue('#t-relay') === 'turn:relay.example:3478' && await p.inputValue('#t-relay-pass') === 'pw' && /go through this server/.test(await p.textContent('#relay-state')));
+    row('t-relay', 'damaged later', 'no longer used, and forgotten', /Not used yet/.test(await relay('turn:', 'me', 'pw')) && await stored() === null);
+    row('t-relay', 'emptied', 'nothing stored', await relay('', '', '') === '' && await stored() === null && await p.isHidden('#relay-login'));
     await p.click('#perf summary');
     await p.uncheck('#c-hud');
     await p.uncheck('#c-notify');

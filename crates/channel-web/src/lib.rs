@@ -27,6 +27,7 @@ mod notice;
 mod pins;
 mod pkarr;
 mod relay;
+mod tip;
 
 pub use boards::{BoardApp, Draft};
 
@@ -126,6 +127,8 @@ struct State {
     seen: pkarr::Seen,
     /// The owners' post-quantum keys (§31).
     pins: Rc<RefCell<pins::Pins>>,
+    /// The private messages to the owner of each own channel (§40).
+    desks: tip::Desks,
     /// Bumped at every identity change (BW-8): work started under another identity (a takeover,
     /// a mirror) checks it after each wait and drops its result.
     pub(crate) generation: u64,
@@ -146,6 +149,7 @@ impl State {
     fn forget_identity(&mut self) {
         self.own.clear();
         self.served.clear();
+        self.desks.clear();
         self.mirrors.clear();
         self.vault = Vault::default();
         self.vault_seq = 0;
@@ -179,6 +183,16 @@ impl State {
             own(s[0]);
             s.iter_mut().for_each(|x| x.fill(0));
         }
+    }
+
+    /// The desk of own channel `ch`, on or off as its description says.
+    fn desk(&mut self, ch: &Channel) {
+        let name = ch.name();
+        let i = self.desks.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
+            self.desks.push((name, Rc::new(RefCell::new(ephem_tip::Desk::new(ch.signer())))));
+            self.desks.len() - 1
+        });
+        self.desks[i].1.borrow_mut().on = ch.manifest.tips;
     }
 
     /// The cell serving channel `name` (updated in place if it is online), holding `h`.
@@ -366,6 +380,7 @@ impl ChannelApp {
                 // Fresh enough: keep serving the stored record and blocks as they are.
                 drop(st);
                 let mut st = self.st.borrow_mut();
+                st.desk(&ch);
                 let hosted = st.cell(&ch.name(), Hosted::new(ch.name(), root, record.to_vec(), blocks, Served::Owner));
                 st.own.retain(|o| o.index != index);
                 st.own.push(Own { index, ch, record: record.to_vec(), hosted });
@@ -382,6 +397,7 @@ impl ChannelApp {
         let (root, blocks) = ch.build(now);
         let record = ch.record(&root, now);
         let mut st = self.st.borrow_mut();
+        st.desk(&ch);
         let hosted = Hosted::owned(root.clone(), record.clone(), blocks, &ch.view(&root, now));
         // The onion serving the channel keeps the same `Hosted` cell: update it in place.
         match st.own.iter_mut().find(|o| o.index == index) {
@@ -487,7 +503,8 @@ impl ChannelApp {
         onion_seed.fill(0);
         let svc = Rc::new(svc.map_err(err)?);
         let onion = svc.onion().to_owned();
-        wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), hosted.clone()));
+        let desk = self.st.borrow().desks.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone());
+        wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), hosted.clone(), desk));
         self.st.borrow_mut().served.push(Online { name, onion: onion.clone(), hosted, _svc: svc });
         Ok(onion)
     }
@@ -1003,7 +1020,7 @@ impl ChannelApp {
         let svc = Rc::new(tor.launch(&nick, &seed, true).map_err(err)?);
         let onion = svc.onion().to_owned();
         let hosted = Rc::new(RefCell::new(hosted));
-        wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), hosted.clone()));
+        wasm_bindgen_futures::spawn_local(serve_loop(Rc::downgrade(&svc), hosted.clone(), None));
         self.st.borrow_mut().mirrors.push(Mirror { name, onion: onion.clone(), hosted, seq: std::cell::Cell::new(reading.seq), _svc: svc });
         Ok(onion)
     }
@@ -1236,24 +1253,26 @@ async fn http_get(tor: &Tor, onion: &str, path: &str, circuits: Circuits) -> Res
     w.write_all(&gateway::get(onion, path)).await.map_err(|e| e.to_string())?;
     w.flush().await.map_err(|e| e.to_string())?;
     let mut resp = Vec::new();
+    read_response(&mut r, &mut resp, gateway::MAX_RESPONSE).await?;
+    gateway::parse_response(&resp).map(|b| (b.to_vec(), circuits)).map_err(|e| format!("{e:?}"))
+}
+
+/// Reads until the response is complete (a body of at most `cap` bytes); an end of stream after that
+/// is not an error.
+async fn read_response(r: &mut (impl futures::AsyncRead + Unpin), resp: &mut Vec<u8>, cap: usize) -> Result<(), String> {
     let mut buf = vec![0u8; 16 * 1024];
-    // Until the response is complete; an end of stream after that is not an error.
-    while !gateway::complete(&resp) {
+    while !gateway::complete(resp) {
         let n = match r.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => n,
-            Err(e) if gateway::complete(&resp) => {
-                tracing::debug!("channel: stream ended after the response: {e}");
-                break;
-            }
             Err(e) => return Err(e.to_string()),
         };
-        if resp.len() + n > gateway::MAX_RESPONSE + gateway::MAX_HEAD {
+        if resp.len() + n > cap + gateway::MAX_HEAD {
             return Err("response too large".into());
         }
         resp.extend_from_slice(&buf[..n]);
     }
-    gateway::parse_response(&resp).map(|b| (b.to_vec(), circuits)).map_err(|e| format!("{e:?}"))
+    Ok(())
 }
 
 async fn fetch_channel(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, pin: Option<&ephem_pqsig::Pin>, circuits: Circuits) -> Result<Reading, String> {
@@ -1278,15 +1297,15 @@ const MAX_SERVING: u32 = 16;
 const SERVE_TIMEOUT_MS: u32 = 60_000;
 
 /// Serves until the service is dropped (its owner stopped writing here, §D.11.3 step 5).
-async fn serve_loop(svc: std::rc::Weak<Service>, hosted: Rc<RefCell<Hosted>>) {
+async fn serve_loop(svc: std::rc::Weak<Service>, hosted: Rc<RefCell<Hosted>>, desk: Option<Rc<RefCell<ephem_tip::Desk>>>) {
     let serving = Rc::new(std::cell::Cell::new(0u32));
     while let Some(s) = svc.upgrade() {
         match s.try_accept() {
             Some(stream) if serving.get() < MAX_SERVING => {
                 serving.set(serving.get() + 1);
-                let (hosted, serving) = (hosted.clone(), serving.clone());
+                let (hosted, desk, serving) = (hosted.clone(), desk.clone(), serving.clone());
                 wasm_bindgen_futures::spawn_local(async move {
-                    if with_timeout(SERVE_TIMEOUT_MS, serve_one(stream, hosted)).await.is_err() {
+                    if with_timeout(SERVE_TIMEOUT_MS, serve_one(stream, hosted, desk)).await.is_err() {
                         tracing::info!("channel: a request took too long; dropped");
                     }
                     serving.set(serving.get() - 1);
@@ -1302,7 +1321,7 @@ async fn serve_loop(svc: std::rc::Weak<Service>, hosted: Rc<RefCell<Hosted>>) {
 }
 
 /// One request per stream (`Connection: close`).
-async fn serve_one(s: DataStream, hosted: Rc<RefCell<Hosted>>) -> Result<(), String> {
+async fn serve_one(s: DataStream, hosted: Rc<RefCell<Hosted>>, desk: Option<Rc<RefCell<ephem_tip::Desk>>>) -> Result<(), String> {
     let (mut r, mut w) = s.split();
     let head = with_timeout(REQUEST_TIMEOUT_MS, async {
         let mut head = Vec::with_capacity(512);
@@ -1314,10 +1333,20 @@ async fn serve_one(s: DataStream, hosted: Rc<RefCell<Hosted>>) -> Result<(), Str
             }
             head.extend_from_slice(&buf[..n]);
         }
-        Ok(head)
+        // A message for the owner has a body.
+        let end = head.windows(4).position(|w| w == b"\r\n\r\n").map_or(head.len(), |i| i + 4);
+        let want = desk.as_ref().and_then(|_| tip::wanted(&head[..end])).filter(|n| *n <= ephem_tip::MAX_REQUEST);
+        while want.is_some_and(|n| head.len() < end + n) {
+            let n = r.read(&mut buf).await.map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("closed".to_owned());
+            }
+            head.extend_from_slice(&buf[..n]);
+        }
+        Ok((head, want.map(|n| end..end + n)))
     })
     .await;
-    let head = match head {
+    let (head, body) = match head {
         Ok(h) => h,
         Err(e) => {
             tracing::info!("channel: a request was not read: {e}");
@@ -1325,7 +1354,10 @@ async fn serve_one(s: DataStream, hosted: Rc<RefCell<Hosted>>) -> Result<(), Str
         }
     };
     // The borrow ends here: the response is shared, so the channel may change while it is written.
-    let resp = gateway::respond(&head, &hosted.borrow());
+    let resp = match (&desk, body) {
+        (Some(d), Some(body)) => Rc::from(tip::respond(d, &hosted.borrow().name, &head[body])),
+        _ => gateway::respond(&head, &hosted.borrow()),
+    };
     tracing::debug!("channel: served {} bytes", resp.len());
     let _ = w.write_all(&resp).await;
     let _ = w.flush().await;

@@ -64,6 +64,15 @@ fn derive(pass: &[u8], salt: &[u8; 16], m_mib: u16, t: u8, p: u8) -> Result<Zero
     Ok(key)
 }
 
+/// What is kept of a lock code or panic passphrase (§38, §39): 64 bytes that cost a guess as much as a
+/// key file does; one half stands for each use.
+pub fn marks(pass: &[u8], salt: &[u8; 16]) -> Result<[u8; 64], ErrorCode> {
+    let params = Params::new(M_MIB as u32 * 1024, T_COST as u32, P_COST as u32, Some(64)).map_err(|_| ErrorCode::NotPermitted)?;
+    let mut out = [0u8; 64];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(pass, salt, &mut out).map_err(|_| ErrorCode::NotPermitted)?;
+    Ok(out)
+}
+
 /// Derives the file key for a new save (fresh salt). Checks the passphrase policy.
 pub fn new_key(pass: &[u8]) -> Result<(Zeroizing<[u8; 32]>, [u8; 16]), ErrorCode> {
     if core::str::from_utf8(pass).map_or(0, |s| s.chars().count()) < MIN_PASSPHRASE {

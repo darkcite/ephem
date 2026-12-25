@@ -103,10 +103,13 @@
     <ul>
       <li>Tippe in einem direkten Chat mit einer Person auf <b>📞</b> für einen Sprachanruf oder auf <b>🎥</b> für einen Videoanruf. Die andere Person tippt auf <b>Annehmen</b>, <b>Mit Kamera annehmen</b> oder <b>Ablehnen</b>. Es klingelt 45 Sekunden lang, und nur, solange Ephem dort offen ist.</li>
       <li>Während eines Anrufs: <b>Stumm</b>, <b>Kamera an</b> oder <b>Kamera aus</b>, <b>Größer</b>, um das Fenster zu füllen, <b>Auflegen</b>. Du kannst im Chat weiterschreiben. Mikrofon und Kamera sind nur an, solange die Anrufleiste zu sehen ist.</li>
-      <li>Anrufe sind Ende-zu-Ende-verschlüsselt, mit Schlüsseln aus eurem Chat, und laufen nie über einen Server. Nichts wird aufgezeichnet.</li>
+      <li>Anrufe sind Ende-zu-Ende-verschlüsselt, mit Schlüsseln aus eurem Chat, und gehen direkt zur anderen Person oder über einen <a href="#relay">Relay-Server</a>, den einer von euch eingetragen hat. Nichts wird aufgezeichnet.</li>
       <li><b>Bei Anrufen sieht die andere Person deine IP-Adresse</b>, wie im Direktmodus überhaupt. Bei manchen VPNs kann ein Anruf deine echte Adresse zeigen, auch wenn Chats das nicht tun. Ephem fragt dich einmal vor deinem ersten Anruf.</li>
       <li>Im Tor-Modus gibt es keine Anrufe, denn er ist zu langsam dafür, und in Räumen auch nicht. Ihr braucht beide ein aktuelles Chrome, Edge, Firefox oder Safari. Wenn die Verbindung abbricht, endet der Anruf: Ruf noch einmal an.</li>
     </ul>
+    <h3 id="intro">Zwei Personen miteinander bekannt machen</h3>
+    <p>Wenn du gerade mit beiden chattest, tippe in einem der Chats auf <b>🤝</b> und wähle die andere Person. Beide werden zuerst gefragt und sehen den Namen, den du für die andere Person benutzt. Tippen beide auf <b>Zustimmen</b>, öffnet sich ein Chat zwischen ihnen, ohne dich und ohne Codes, die man herumschicken müsste. Das geht in beiden Modi; alle brauchen die neueste Version von Ephem.</p>
+    <p class="note">Die beiden sollten ihren <b>Sicherheitscode</b> vergleichen. Bis dahin verlassen sie sich auf dein Wort: Wer Leute bekannt macht, könnte sich selbst dazwischensetzen. Im Direktmodus sehen sie die IP-Adresse des anderen.</p>
     <h3 id="away">Jemandem schreiben, der gerade weg ist</h3>
     <p>Tippe im Tor-Modus neben einem Kontakt auf <b>Verbinden</b> und schreib, auch wenn er offline ist. Deine Nachrichten warten (🕓) und werden gesendet, sobald ihr beide online seid, Minuten oder Stunden später. <strong>Sie existieren nur in deinem offenen Tab</strong>: Lass ihn offen. Du kannst sie noch bearbeiten oder löschen. Wenn du den Tab schließt, sind sie weg, außer du nutzt die nächste Einstellung.</p>
     <p id="relays"><b>Damit du deinen Tab schließen kannst und deine Nachrichten trotzdem ankommen,</b> schaltet ihr beide <b>Einstellungen → Nachrichten dürfen auf öffentlichen Relays warten, solange einer von uns weg ist</b> ein und chattet dann noch einmal, damit eure Geräte Schlüssel austauschen. Von da an wartet das, was du der anderen Person schreibst, während sie weg ist, auch auf öffentlichen Servern (Nostr-Relays), verschlüsselt. 📮 neben einer Nachricht sagt, dass sie dort liegt. Die andere Person sieht „1 Nachricht für dich hinterlassen“, wenn sie Ephem im Tor-Modus öffnet, und tippt auf <b>Lesen</b>.</p>
@@ -182,6 +185,13 @@
       <li>Öffne einen Kontakt, vergleiche seine Zahl persönlich oder in einem Anruf und tippe dann auf <b>Stimmt überein: als verifiziert markieren</b>.</li>
       <li><b>Meine Kontaktkarte zurücksetzen</b> macht jede Karte, die du geteilt hast, für neue erste Kontakte unbrauchbar. Kontakte, die du schon hast, funktionieren weiter.</li>
     </ul>
+    <h3 id="lock">Sperrcode und Notfall-Passphrase</h3>
+    <ul>
+      <li><b>Einstellungen → App-Sperre</b> verdeckt den Bildschirm nach 1, 5, 15 oder 60 Minuten ohne Berührung oder wenn du auf <b>🔒</b> tippst. Chats und Anrufe laufen darunter weiter. Ephem fragt dann nach deinem Sperrcode, auch beim Start. Das hält jemanden auf, der dein Gerät in die Hand nimmt, aber kein Programm, das darauf läuft.</li>
+      <li>Wenn du den Sperrcode vergisst, geht es nur weiter, indem du Ephem von diesem Gerät löschst. Bewahre deine Schlüsseldatei anderswo auf.</li>
+      <li>Die <b>Notfall-Passphrase</b> ist für den Fall, dass dich jemand zwingt, Ephem zu öffnen. Gib sie statt deiner Passphrase oder deines Sperrcodes ein: <strong>Alles, was Ephem auf diesem Gerät aufbewahrt, wird ohne ein Wort gelöscht</strong>, und es öffnet sich mit neuen, leeren Identitäten unter den alten Namen. Nur eine anderswo aufbewahrte Schlüsseldatei bringt die echten zurück.</li>
+      <li>Ephem zeigt nie an, ob eine Notfall-Passphrase festgelegt ist. Was andere haben, deine anderen Geräte und heruntergeladene Dateien kann sie nicht löschen, und Fachleute können sehen, dass etwas gelöscht wurde.</li>
+    </ul>
   </section>
 
   <section id="channels">
@@ -218,6 +228,7 @@
       <li><b>Backup exportieren</b> speichert den ganzen Kanal. <b>Spiegel, für die du bürgst</b> listet andere Onions auf, die ihn bereitstellen, von dir signiert.</li>
       <li><b>Über die Suche für alle auffindbar machen</b> kündigt Titel, Beschreibung und Link deines Kanals über Tor auf öffentlichen Servern an, jede Woche neu. Zunächst aus. Wenn du es ausschaltest, werden die Server gebeten, die Ankündigung zu löschen, aber Kopien können bleiben. Boards haben dieselbe Einstellung.</li>
       <li id="lookup"><b>Follower dürfen seine Adressen in einem öffentlichen Verzeichnis nachschlagen</b> hilft, wenn ein Link alt ist oder deine Spiegel sich ändern: Follower finden die aktuellen Adressen dann von selbst. Zunächst aus, weil das Verzeichnis öffentlich ist: Wer es beobachtet, kann sehen, dass es deinen Kanal gibt, aber nicht, wer du bist. Boards haben dieselbe Einstellung.</li>
+      <li id="tips"><b>Lesern erlauben, dir privat zu schreiben</b>: Damit kann dir jeder über Tor eine private Textnachricht schicken, ohne Namen. Leser finden <b>✉ Privat an den Inhaber schreiben</b> über deinen Beiträgen. Anfangs aus. Dein Tab muss offen sein, und du kannst nur antworten, solange die andere Person ihre Seite offen hat. Nichts wird gespeichert: Wenn du den Tab schließt, sind die Nachrichten weg. Wenn du selbst einem Inhaber schreibst, denk daran, dass dein Stil und was du erzählst dich verraten können.</li>
     </ul>
   </section>
 
@@ -259,6 +270,7 @@
       <dt>Nachrichten dürfen auf öffentlichen Relays warten, solange einer von uns weg ist</dt><dd>Siehe <a href="#relays">oben</a>. Aus, solange du es nicht einschaltest. Die Zeile darunter sagt, wie viele Relays beim letzten Nachsehen geantwortet haben.</dd>
       <dt>Bescheid geben, wenn ein Kanal oder Board, dem ich folge, wieder online ist</dt><dd>Prüft die Adresse des Besitzers alle 2 Minuten über Tor, solange der Kanal oder das Board offline ist. Im Direktmodus beginnt das, sobald du <b>Gefolgt</b> oder <b>Meine Kanäle</b> öffnest.</dd>
       <dt>Adressen in meinen Codes</dt><dd>Direktmodus: was deine Codes verraten. <b>Nur LAN</b> für dasselbe Netzwerk, <b>IPv6-Adressen weglassen</b>, wenn dein VPN nur IPv4 abdeckt.</dd>
+      <dt id="relay">Eigener Relay-Server</dt><dd>Direktmodus. Manche Netzwerke lassen keinen direkten Weg zu. Wenn du oder jemand, den du kennst, einen TURN-Server betreibt, trage hier Adresse, Benutzernamen und Passwort ein: Neue Chats und Anrufe laufen dann darüber, wenn nichts anderes geht. Es genügt, wenn einer von euch einen hat. Er sieht beide IP-Adressen und wann ihr sprecht, nie was. Ephem hat keinen solchen Server und nennt keinen.</dd>
       <dt>Tor-Verbindung</dt><dd><b>Automatisch</b> nutzt das Snowflake des Tor Project. Unter <b>Meine eigenen Brücken</b> trägst du Snowflake-Brückenzeilen ein (von bridges.torproject.org, wähle snowflake, oder von dem, der die Brücke betreibt). In einer Webseite funktioniert nur Snowflake. Mit <b>Meine Brücken teilen</b> gibst du Freunden einen Link, der sie enthält.</dd>
       <dt>Anzeigen, welche Kontakte online sind</dt><dd>Tor-Modus. Wenn Ephem nach deinen Kontakten schaut, erfährt deren Ephem, dass jemand da ist, der ihre Adresse kennt, aber nicht, wer. Schalte es aus, wenn du das nicht willst.</dd>
       <dt>Fotos und Sprachnachrichten von Personen, die ich kenne, sofort laden</dt><dd>Gespeicherte Kontakte und Personen, deren Sicherheitscode du bestätigt hast. Aus: Jedes Foto und jede Sprachnachricht wartet auf ein Antippen.</dd>
@@ -299,7 +311,7 @@
   <section id="trouble">
     <h2>10 · Wenn etwas nicht klappt</h2>
     <dl>
-      <dt>„Kein direkter Weg zwischen dir und deinem Gegenüber“</dt><dd>Manche Netzwerke (ein VPN, ein strenges Firmen- oder Mobilfunknetz) können sich nicht direkt verbinden, und Ephem benutzt nie ein Relay. Tippt beide auf <b>Über Tor fortfahren</b>: Der Chat geht ohne neuen Code weiter. Oder versuche ein anderes Netzwerk.</dd>
+      <dt>„Kein direkter Weg zwischen dir und deinem Gegenüber“</dt><dd>Manche Netzwerke (ein VPN, ein strenges Firmen- oder Mobilfunknetz) können sich nicht direkt verbinden. Tippt beide auf <b>Über Tor fortfahren</b>: Der Chat geht ohne neuen Code weiter. Oder versuche ein anderes Netzwerk oder einen eigenen <a href="#relay">Relay-Server</a>.</dd>
       <dt>Der Tor-Modus bleibt bei „Verbindung zu Tor über Snowflake…“ stehen</dt><dd>Die erste Verbindung kann ein bis zwei Minuten dauern. Wenn sie nie fertig wird, ist Tor bei dir vielleicht blockiert: Trage unter <b>Einstellungen</b> eigene Snowflake-Brückenzeilen ein.</dd>
       <dt>„Ephem konnte nicht starten“, oder eine Leiste mit <b>Aktualisieren</b> erscheint</dt><dd>Eine neue Version wurde veröffentlicht. Tippe auf <b>Aktualisieren</b>. Wenn keine Leiste erscheint, lade die Seite nach einer Minute neu; hilft das nicht, öffne Ephem in einem privaten Fenster. Die Daten dieser Website zu löschen funktioniert auch, aber es <strong>löscht die hier gemerkten Identitäten, deine Kanäle und deine Boards</strong>: Tu das nur, wenn du deine Schlüsseldatei und ein Kanal-Backup hast.</dd>
       <dt>Ist das wirklich die veröffentlichte App?</dt><dd>Die Build-Kennung steht ganz unten in den <b>Einstellungen</b>. Jeder mit Python kann die laufende Website Datei für Datei mit dem öffentlichen Quellcode vergleichen und sie selbst neu bauen: Die Schritte stehen im <a href="https://github.com/darkcite/ephem#check-the-live-app" rel="noreferrer">README des Projekts</a>. Die Prüfung umfasst das, was die Website an den Computer ausliefert, auf dem die Prüfung läuft.</dd>

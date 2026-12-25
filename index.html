@@ -40,7 +40,7 @@
       <ul>
         <li>Chats and rooms of up to 16 people, end-to-end encrypted (Noise), with replies, edits, reactions, read receipts, self-destructing messages, photos, voice messages and files.</li>
         <li>Voice and video calls between two people in direct mode, encrypted with keys from your chat.</li>
-        <li>Direct mode: browser to browser, never through a relay. Tor mode: onion service to onion service, so nobody sees anyone's IP address.</li>
+        <li>Direct mode: browser to browser. Tor mode: onion service to onion service, so nobody sees anyone's IP address.</li>
         <li>No chat history anywhere: close the tab and your chats are gone. Only your identity and contacts can be kept, and only in a key file encrypted with your passphrase.</li>
         <li>Public channels: you post, anyone with the link reads. A channel is served from your tab through Tor and verified by every reader; followers can mirror it.</li>
         <li>Boards: text only, anyone with the link posts anonymously after a small proof of work. You host one from your tab, with helpers you choose, reports and blocked words.</li>
@@ -55,7 +55,7 @@
       <ul>
         <li>In direct mode your peer can see your IP address, and so can the STUN servers used to find a path (Google, Cloudflare). Use Tor mode, or a VPN, to hide it.</li>
         <li>It cannot deliver to someone who is offline: messages travel only while both tabs are open (in Tor mode two contacts can choose to let encrypted text wait at public relays), and a channel is online only while its owner or a mirror has it open.</li>
-        <li>It cannot connect every pair of networks directly; then it says so instead of silently using a relay. Tor mode is slower (0.5–2 s per message; files up to 10 MB).</li>
+        <li>It cannot connect every pair of networks directly; then it says so instead of silently using a relay. You can continue through Tor, or enter a relay server of your own. Tor mode is slower (0.5–2 s per message; files up to 10 MB).</li>
         <li>It cannot stop a peer from copying what you send, and channel posts are public and permanent: followers may keep copies.</li>
         <li>It cannot protect you from a compromised device, browser or extension, and you trust the code this site serves.</li>
       </ul>

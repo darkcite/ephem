@@ -21,6 +21,9 @@ import * as device from './device.js';
 import * as wake from './wake.js';
 import * as mail from './mail.js';
 import * as ring from './ring.js';
+import * as intro from './intro.js';
+import * as lock from './lock.js';
+import * as tips from './tips.js';
 import * as sites from './sites.js';
 import * as voice from './voice.js';
 import * as call from './call.js';
@@ -37,7 +40,7 @@ let App, qr_svg_path, photo_info, audio_info, mod;
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
   REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
-  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38, MAIL: 39, RING: 40 };
+  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38, MAIL: 39, RING: 40, INTRO: 41 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
@@ -66,10 +69,10 @@ const MESSAGES = {
   E_PROTOCOL_MISMATCH: L('You and your peer run different versions of Ephem. Both of you: reload the page and tap Update if it is offered, then try again.'),
   E_CRYPTO_FAILED: L('The encrypted handshake failed. The codes may have been altered.'),
   E_SAS_REJECTED: L('You reported that the safety codes differ. The chat was closed: the exchange may have been intercepted.'),
-  E_NO_DIRECT_PATH: L('No direct path between you and your peer. Ephem never uses a relay. Common causes: a VPN such as WARP, or strict NATs on both sides. Try another network (e.g. mobile data), or LAN only on the same Wi-Fi.'),
+  E_NO_DIRECT_PATH: L('No direct path between you and your peer. Common causes: a VPN such as WARP, or a strict router or mobile network on either side. Try another network, LAN only on the same Wi-Fi, or your own relay server (Settings).'),
   E_ICE_FAILED: L('The direct connection was lost.'),
   E_TOR_UNAVAILABLE: L('Tor is not reachable from here (the Snowflake broker may be blocked on this network: try your own bridges in the settings). Tor mode never falls back to a direct connection.'),
-  E_RELAY_REJECTED: L('The connection went through a relay, which Ephem does not allow. The chat was closed.'),
+  E_RELAY_REJECTED: L('The connection went through a relay server that neither of you entered. The chat was closed.'),
   E_PEER_OFFLINE: L('Your peer left the chat. Nothing was stored.'),
   E_MESSAGE_TOO_LARGE: L('Message too long (max 4096 bytes).'),
   E_BACKPRESSURE: L('Too many messages are waiting for your peer. Wait until they reconnect.'),
@@ -93,6 +96,8 @@ const ROOM_MESSAGES = { E_PEER_OFFLINE: 'E_ROOM_DISPOSED', E_NOT_PERMITTED: L('Y
 
 const $ = (id) => document.getElementById(id);
 const dec = new TextDecoder();
+/** Nobody can see what is on the page: another tab or program is in front, or the lock. */
+const unseen = () => document.hidden || lock.locked();
 const enc = new TextEncoder();
 let wasm, app;
 let metaPtr = 0;               // event side-channel block (never moves: boxed at start)
@@ -142,6 +147,7 @@ class Chat {
     this.readSent = 0;
     this.typingTimer = 0;
     this.pathText = '';
+    this.relayed = new Set(); // whose path goes through a relay server (§9.6)
     this.lan = false;             // the invite was for the local network only
     this.lost = false;            // the path is gone; a reconnect may bring it back
     this.calling = false;         // a contact we call and have never reached: messages wait (§13.6)
@@ -254,6 +260,7 @@ function home() {
 function closeChat(c) {
   call.drop(c);
   ring.done(c);
+  intro.done(c);
   device.over(c, L('The chat was closed on your other device.'));
   files.clear(c);
   gone.set(c.id, Date.now());
@@ -355,7 +362,7 @@ function renderList() {
 // the OS notification store).
 const notifyOn = () => { try { return localStorage.getItem('ephem-notify') === '1'; } catch { return false; } };
 function notify(title) {
-  if (!notifyOn() || !document.hidden || !('Notification' in globalThis) || Notification.permission !== 'granted') return;
+  if (!notifyOn() || !unseen() || !('Notification' in globalThis) || Notification.permission !== 'granted') return;
   // Through the service worker: Android has no `new Notification()`. `renotify`: a second message
   // rings again although it replaces the first notification.
   const o = { tag: 'ephem', renotify: true, silent: false, icon: 'icons/icon-192.png' };
@@ -555,7 +562,7 @@ function addMessage(c, sender, seq, body, ttl, reply) {
   if (!mine && (!c.room || ttl)) io.observe(li);
   if (mine && c.room) roomTick(c, m);
   c.at = Date.now();
-  if (!mine && !c.remote && (!onScreen(c) || document.hidden)) {
+  if (!mine && !c.remote && (!onScreen(c) || unseen())) {
     if (!onScreen(c)) {
       c.unread++;
       noticeMessage(c, c.room ? L`${c.nameOf(sender)} in ${c.title}` : c.title);
@@ -762,7 +769,7 @@ function deleteMessage(c, m, moderate) {
 
 // Read receipts: a message counts as read when it is on screen and the page is visible (§11.7).
 function flushRead(c) {
-  if (!c || c !== shown || document.hidden || !c.visibleTheirs.size || device.unattended()) return;
+  if (!c || c !== shown || unseen() || !c.visibleTheirs.size || device.unattended()) return;
   let max = 0;
   for (const m of c.visibleTheirs) {
     if (c.room || m.old) {
@@ -854,7 +861,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         break;
       }
       c.codeExpires = num === 1 || num === 3 || num === 5 ? Date.now() + Number($('s-ttl').value) * 1000 : 0;
-      if (ring.code(c, num, code)) break;
+      if (ring.code(c, num, code) || intro.code(c, num, code)) break;
       if (num <= 2 || num === 5) showCode(c, num, code);
       else showResumeCode(c, num, code);
       later(() => renderExposure(c));
@@ -897,7 +904,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       const handle = dec.decode(b.subarray(36));
       if (!c.room) c.peerHex = Array.from(b.subarray(4, 36), (x) => x.toString(16).padStart(2, '0')).join('');
       const { peerHex } = c;
-      later(() => ring.done(c, peerHex));
+      later(() => { ring.done(c, peerHex); intro.done(c, peerHex); });
       c.peerNick = '';
       if (c.transferring) {
         later(() => showTransfer(c, digits, emoji));
@@ -988,6 +995,11 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     case EV.RING: {
       const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
       later(() => ring.heard(c, told));
+      break;
+    }
+    case EV.INTRO: {
+      const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
+      later(() => intro.heard(c, told));
       break;
     }
     case EV.REACTION: {
@@ -1085,6 +1097,11 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       if (!c.room) c.$('peer-state').textContent = num ? L('in background') : '';
       break;
     case EV.PATH:
+      if (num && !c.relayed.has(from)) {
+        sysLine(c, c.room ? L`Your connection to ${c.names.get(from) || L('a member')} goes through a relay server that one of you two entered. It sees both IP addresses and when you write, never what.`
+          : L('Connected through a relay server that one of you entered. It sees both IP addresses and when you write, never what.'));
+      }
+      num ? c.relayed.add(from) : c.relayed.delete(from);
       if (!primary(c, from)) break;
       c.pathText = text(ptr, len);
       renderPath(c);
@@ -1419,7 +1436,7 @@ function renderRoom(c) {
     A(c).room_connect();
   }
   c.$('room-confirm').hidden = c.room.owner || c.room.confirmed || version === 0 || others <= 0;
-  c.$('room-confirm-text').textContent = Ln(others, 'Connect directly to {0} other member? They will see your IP address, and you theirs (Ephem never uses a relay).', 'Connect directly to {0} other members? Each of them will see your IP address, and you theirs (Ephem never uses a relay).');
+  c.$('room-confirm-text').textContent = Ln(others, 'Connect directly to {0} other member? They will see your IP address, and you theirs.', 'Connect directly to {0} other members? Each of them will see your IP address, and you theirs.');
   for (const m of c.msgs.values()) if (m.mine && !m.deleted) roomTick(c, m);
   c.title = c.room.owner ? L`Your room (${rows.length})` : `${c.$('peer').textContent} (${rows.length})`;
   renderList();
@@ -1430,6 +1447,7 @@ function renderRoom(c) {
  *  chat that runs on our other device. */
 function callButtons(c) {
   for (const id of ['b-call', 'b-call-video']) c.$(id).hidden = overTor(c) || !!c.room || !!c.remote;
+  c.$('b-intro').hidden = !!c.room || !!c.remote;
 }
 
 function renderPeer(c) {
@@ -1495,6 +1513,7 @@ function rejectCodes(c) {
 function ended(c, name) {
   call.drop(c);
   ring.done(c);
+  intro.done(c);
   if (!chats.has(c.id)) return;
   device.over(c, explain(name));
   c.transferring = null;
@@ -1612,6 +1631,7 @@ function wire(c) {
     endTransfer(c);
   });
   on('b-restart', () => app.restart_ice());
+  on('b-intro', () => introSheet(c));
   on('b-info', () => { c.$('diag').hidden = !c.$('diag').hidden; if (!c.$('diag').hidden) renderExposure(c); });
   on('b-drop', () => A(c).drop_path());
   on('b-continue-tor', () => continueTor(c));
@@ -1926,9 +1946,9 @@ function undoRemoval() {
 }
 
 /** ＋ New → an invite; the chat it started, or null. */
-function invite() {
+function invite(show = true) {
   applyPrefs();
-  return start(() => app.create_invite(Number($('s-ttl').value)));
+  return start(() => app.create_invite(Number($('s-ttl').value)), show);
 }
 
 /** ＋ New → Add a contact: paste or scan a card, and share ours. */
@@ -1967,13 +1987,20 @@ async function persist(matters = true) {
 }
 
 async function remember(blob) {
+  lock.ensure();
   const ok = await slots.put({ id: app.lock_name(), label: app.identity_label(), handle: app.handle(), blob, stale: false });
   if (!ok) error(L`All ${slots.MAX_SLOTS} identity slots on this device are used. Forget one first; the key file still works.`);
 }
 
 // Signs in with an encrypted key file; one identity per tab (Web Lock, §7.2).
 async function signIn(blob, pw, rememberIt) {
+  const typed = dec.decode(pw); // Rust wipes `pw`
   const r = app.load_identity(blob, pw);
+  if (r !== 0 && lock.isPanic(typed)) {
+    $('error').hidden = true;
+    lock.panic(typed, app.key_label(blob), true, rememberIt);
+    return false;
+  }
   if (r === 0x43) {
     const open = [...chats.values()].filter((c) => !c.over).length;
     error(L`Close your open chats and rooms first (${open} open): the identity can change only while none is open.`);
@@ -1993,6 +2020,9 @@ async function signIn(blob, pw, rememberIt) {
   if (!shown) setStatus(L`signed in: ${app.identity_label()}`, 'ok');
   return true;
 }
+
+/** The relay server the user entered (§9.6): { url, user, pass }. */
+let relay = null;
 
 // ---- actions -------------------------------------------------------------------------------
 // Kept per browser (not secret, §17.5): what a code reveals must not go back to the default on the
@@ -2017,17 +2047,18 @@ function loadPrefs() {
 }
 
 /** After a call that started a conversation: its Chat, on screen. */
-function started() {
+function started(show = true) {
   const c = ensureChat(app.chat());
-  if (c) display(c);
+  if (c && show) display(c);
   return c;
 }
 
-/** Runs `create` and shows the chat it started; null if none was (the reason is on screen). */
-function start(create) {
+/** Runs `create` and shows the chat it started (unless `show` is off); null if none was (the reason
+ *  is on screen). */
+function start(create, show = true) {
   const was = app.chat();
   create();
-  return app.chat() === was ? null : started();
+  return app.chat() === was ? null : started(show);
 }
 
 /** The "Got a code?" sheet (header button), from every tab. */
@@ -2036,6 +2067,8 @@ function openCodeSheet(text = '') {
   $('code-sheet').hidden = false;
   $('t-code').focus();
 }
+/** The dialog that is open, if any. */
+const dialog = () => ['intro-sheet', 'code-sheet'].map($).find((d) => !d.hidden);
 const closeCodeSheet = () => { $('code-sheet').hidden = true; };
 
 /** Opens `ephem:example.com`; false if `text` is something else. */
@@ -2078,13 +2111,15 @@ function applyCode(raw, scanned, fromLink = false) {
     const observer = (info >> 8) & FLAG_OBSERVER;
     const as = observer ? L(', as a read-only observer') : '';
     if (!confirm(kind === 5 ? L`This is an invite to a room${as}, through Tor. Join?`
-      : L`This is an invite to a room${as}. Every member of the room will see your IP address, and you theirs (direct connections, never a relay). Join?`)) return;
+      : L`This is an invite to a room${as}. Every member of the room will see your IP address, and you theirs. Join?`)) return;
   }
-  if (fromLink && kind === 1 && !group && !sending) {
+  if (kind === 1 && namesRelay(info)) {
+    if (!relayAgreed()) return;
+  } else if (fromLink && kind === 1 && !group && !sending) {
     // Opening a direct invite starts connectivity checks to its creator at once, which shows
     // them this device's IP address (security audit F-02): a link opened on page load waits for
     // a yes. A pasted or scanned code is already a deliberate act.
-    if (!confirm(L('Open this chat invite? Its creator will see your IP address (direct connection, never a relay; LAN only shows just your local address).'))) return;
+    if (!confirm(L('Open this chat invite? Its creator will see your IP address (LAN only shows just your local address).'))) return;
   }
   applyPrefs();
   if (app.apply_code(v, scanned) !== 0) return;
@@ -2103,12 +2138,34 @@ function applyCode(raw, scanned, fromLink = false) {
 }
 
 /** The chat that an invite with `info` just started here. */
-function answering(info) {
-  const c = started();
+/** Whether opening a code makes our browser try the address of a relay server at once (§9.6). */
+const namesRelay = (info) => info >> 16 && $('s-privacy').value !== '0';
+const relayAgreed = () => confirm(L('This invite names a relay server its creator uses. If there is no direct path, the chat goes through it. The server and the creator will see your IP address; the server never sees what you write. Go on?'));
+
+function answering(info, show = true) {
+  const c = started(show);
   if (!c) return null;
   c.lan = !!((info >> 8) & FLAG_LAN);
   c.myIdx = 1;
   return c;
+}
+
+/** Whom to introduce the person in `c` to. */
+function introSheet(c) {
+  const list = intro.others(c), close = () => { $('intro-sheet').hidden = true; };
+  $('intro-title').textContent = L`Introduce ${c.title} to…`;
+  $('intro-none').hidden = list.length > 0;
+  $('intro-how').hidden = !list.length;
+  $('intro-list').replaceChildren(...list.map((x) => {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.textContent = x.title;
+    b.onclick = () => { close(); intro.propose(c, x); };
+    li.append(b);
+    return li;
+  }));
+  $('b-intro-x').onclick = close;
+  $('intro-sheet').hidden = false;
+  ($('intro-list').querySelector('button') || $('b-intro-x')).focus();
 }
 
 /** Instead of codes: what `c` waits for, and "Cancel". */
@@ -2145,10 +2202,21 @@ function toWipe(mark) {
 
 function wipe() {
   if (!confirm(L('Erase Ephem from this device? Every chat ends, and your identities, contacts, channels and boards stored here are deleted. This cannot be undone.'))) return;
-  wiping?.postMessage('all');
+  leaveAll('all');
+}
+
+/** Ends every chat and erases: in the open on a page of its own ('all'), or without a word
+ *  ('quiet', lock.js). */
+function leaveAll(how) {
+  wiping?.postMessage(how);
   // The people in the chats see them end. Chats of our other device go on there.
   for (const c of chats.values()) if (!c.remote) held(c)?.close();
-  setTimeout(toWipe, 300, 'all');
+  setTimeout(how === 'all' ? toWipe : startAgain, 300, 'all');
+}
+
+function startAgain() {
+  leaving = true;
+  location.replace(location.pathname); // without the fragment: a new start
 }
 
 async function copyLink(box) {
@@ -2265,8 +2333,9 @@ function saveIdentity() {
   const p1 = $('i-pass').value;
   if ([...p1].length < 12) return error(L('The passphrase must be at least 12 characters.'));
   if (p1 !== $('i-pass2').value) return error(L('The passphrases differ.'));
-  const pw = enc.encode(p1);
   $('i-pass').value = $('i-pass2').value = '';
+  if (lock.isPanic(p1)) return error(L('This cannot be the passphrase. Choose something else.'));
+  const pw = enc.encode(p1);
   let blob = app.save_identity(label, pw); // pw is wiped by Rust
   if (!blob.length) return;
   // Settings kept under the temporary identity move into the new key file.
@@ -2778,6 +2847,7 @@ async function main() {
     location.replace((TOR ? './' : 'tor.html') + location.hash);
     return;
   }
+  const erased = await lock.begin();
   const frag = takeFragment();
   mod = await import(TOR ? './pkg/ephem_tor.js' : './pkg/ephem.js');
   ({ App, qr_svg_path, photo_info, audio_info } = mod);
@@ -2796,6 +2866,9 @@ async function main() {
   });
   channels.init({ TOR, phone, app, copyField, mod: TOR ? mod : null, showPane, paneOnScreen, setTab, setStatus, torFailed: tunnelTorFailed, error, persist, scan, download, notify, notice, openSite, ramSections: () => !app.identity_label() });
   boards.init({ TOR, app, copyField, mod: TOR ? mod : null, ch: channels.channelApp(), showPane, paneOnScreen, setTab, error, persist });
+  tips.init({
+    TipTalk: mod.TipTalk, engine: channels.engineNow, solve: boards.solve, owned: channels.ownedChannels, openOwn: channels.showOwner, setTab, paneOnScreen, error, notify, notice,
+  });
   sites.init({
     showPane, setTab, download, open: channels.openFound, addContact: showAdd,
     cardName: (code) => app.card_nick(code),
@@ -2812,15 +2885,25 @@ async function main() {
     app, A, TOR, ch: channels.channelApp, chats: () => chats, contactRows, persist, b64u, unb64u, torReady: () => torReady,
     line: sysLine, letter: letterLine, arrived: lettersArrived, changed: renderContacts,
   });
-  ring.init({
-    app, A, TOR, chats: () => chats, contactRows, persist, b64u, unb64u, later, error, notify, display, invite, close: closeChat,
-    changed: renderContacts,
-    // What a code is; 0 if it is for a room or moves an identity: nobody may start those by calling.
+  // Codes that reach the other side by themselves (ring.js, intro.js).
+  const codes = {
+    // What a code is; 0 if it is for a room or moves an identity: nobody may start those this way.
     kindOf: (code) => { const info = app.code_info(code); return (info >> 8) & (FLAG_GROUP | FLAG_TRANSFER) ? 0 : info & 0xff; },
-    answer: (code) => { applyPrefs(); return app.apply_code(code, false) === 0 ? answering(app.code_info(code)) : null; },
     apply: (code) => app.apply_code(code, false),
-    wait: (c, name, title, text) => { c.title = name; c.status(L('connecting')); waiting(c, title, text); },
-    show: showCode,
+    wait: (c, name, title, text) => { c.title = name; c.status(L('connecting')); waiting(c, title, text); renderList(); },
+    chats: () => chats, b64u, later, error, notify, close: closeChat,
+  };
+  const answer = (code, show) => {
+    // Nobody can be asked under the lock: then it is a no.
+    if (namesRelay(app.code_info(code)) && (lock.locked() || !relayAgreed())) return null;
+    applyPrefs();
+    return app.apply_code(code, false) === 0 ? answering(app.code_info(code), show) : null;
+  };
+  ring.init({ ...codes, app, A, TOR, contactRows, persist, unb64u, display, invite: () => invite(), answer: (code) => answer(code, true), changed: renderContacts, show: showCode });
+  // The new chat does not take the screen: the other person may agree minutes later.
+  intro.init({
+    ...codes, sysLine, invite: () => invite(false), answer: (code) => answer(code, false), nameOf: (c) => c.title, cleanName: files.cleanName,
+    can: (c) => !!held(c) && app.can_introduce(), send: (c, kind, bytes) => (held(c) ? app.send_note(kind, bytes) : 1),
   });
   device.init({
     app, mod, ch: channels.channelApp, A, chats: () => chats, error, b64u, unb64u, persist, contactRows, setStatus, display, typed, react, saveContact, leave, ended,
@@ -2873,7 +2956,24 @@ async function main() {
     },
   });
   $('b-erase').onclick = wipe;
-  if (wiping) wiping.onmessage = () => toWipe('tab');
+  if (wiping) wiping.onmessage = ({ data }) => {
+    if (data !== 'quiet') return toWipe('tab');
+    lock.makeWay();
+    startAgain();
+  };
+  lock.init({
+    app, b64u, unb64u, error, wipe, leave: leaveAll, minPass: 12, remember: () => remember(app.resave_identity(true)),
+    busy: () => call.active() || voice.active(), locking: () => { files.closeViewer(); voice.stop('keep'); }, unlocked: () => later(() => {
+      flushRead(shown);
+      const f = heldLink;
+      heldLink = '';
+      if (f) openFragment(f);
+    }),
+  }, !!erased);
+  if (erased) {
+    await lock.restore(erased);
+    lockIdentity();
+  }
   $('c-home').onchange = () => device.setHome($('c-home').checked);
   $('c-other').onchange = () => device.setAlone(!$('c-other').checked);
   renderIdentity();
@@ -2936,7 +3036,7 @@ async function main() {
     error, sysLine, notify, display, b64u, unb64u,
     can: (c) => (c.remote || overTor(c) || !held(c) ? 0 : app.can_call()),
     send: (c, bytes) => (held(c) && app.send_call(bytes) === 0 ? '' : L('The other person cannot be reached right now.')),
-    stun: () => app.stun().split('\n').filter(Boolean),
+    iceServers: () => [...app.stun().split('\n').filter(Boolean).map((urls) => ({ urls })), ...(relay ? [{ urls: relay.url, username: relay.user, credential: relay.pass }] : [])],
     lanOnly: (c) => c.lan || $('s-privacy').value === '0',
     noV6: () => $('c-v6').checked,
     busy: () => voice.stop('keep'),
@@ -2949,7 +3049,7 @@ async function main() {
   addEventListener('drop', (e) => {
     if (!fileDrag(e)) return;
     e.preventDefault();
-    if (shown && !$('chat-slot').hidden) files.add(shown, [...e.dataTransfer.files]);
+    if (shown && !$('chat-slot').hidden && !lock.locked()) files.add(shown, [...e.dataTransfer.files]);
   });
   $('b-room').onclick = () => {
     applyPrefs();
@@ -3065,13 +3165,32 @@ async function main() {
   // Own STUN servers (§9.3; direct mode): kept in localStorage, not secret (§17.5).
   const stun = (text, save) => {
     const n = app.set_stun(text);
-    $('stun-state').textContent = n === 0 ? L('Not used: only stun:host[:port] addresses, at most 4 (never turn:).')
+    $('stun-state').textContent = n === 0 ? L('Not used: only stun:host[:port] addresses, at most 4 (a relay server goes into the next field).')
       : text.trim() ? Ln(n, 'New chats use this STUN server.', 'New chats use these {0} STUN servers.') : L('New chats use the default STUN servers.');
     if (n && save) try { text.trim() ? localStorage.setItem('ephem-stun', text.trim()) : localStorage.removeItem('ephem-stun'); } catch { /* private mode */ }
   };
   try { $('t-stun').value = localStorage.getItem('ephem-stun') || ''; } catch { /* private mode */ }
   if ($('t-stun').value) stun($('t-stun').value, false);
   $('t-stun').onchange = () => stun($('t-stun').value, true);
+  // Own relay server (§9.6; direct mode). Its password is a login of the user's, not a key: it is
+  // kept like the rest here, and erased with it.
+  const setRelay = (save) => {
+    const v = { url: $('t-relay').value.trim(), user: $('t-relay-user').value.trim(), pass: $('t-relay-pass').value };
+    $('relay-login').hidden = !v.url;
+    const ok = app.set_relay(v.url, v.user, v.pass);
+    if (!ok) app.set_relay('', '', ''); // not the one entered before, either: the screen says none is used
+    relay = ok && v.url ? v : null;
+    $('relay-state').textContent = !v.url ? ''
+      : ok ? L('New chats and calls go through this server when there is no direct path. It sees both IP addresses, when you talk and how much, never what. The other person is told. One of you having a server is enough.')
+      : L('Not used yet: it needs an address like turn:host:port or turns:host:port, a user name and a password.');
+    if (save) try { relay ? localStorage.setItem('ephem-relay', JSON.stringify(relay)) : localStorage.removeItem('ephem-relay'); } catch { /* private mode */ }
+  };
+  try {
+    const v = JSON.parse(localStorage.getItem('ephem-relay'));
+    if (v) [$('t-relay').value, $('t-relay-user').value, $('t-relay-pass').value] = [v.url, v.user, v.pass];
+  } catch { /* private mode, or damaged: none */ }
+  setRelay(false);
+  for (const id of ['t-relay', 't-relay-user', 't-relay-pass']) $(id).onchange = () => setRelay(true);
   $('c-notify').checked = notifyOn();
   $('c-notify').onchange = async () => {
     let on = $('c-notify').checked;
@@ -3085,6 +3204,7 @@ async function main() {
   });
   // Keyboard: Alt+1/2/3 the tabs, Alt+↑/↓ the previous/next chat, Escape back to the list (phone).
   document.addEventListener('keydown', (e) => {
+    if (lock.locked()) return;
     if (e.altKey && ['1', '2', '3'].includes(e.key)) {
       e.preventDefault();
       document.querySelectorAll('.tabs [role=tab]')[Number(e.key) - 1].click();
@@ -3096,11 +3216,11 @@ async function main() {
       list[(i + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length].click();
     } else if (e.key === 'Escape' && !$('viewer').hidden) {
       files.closeViewer();
-    } else if (e.key === 'Escape' && !$('code-sheet').hidden) {
-      closeCodeSheet();
-    } else if (e.key === 'Tab' && !$('code-sheet').hidden) {
+    } else if (e.key === 'Escape' && dialog()) {
+      dialog().hidden = true;
+    } else if (e.key === 'Tab' && dialog()) {
       // The dialog is modal: Tab goes round inside it.
-      const f = [...$('code-sheet').querySelectorAll('textarea, button')].filter((x) => x.offsetParent);
+      const f = [...dialog().querySelectorAll('textarea, button')].filter((x) => x.offsetParent);
       const i = f.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);
       e.preventDefault();
       f[(i + f.length) % f.length].focus();
@@ -3146,10 +3266,17 @@ async function main() {
     if (h && h !== frag && FRAGMENT.test(h)) openFragment(h);
   });
   if (frag) await openFragment(frag);
+  if (erased?.settings) openSettings();
 }
+
+let heldLink = ''; // came while Ephem was locked: opened after it
 
 /** Opens what a link's fragment names: a tab, a channel, a board, bridges or a code. */
 async function openFragment(frag) {
+  if (lock.locked()) {
+    heldLink = frag;
+    return;
+  }
   if (frag.startsWith('#tab=')) {
     const t = frag.slice(5);
     if (t === 'follow' || t === 'own') {

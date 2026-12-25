@@ -36,7 +36,7 @@ export function init(host) {
 const sizeText = (n) => (n < 1000 ? `${n} B` : n < 1e6 ? L`${Math.round(n / 1000)} KB` : L`${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
 
 /** A name that says what it shows (crates/proto/src/text.rs `line_ok`), no path, short enough. */
-function cleanName(name) {
+export function cleanName(name) {
   const s = name.replace(/[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u2065\u3164\uFFA0/\\]/gu, '_').trim() || 'file';
   if (h.enc.encode(s).length <= MAX_NAME) return s;
   const dot = s.lastIndexOf('.');

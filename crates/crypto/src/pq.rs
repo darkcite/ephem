@@ -125,6 +125,16 @@ impl Fresh {
         Ok(Self { dh: *dh.as_bytes(), kem: **kem, transcript: transcript(b"ephem-ratchet-v1", offer, answer) })
     }
 
+    /// The two keys, one per direction, of a talk that begins with this exchange (§40).
+    pub fn keys(&self) -> [Shared; 2] {
+        let mut both: [u8; 64] = mix(&[0; 32], &self.dh, &self.kem, &self.transcript, b"ephem-tip-keys");
+        let mut out = [Zeroizing::new([0; 32]), Zeroizing::new([0; 32])];
+        out[0].copy_from_slice(&both[..32]);
+        out[1].copy_from_slice(&both[32..]);
+        both.zeroize();
+        out
+    }
+
     pub(crate) fn mix_into(&self, k: &mut [u8; 32]) {
         let mut new: [u8; 32] = mix(k, &self.dh, &self.kem, &self.transcript, b"ephem-ratchet-key");
         k.copy_from_slice(&new);

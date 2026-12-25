@@ -113,6 +113,9 @@ pub mod rtype {
     pub const MAIL: u8 = 0x17;
     /// The key for calls without a code (§35): JSON, see `app/chains.js`.
     pub const RING: u8 = 0x18;
+    /// Introducing two contacts (§37): JSON of the page, at most `MAX_NOTE`. Only in a 1:1 chat, to
+    /// versions that know it. IGNORABLE.
+    pub const INTRO: u8 = 0x19;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;

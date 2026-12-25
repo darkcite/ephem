@@ -31,22 +31,38 @@ async function dropFolders() {
   }
 }
 
+const worker = () => navigator.serviceWorker?.getRegistration('./');
+
+/** Contacts' notifications (§30) end: the push service forgets this device. */
+async function dropPush() {
+  await (await (await worker())?.pushManager?.getSubscription())?.unsubscribe().catch(() => {});
+}
+
 async function dropApp() {
-  const reg = await navigator.serviceWorker?.getRegistration('./');
-  // Contacts' notifications (§30) end with it: the push service forgets this device.
-  await (await reg?.pushManager?.getSubscription())?.unsubscribe().catch(() => {});
-  await reg?.unregister();
+  await (await worker())?.unregister();
   if (!globalThis.caches) return;
   for (const k of await caches.keys()) if (k.startsWith('ephem-')) await caches.delete(k);
 }
 
-const STEPS = [
+const DATA = [
   ['settings', async () => clear(localStorage)],
-  ['drafts', async () => clear(sessionStorage)],
   ['identities, contacts, channels and boards', () => Promise.all(DATABASES.map(dropDatabase))],
   ['posts and mirrors', dropFolders],
-  ['the installed app files', dropApp],
+  ['notifications', dropPush],
 ];
+const STEPS = [...DATA, ['drafts', async () => eraseTab()], ['the installed app files', dropApp]];
+
+/** Runs `steps`; what could not be erased. */
+async function run(steps) {
+  const left = [];
+  for (const [what, step] of steps) await step().catch(() => left.push(what));
+  return left;
+}
+
+/** Everything of the user's; the app itself stays installed (lock.js, §39). */
+export const eraseData = () => run(DATA);
+/** What only this tab keeps: unsent posts, boards it showed. */
+export const eraseTab = () => clear(sessionStorage);
 
 async function erase() {
   $('ask').hidden = true;
@@ -54,8 +70,7 @@ async function erase() {
   // Other tabs leave the app, also when this page was not opened from it.
   if (globalThis.BroadcastChannel) new BroadcastChannel(MARK).postMessage('all');
   await new Promise((ok) => setTimeout(ok, 500));
-  const left = [];
-  for (const [what, step] of STEPS) await step().catch(() => left.push(what));
+  const left = await run(STEPS);
   $('state').textContent = left.length
     ? `Could not erase: ${left.join('; ')}. Close every other Ephem tab, then try again.`
     : 'Erased. Ephem keeps nothing on this device any more.';
@@ -65,13 +80,18 @@ async function erase() {
   $('after').hidden = !!left.length;
 }
 
-$('b-erase').onclick = erase;
-let mark = null;
-try { mark = sessionStorage.getItem(MARK); } catch { /* storage blocked: then nothing is stored either */ }
-if (mark === 'all') erase();
-else if (mark === 'tab') {
-  // Another tab erases the rest; this one had only its own drafts.
-  clear(sessionStorage);
-  $('state').textContent = 'Ephem was erased on this device from another tab.';
-  $('after').hidden = false;
-} else $('ask').hidden = false;
+function start() {
+  $('b-erase').onclick = erase;
+  let mark = null;
+  try { mark = sessionStorage.getItem(MARK); } catch { /* storage blocked: then nothing is stored either */ }
+  if (mark === 'all') erase();
+  else if (mark === 'tab') {
+    // Another tab erases the rest; this one had only its own drafts.
+    eraseTab();
+    $('state').textContent = 'Ephem was erased on this device from another tab.';
+    $('after').hidden = false;
+  } else $('ask').hidden = false;
+}
+
+// lock.js takes only `eraseData` and `eraseTab` from here.
+if (document.body.classList.contains('wipe')) start();

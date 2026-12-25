@@ -570,6 +570,23 @@ fn in_band_ice_restart_signals() {
     assert!(r.contains("a=setup:active") && r.contains(" 4 IN IP4"));
 }
 
+/// A relay server that answered too late for the code may come in a restart, and is no foreign one.
+#[test]
+fn a_restart_may_name_a_relay_server() {
+    let mut p = connect();
+    assert!(!p.a.s.peer_relayed());
+    let mut sdp = local_sdp("NEWU", 0xAA, "5555b126-3aae-4a3e-b714-5d089ddfbff0", 43000);
+    let relay = b"a=candidate:9 1 udp 1000 203.0.113.7 3478 typ relay raddr 0.0.0.0 rport 0\r\n";
+    sdp.0[sdp.1..sdp.1 + relay.len()].copy_from_slice(relay);
+    sdp.1 += relay.len();
+    act!(p.b, signal(NOW_MS, true, sdp_str(&sdp))).unwrap();
+    p.settle();
+    let (_, ice) = p.a.seen.signals[0];
+    let mut out = [0u8; MAX_SDP_LEN];
+    p.a.s.render_signal(&ice, true, &mut out).unwrap();
+    assert!(p.a.s.peer_relayed() && !p.b.s.peer_relayed());
+}
+
 /// Old device (Bob, signed in) sends its key file to a new device (Alice, TRANSFER invite).
 #[test]
 fn identity_transfer() {
@@ -1661,6 +1678,17 @@ fn a_proof_is_for_one_connection_and_one_side() {
 }
 
 /// §32: what the pages say about a call goes through a 1:1 chat with a peer that knows calls.
+#[test]
+fn introductions_go_to_versions_that_know_them() {
+    let mut p = connect();
+    act!(p.a, send_note(NOW_MS, rtype::INTRO, b"{}")).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.mail, b"{}");
+    p.a.s.peer_caps &= !caps::INTROS;
+    assert!(!p.a.s.takes_intros());
+    assert_eq!(act!(p.a, send_note(NOW_MS, rtype::INTRO, b"{}")), Err(ErrorCode::NotPermitted));
+}
+
 #[test]
 fn calls_are_set_up_inside_the_chat() {
     let mut p = connect();

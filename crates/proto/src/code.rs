@@ -9,6 +9,9 @@ use crate::candidate::CandidateBin;
 /// responder of the handshake commits to its Noise ephemeral key in its code (security audit
 /// F-01; §10.4).
 pub const CODE_VERSION: u8 = 2;
+/// The same format, of a code that names a relay server (§9.6). Versions from before it refuse it as
+/// "another version of Ephem", not as a broken code.
+pub const CODE_VERSION_RELAY: u8 = 3;
 pub const MAX_CANDIDATES: usize = 8;
 /// Length of an ephemeral-key commitment ([`Code::commit`]).
 pub const COMMIT_LEN: usize = 16;
@@ -120,9 +123,22 @@ impl IceParams {
         &self.cands[..self.n_cand as usize]
     }
 
+    /// Whether one of the addresses is a relay server's (§9.6).
+    pub fn relayed(&self) -> bool {
+        self.candidates().iter().any(|c| c.tag.is_relay())
+    }
+
+    /// Adds `c`. The list being full, a relay server's address, the last resort, takes the place of
+    /// the last one.
     pub fn push(&mut self, c: CandidateBin) -> bool {
-        if (self.n_cand as usize) >= MAX_CANDIDATES || self.candidates().contains(&c) {
+        if self.candidates().contains(&c) {
             return false;
+        }
+        if (self.n_cand as usize) >= MAX_CANDIDATES {
+            if !c.tag.is_relay() || self.relayed() {
+                return false;
+            }
+            self.n_cand -= 1;
         }
         self.cands[self.n_cand as usize] = c;
         self.n_cand += 1;
@@ -189,7 +205,7 @@ pub struct Code {
 impl Code {
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, ()> {
         let mut b = Buf::new(out);
-        b.u8(CODE_VERSION)?;
+        b.u8(if self.ice.relayed() { CODE_VERSION_RELAY } else { CODE_VERSION })?;
         b.u8(self.kind as u8)?;
         b.u8(self.flags)?;
         b.u8(self.ice.n_cand)?;
@@ -222,7 +238,8 @@ impl Code {
             return Err(InvalidInvite);
         }
         let mut r = Rd::new(src);
-        if r.u8().ok_or(InvalidInvite)? != CODE_VERSION {
+        let version = r.u8().ok_or(InvalidInvite)?;
+        if !matches!(version, CODE_VERSION | CODE_VERSION_RELAY) {
             return Err(ProtocolMismatch);
         }
         let kind = Kind::from_u8(r.u8().ok_or(InvalidInvite)?).ok_or(InvalidInvite)?;
@@ -249,7 +266,7 @@ impl Code {
         } else {
             IceParams::decode_body(&mut r, n_cand).ok_or(InvalidInvite)?
         };
-        if r.remaining() != 0 {
+        if r.remaining() != 0 || ice.relayed() != (version == CODE_VERSION_RELAY) {
             return Err(InvalidInvite);
         }
         Ok(Self { kind, flags, invite_id, room_id, static_pk, onion_pk, commit, expires_at, ice })

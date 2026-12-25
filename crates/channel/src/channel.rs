@@ -18,8 +18,8 @@ use crate::car::Block;
 use crate::cbor::{self, Value};
 use crate::cid::{Cid, DAG_CBOR};
 use crate::ipns::{self, Record, RecordError};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use ephem_pqsig::Pin;
+use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier, VerifyingKey};
+use ephem_pqsig::{PK_LEN, Pin, SIG_LEN};
 use std::collections::HashMap;
 
 pub const MAX_BODY: usize = 4096;
@@ -41,6 +41,8 @@ pub struct Manifest {
     pub created: u64,
     /// Mirror onion addresses the owner vouches for (`<56 chars>.onion`), §D.7.1.
     pub mirrors: Vec<String>,
+    /// The owner takes private messages (§40); absent in the block while they do not.
+    pub tips: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +93,36 @@ fn signed(prefix: &[u8], unsigned: &Value) -> Vec<u8> {
     m
 }
 
+/// Signs with a channel's two keys.
+pub struct Signer {
+    key: SigningKey,
+    pq: ephem_pqsig::Key,
+}
+
+/// The length of a [`Signer::sign`] signature.
+pub const SIGNED_BY: usize = 64 + PK_LEN + SIG_LEN;
+
+impl Signer {
+    /// `Ed25519 ‖ ML-DSA key ‖ ML-DSA`, over `msg` for one purpose (`context`).
+    pub fn sign(&self, context: &'static [u8], msg: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(SIGNED_BY);
+        out.extend_from_slice(&self.key.sign(&[context, b":", msg].concat()).to_bytes());
+        out.extend_from_slice(self.pq.public());
+        out.extend_from_slice(&self.pq.sign(context, msg));
+        out
+    }
+}
+
+/// Whether the owner of channel `name` signed `msg` for `context`: with the key of the name, and with
+/// the second one of `pin` (if we do not know it, with any). `Some` = yes.
+pub fn signed_by(name: &Cid, context: &[u8], msg: &[u8], sig: &[u8], pin: Option<&Pin>) -> Option<()> {
+    let (ed, rest) = sig.split_first_chunk::<64>()?;
+    let (pk, pq) = rest.split_first_chunk::<PK_LEN>()?;
+    let key = VerifyingKey::from_bytes(&name.ed25519_key()?).ok()?;
+    key.verify(&[context, b":", msg].concat(), &Signature::from_bytes(ed)).ok()?;
+    (pin.is_none_or(|p| *p == ephem_pqsig::pin(pk)) && ephem_pqsig::verify(pk, context, msg, pq.try_into().ok()?)).then_some(())
+}
+
 fn with_sig(v: Value, sig: [u8; 64]) -> Value {
     let Value::Map(mut m) = v else { unreachable!("blocks are maps") };
     m.push(("sig".into(), Value::Bytes(sig.to_vec())));
@@ -107,14 +139,18 @@ fn split_sig(v: &Value) -> Option<(Value, Signature)> {
 
 impl Manifest {
     fn unsigned(&self) -> Value {
-        cbor::map(vec![
+        let mut m = vec![
             ("v", Value::Uint(1)),
             ("title", Value::Text(self.title.clone())),
             ("about", Value::Text(self.about.clone())),
             ("pk", Value::Bytes(self.pk.to_vec())),
             ("created", Value::Uint(self.created)),
             ("mirrors", Value::Array(self.mirrors.iter().cloned().map(Value::Text).collect())),
-        ])
+        ];
+        if self.tips {
+            m.push(("tips", Value::Uint(1)));
+        }
+        cbor::map(m)
     }
 
     fn from_value(v: &Value, key: &VerifyingKey) -> Result<Self, ChannelError> {
@@ -127,6 +163,7 @@ impl Manifest {
             pk: v.get("pk").and_then(Value::bytes).and_then(|b| b.try_into().ok()).ok_or(ChannelError::Invalid)?,
             created: v.get("created").and_then(Value::uint).ok_or(ChannelError::Invalid)?,
             mirrors: v.get("mirrors").and_then(Value::array).ok_or(ChannelError::Invalid)?.iter().map(|x| x.text().map(str::to_owned)).collect::<Option<_>>().ok_or(ChannelError::Invalid)?,
+            tips: v.get("tips").and_then(Value::uint) == Some(1),
         };
         if v.get("v").and_then(Value::uint) != Some(1) || m.pk != key.to_bytes() || m.mirrors.len() > MAX_MIRRORS {
             return Err(ChannelError::Invalid);
@@ -215,7 +252,7 @@ impl Channel {
         }
         let key = SigningKey::from_bytes(sign_seed);
         let pk = key.verifying_key().to_bytes();
-        Ok(Self { key, pq: ephem_pqsig::Key::beside(sign_seed), manifest: Manifest { title: title.into(), about: about.into(), pk, created, mirrors: Vec::new() }, posts: Vec::new(), revision: 0, base: None, signed: HashMap::new() })
+        Ok(Self { key, pq: ephem_pqsig::Key::beside(sign_seed), manifest: Manifest { title: title.into(), about: about.into(), pk, created, mirrors: Vec::new(), tips: false }, posts: Vec::new(), revision: 0, base: None, signed: HashMap::new() })
     }
 
     /// Continues a channel whose blocks this device does not hold (§D.11.3 step 4): from the
@@ -259,6 +296,11 @@ impl Channel {
     /// The hash of the post-quantum key that signs its records: readers pin it, links carry it.
     pub fn pin(&self) -> Pin {
         self.pq.pin()
+    }
+
+    /// The channel's keys, for what its owner's page signs outside the channel (§40).
+    pub fn signer(&self) -> Signer {
+        Signer { key: self.key.clone(), pq: self.pq.clone() }
     }
 
     /// Adds a post; returns its `seq` (1, 2, …).

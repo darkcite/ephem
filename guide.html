@@ -103,10 +103,13 @@
     <ul>
       <li>In a direct chat with one person, tap <b>📞</b> for a voice call or <b>🎥</b> for a video call. They tap <b>Answer</b>, <b>Answer with camera</b> or <b>Decline</b>. It rings for 45 seconds, and only while their Ephem is open.</li>
       <li>During a call: <b>Mute</b>, <b>Camera on</b> or <b>Camera off</b>, <b>Larger</b> to fill the window, <b>Hang up</b>. You can go on writing in the chat. The microphone and camera are on only while the call bar shows.</li>
-      <li>Calls are encrypted end to end with keys from your chat, and never go through a server. Nothing is recorded.</li>
+      <li>Calls are encrypted end to end with keys from your chat, and go straight to the other person, or through a <a href="#relay">relay server</a> that one of you entered. Nothing is recorded.</li>
       <li><b>Calls show your IP address</b> to the other person, like direct mode itself. With some VPNs a call can show your real address even when chats do not. Ephem asks you once before your first call.</li>
       <li>There are no calls in Tor mode, which is too slow for them, and none in rooms. Both of you need a current Chrome, Edge, Firefox or Safari. If the connection drops, the call ends: call again.</li>
     </ul>
+    <h3 id="intro">Introducing two people to each other</h3>
+    <p>If you chat with both of them right now, tap <b>🤝</b> in one chat and pick the other person. Each of them is asked first and sees the name you use for the other. If both tap <b>Agree</b>, a chat between the two opens, without you and without any codes to send around. It works in both modes; everyone needs the newest version of Ephem.</p>
+    <p class="note">The two should compare their <b>Safety code</b>. Until they do, they rely on your word: whoever introduces people could put themselves in the middle. In direct mode they see each other's IP address.</p>
     <h3 id="away">Writing to someone who is away</h3>
     <p>In Tor mode, tap <b>Connect</b> next to a contact and write, even if they are offline. Your messages wait (🕓) and are sent once both of you are online, minutes or hours later. <strong>They exist only in your open tab</strong>: keep it open. You can still edit or delete them. If you close the tab, they are gone, unless you use the next setting.</p>
     <p id="relays"><b>To close your tab and still be heard,</b> both of you turn on <b>Settings → Messages may wait at public relays while one of us is away</b>, then chat once more so that your devices swap keys. From then on, what you write to them while they are away also waits at public servers (Nostr relays), encrypted. 📮 next to a message says it is there. They see “1 message left for you” when they open Ephem in Tor mode, and tap <b>Read now</b>.</p>
@@ -182,6 +185,13 @@
       <li>Open a contact and compare their number in person or on a call, then tap <b>It matches: mark as verified</b>.</li>
       <li><b>Reset my contact card</b> makes every card you shared useless for new first contacts. Contacts you already have keep working.</li>
     </ul>
+    <h3 id="lock">Lock code and panic passphrase</h3>
+    <ul>
+      <li><b>Settings → App lock</b> covers the screen after 1, 5, 15 or 60 minutes without a touch, or when you tap <b>🔒</b>. Chats and calls go on under it. Ephem then asks for your lock code, also when it starts. It stops somebody who picks up your device, not a program running on it.</li>
+      <li>If you forget the lock code, the only way on is to erase Ephem from the device. Keep your key file somewhere else.</li>
+      <li><b>Panic passphrase</b> is for the case that somebody forces you to open Ephem. Type it instead of your passphrase or lock code: <strong>everything Ephem keeps on this device is erased without a word</strong>, and it opens with new, empty identities under the old names. Only a key file kept elsewhere brings the real ones back.</li>
+      <li>Ephem never shows whether a panic passphrase is set. It cannot erase what others have, your other devices or downloaded files, and an expert may see that something was deleted.</li>
+    </ul>
   </section>
 
   <section id="channels">
@@ -218,6 +228,7 @@
       <li><b>Export backup</b> saves the whole channel. <b>Mirrors you vouch for</b> lists other onions that serve it, signed by you.</li>
       <li><b>Let anyone find it by searching</b> announces the title, description and link of your channel at public servers, through Tor, and again every week. Off at first. If you turn it off, the servers are asked to delete the announcement, but copies may remain. Boards have the same setting.</li>
       <li id="lookup"><b>Let followers look up its addresses in a public directory</b> helps when a link is old or your mirrors change: followers then find the current addresses by themselves. Off at first, because the directory is public: people who watch it can see that your channel exists, though not who you are. Boards have the same setting.</li>
+      <li id="tips"><b>Let readers write to you privately</b> lets anyone send you a private text message through Tor, without a name. Readers find <b>✉ Write to the owner privately</b> above your posts. Off at first. Your tab has to be open, and you can answer only while the other person keeps their page open. Nothing is stored: when you close the tab, the messages are gone. If you write to an owner yourself, remember that your style and what you tell can give you away.</li>
     </ul>
   </section>
 
@@ -259,6 +270,7 @@
       <dt>Messages may wait at public relays while one of us is away</dt><dd>See <a href="#relays">above</a>. Off unless you turn it on. The line below it says how many relays answered at the last look.</dd>
       <dt>Tell me when a channel or board I follow comes back online</dt><dd>Checks its owner's address through Tor every 2 minutes while it is offline. In direct mode this starts once you open <b>Following</b> or <b>My channels</b>.</dd>
       <dt>Addresses in my codes</dt><dd>Direct mode: what your codes reveal. <b>LAN only</b> for the same network, <b>Drop IPv6 addresses</b> if your VPN covers only IPv4.</dd>
+      <dt id="relay">Own relay server</dt><dd>Direct mode. Some networks allow no direct path. If you or a friend run a TURN server, enter its address, user name and password here: new chats and calls then go through it when nothing else works. One of you having one is enough. It sees both IP addresses and when you talk, never what. Ephem has no such server and names none.</dd>
       <dt>Tor connection</dt><dd><b>Automatic</b> uses the Tor Project's Snowflake. <b>My own bridges</b> takes Snowflake bridge lines (from bridges.torproject.org, choose snowflake, or from whoever runs the bridge). Only Snowflake works in a web page. <b>Share my bridges</b> gives friends a link with them.</dd>
       <dt>Show which contacts are online</dt><dd>Tor mode. Looking contacts up tells their Ephem that somebody who knows their address is there, not who. Switch it off if you do not want that.</dd>
       <dt>Load photos and voice messages from people I know right away</dt><dd>Saved contacts, and people whose safety code you confirmed. Off: every photo and voice message waits for a tap.</dd>
@@ -299,7 +311,7 @@
   <section id="trouble">
     <h2>10 · When something goes wrong</h2>
     <dl>
-      <dt>“No direct path between you and your peer”</dt><dd>Some networks (a VPN, a strict company or mobile network) cannot connect directly, and Ephem never uses a relay. Both of you tap <b>Continue through Tor</b>: the chat goes on without a new code. Or try another network.</dd>
+      <dt>“No direct path between you and your peer”</dt><dd>Some networks (a VPN, a strict company or mobile network) cannot connect directly. Both of you tap <b>Continue through Tor</b>: the chat goes on without a new code. Or try another network, or a <a href="#relay">relay server</a> of your own.</dd>
       <dt>Tor mode stays at “Connecting to Tor through Snowflake…”</dt><dd>The first connection can take a minute or two. If it never finishes, Tor may be blocked where you are: add your own Snowflake bridge lines in <b>Settings</b>.</dd>
       <dt>“Ephem could not start” or an <b>Update</b> bar appears</dt><dd>A new version was published. Tap <b>Update</b>. If no bar appears, reload the page after a minute; if that does not help, open Ephem in a private window. Clearing this site's data also works, but it <strong>deletes the identities remembered here, your channels and your boards</strong>: only do it if you have your key file and a channel backup.</dd>
       <dt>Is this really the published app?</dt><dd>The build id is at the bottom of <b>Settings</b>. Anyone with Python can compare the live site with the public source code, file by file, and rebuild it: the steps are in the <a href="https://github.com/darkcite/ephem#check-the-live-app" rel="noreferrer">project's README</a>. The check covers what the site serves to the computer that runs it.</dd>

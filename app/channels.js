@@ -13,6 +13,7 @@ import * as slots from './slots.js';
 import * as bridges from './bridges.js';
 import * as where from './where.js';
 import * as find from './find.js';
+import * as tips from './tips.js';
 import { linksIn, linkTo, textWithLinks } from './links.js';
 import { SUGGESTED } from './suggested.js';
 import { avatar, rowButton } from './ui.js';
@@ -498,7 +499,7 @@ function take(f, r) {
   if (onScreen) f.seen = newest;
   f.fresh = onScreen ? 0 : live.filter((p) => p.seq > (f.seen || 0)).length;
   if (f.fresh && r.sequence > before) {
-    if (document.hidden) ctx.notify(L`New post in ${f.t}`);
+    ctx.notify(L`New post in ${f.t}`);
     const fresh = f.fresh;
     ctx.notice(`channel:${f.n}`, f.t, Ln(fresh, 'New post', '{0} new posts'), () => { ctx.setTab('follow'); showReader(f.n, f.o); });
   }
@@ -526,6 +527,7 @@ async function showReader(n, onions) {
   $('b-unfollow').onclick = () => unfollow(n);
   $('b-mirror').onclick = () => startMirror(n, onions);
   $('b-unmirror').onclick = () => stopMirror(n);
+  tips.reader(n, onions, false);
   const cached = readings.get(n);
   if (cached) showReading(n, cached, L('through Tor'));
   else {
@@ -547,8 +549,19 @@ function readStatus(n, label, cls) {
 /** Channel `n` from its known addresses, or from where its owner says it is (where.js). */
 const readFrom = (n, onions, min) => where.readAnywhere(n, onions, (o) => ch.read(n, o.join(','), min));
 
-async function read(n, onions) {
-  ctx.setStatus(READING_STATUS);
+const AGAIN_MS = 20_000; // a channel on screen that nobody delivered is asked for again after this
+let againTimer = 0;
+function readAgain(n, onions) {
+  againTimer = setTimeout(() => {
+    if (current?.read !== n || readings.has(n)) return;
+    readerOnScreen(n) ? read(n, onions, true) : readAgain(n, onions);
+  }, AGAIN_MS);
+}
+
+/** `quiet`: nobody asked for this read, so a failure is no news. */
+async function read(n, onions, quiet = false) {
+  clearTimeout(againTimer);
+  if (!quiet) ctx.setStatus(READING_STATUS);
   try {
     await torUp;
     // The link's addresses, those the follow list learnt, and the signed mirrors seen last.
@@ -562,7 +575,9 @@ async function read(n, onions) {
       saveFollows();
     }
     readings.set(n, r);
-    if (current?.read === n) showReading(n, r, L('through Tor'));
+    if (current?.read !== n) return;
+    $('gateway-warn').hidden = true;
+    showReading(n, r, L('through Tor'));
   } catch (e) {
     readStatus(n, L('unreachable'), 'bad');
     if (current?.read === n) {
@@ -570,8 +585,12 @@ async function read(n, onions) {
         ctx.setStatus(L('no address'), 'bad');
         ctx.error(L('This channel link names no onion address to read from.'));
         if (!readings.has(n)) $('r-source').textContent = L('Not read: the link names no onion address.');
-      } else if (readerOnScreen(n)) ctx.error(L`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
-      if (onions.length && !readings.has(n)) $('r-source').textContent = L('Not read: nobody serving this channel answered.');
+      } else if (readerOnScreen(n) && !quiet) ctx.error(L`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
+      if (onions.length && !readings.has(n)) {
+        // An address that was just published takes a minute or two to be found.
+        $('r-source').textContent = L('Not read yet: nobody serving this channel answered. Ephem keeps trying while it is on screen.');
+        readAgain(n, onions);
+      }
       $('gateway-warn').hidden = false;
     }
   }
@@ -584,6 +603,7 @@ function showReading(n, r, how) {
   $('r-about').textContent = v.about;
   $('r-source').textContent = L`Verified ${how}: signed by the channel key, version ${v.sequence}, updated ${new Date(v.updated * 1000).toLocaleString()}.`;
   renderPosts($('r-posts'), v, null);
+  tips.reader(n, [...new Set([...(follows.find((x) => x.n === n)?.o || []), ...(current?.o || [])])], v.tips);
   readStatus(n, L('read'), 'ok');
   if (!readerOnScreen(n)) return;
   markSeen(n);
@@ -796,7 +816,7 @@ async function mend(o) {
 
 const ownerOnScreen = () => current?.own !== undefined && ctx.paneOnScreen('v-own', 'v-own-away');
 
-function showOwner(i) {
+export function showOwner(i) {
   const o = owned.find((x) => x.i === i);
   if (!o) return newChannel();
   current = { own: i };
@@ -818,6 +838,8 @@ function renderOwn(o) {
   $('o-link').value = o.onion ? linkFor(o, v) : '';
   $('o-where').checked = where.on(o.n);
   $('o-find').checked = find.on(o.n);
+  $('o-tips').checked = v.tips;
+  tips.owner(o);
   $('o-plain').hidden = !o.onion;
   $('o-plain-url').textContent = o.onion ? `http://${o.onion}/` : '';
   $('o-missing').hidden = !v.missing;
@@ -1319,6 +1341,7 @@ function found() {
 }
 
 /** The owner's channels as links, for their website (sites.js). */
+export const ownedChannels = () => owned;
 export const ownLinks = () => owned.filter((o) => o.onion && !o.away).map((o) => {
   const v = JSON.parse(ch.view(o.i));
   return { ...linksIn(linkFor(o, v))[0], t: o.t || L`Channel ${o.i}`, a: v.about };
@@ -1492,6 +1515,7 @@ function wire() {
   $('b-copy').onclick = () => ctx.copyField($('o-link'), $('b-copy'));
   $('b-export').onclick = () => { const o = own(); if (o) { ctx.download(ch.car(o.i), 'channel.car'); ctx.download(ch.record(o.i), 'record.bin'); } };
   $('b-takeover').onclick = () => syncVault(true);
+  $('o-tips').onchange = () => { const o = own(); if (o) change(o, () => ch.set_tips(o.i, $('o-tips').checked)); };
   $('b-mirrors').onclick = async () => {
     const o = own();
     if (!o) return;

@@ -14,6 +14,7 @@ ephem-board = { path = "../board" }
 ephem-crypto = { path = "../crypto" }
 ephem-pqsig = { path = "../pqsig" }
 ephem-mail = { path = "../mail" }
+ephem-tip = { path = "../tip" }
 ephem-tor = { path = "../tor", default-features = false }
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "0.4"

@@ -19,8 +19,8 @@ use ephem_crypto::sas::{SAS_COMMIT_LEN, Sas, SasNonce};
 use ephem_crypto::{Identity, PeerId};
 use ephem_proto::ErrorCode;
 use ephem_proto::buf::{Buf, Rd};
-use ephem_proto::candidate::CandidateBin;
-use ephem_proto::code::{Code, IceParams, Kind, MAX_CODE_LEN, flags};
+use ephem_proto::candidate::{CandidateBin, Tag};
+use ephem_proto::code::{Code, IceParams, Kind, MAX_CANDIDATES, MAX_CODE_LEN, flags};
 use ephem_proto::file::{FILE_CHUNK, FileKind, FileMeta, MAX_FILE};
 use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_CALL, MAX_FRAME, MAX_NOTE, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
 use ephem_proto::sdp::{self, MAX_SDP_LEN};
@@ -100,6 +100,8 @@ pub mod caps {
     pub const VOICE: u32 = 1 << 10;
     /// The sender knows calls (§32).
     pub const CALLS: u32 = 1 << 11;
+    /// The sender can be introduced to somebody (§37).
+    pub const INTROS: u32 = 1 << 12;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -145,7 +147,7 @@ impl Privacy {
             return false;
         }
         match self {
-            Self::LanOnly => !c.tag.is_srflx() && !c.tag.is_raw_host(),
+            Self::LanOnly => c.tag == Tag::HostMdns,
             Self::Default => !c.tag.is_raw_host(),
             Self::MaxConnectivity => true,
         }
@@ -162,7 +164,7 @@ impl Privacy {
             return false;
         }
         match self {
-            Self::LanOnly => !c.tag.is_srflx() && (!c.tag.is_raw_host() || c.is_private()),
+            Self::LanOnly => c.tag == Tag::HostMdns || c.is_private(),
             Self::Default | Self::MaxConnectivity => true,
         }
     }
@@ -336,6 +338,8 @@ pub struct Session {
     expires_at: u32,
     code_flags: u8,
     remote_ice: IceParams,
+    /// The peer named a relay server in an ICE restart (§13 T1).
+    relay_signalled: bool,
     invite: [u8; MAX_CODE_LEN],
     invite_len: u16,
     answer: [u8; MAX_CODE_LEN],
@@ -535,6 +539,7 @@ impl Session {
             expires_at: 0,
             code_flags: 0,
             remote_ice: IceParams::EMPTY,
+            relay_signalled: false,
             invite: [0; MAX_CODE_LEN],
             invite_len: 0,
             answer: [0; MAX_CODE_LEN],
@@ -1002,9 +1007,15 @@ impl Session {
     }
 
     /// A word from our page to the peer's: where our devices can be woken (WAKE, §30; empty: nowhere
-    /// any more), how letters are left for us (MAIL, §34), or how we are called (RING, §35). To saved contacts only.
+    /// any more), how letters are left for us (MAIL, §34), how we are called (RING, §35), or an
+    /// introduction (INTRO, §37). The adapter allows the first three to saved contacts only.
     pub fn send_note(&mut self, now_ms: u64, kind: u8, body: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        if !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_NOTE || !matches!(kind, rtype::WAKE | rtype::MAIL | rtype::RING) {
+        let known = match kind {
+            rtype::WAKE | rtype::MAIL | rtype::RING => true,
+            rtype::INTRO => self.takes_intros(),
+            _ => false,
+        };
+        if !known || !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_NOTE {
             return Err(ErrorCode::NotPermitted);
         }
         self.send_records(now_ms, sink, |b| frame::write_record(b, kind, rflags::IGNORABLE, body))
@@ -1013,6 +1024,11 @@ impl Session {
     /// Whether the peer's version knows calls.
     pub fn takes_calls(&self) -> bool {
         self.peer_caps & caps::CALLS != 0
+    }
+
+    /// Whether the peer's version knows introductions (§37).
+    pub fn takes_intros(&self) -> bool {
+        self.peer_caps & caps::INTROS != 0
     }
 
     /// Sends what our page says about a call (§32). The adapter allows it on a direct path only.
@@ -1296,6 +1312,26 @@ impl Session {
         core::str::from_utf8(&out[..n]).map_err(|_| ErrorCode::InvalidInvite)
     }
 
+    /// Whether the peer named a relay server, in the code or in an ICE restart (§9.6).
+    pub fn peer_relayed(&self) -> bool {
+        self.relay_signalled || self.remote_ice.relayed()
+    }
+
+    /// The addresses in the peer's code once more, as `candidate:…` values under labels of round
+    /// `round` (from 1), for [`Self::awaits_offerer`]: `f(value)`.
+    pub fn knock(&self, round: usize, mut f: impl FnMut(&str)) {
+        for (i, c) in self.remote_ice.candidates().iter().enumerate() {
+            let mut line = [0u8; 160];
+            let mut b = Buf::new(&mut line);
+            if c.render_sdp(round * MAX_CANDIDATES + i, &mut b).is_ok()
+                && let n = b.len()
+                && let Ok(s) = core::str::from_utf8(&line[2..n])
+            {
+                f(s);
+            }
+        }
+    }
+
     /// Renders the peer's in-band re-offer or re-answer (§13 T1) for the current connection.
     /// The DTLS roles of the connection are kept: the path's answerer is the DTLS client.
     pub fn render_signal<'o>(&mut self, ice: &IceParams, offer: bool, out: &'o mut [u8; MAX_SDP_LEN]) -> Result<&'o str, ErrorCode> {
@@ -1306,6 +1342,7 @@ impl Session {
         };
         self.sdp_version += 1;
         let ice = self.privacy.filter_remote(ice, self.drop_ipv6);
+        self.relay_signalled |= ice.relayed();
         let n = sdp::render_remote(&ice, role, session_id(&self.invite_id), self.sdp_version, out).map_err(|_| ErrorCode::InvalidInvite)?;
         core::str::from_utf8(&out[..n]).map_err(|_| ErrorCode::InvalidInvite)
     }
@@ -1494,8 +1531,9 @@ impl Session {
     }
 
     /// We answered a code and cannot know whether the other side has applied our answer. Until it
-    /// does, its router may drop our packets, so a failed ICE check proves nothing yet: the browser
-    /// keeps answering checks, and the path still comes up once the other side starts.
+    /// does, its router may drop our packets, so a failed ICE check proves nothing yet. Our own
+    /// router, though, lets the other side in only while we keep sending to it: the browser stops
+    /// after 15 s, and has to be told to go on ([`Self::knock`], §9.7).
     pub fn awaits_offerer(&self) -> bool {
         self.seeking() && self.role == Role::Answerer
     }
@@ -2095,7 +2133,7 @@ impl Session {
                     self.contact_onion = Some(rec.body.try_into().map_err(|_| Bad)?);
                     sink(Event::Onion);
                 }
-                rtype::WAKE | rtype::MAIL | rtype::RING if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
+                rtype::WAKE | rtype::MAIL | rtype::RING | rtype::INTRO if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
                     if rec.body.len() > MAX_NOTE {
                         return Err(Bad);
                     }
@@ -2284,6 +2322,7 @@ impl Session {
             | caps::FILES
             | caps::VOICE
             | caps::CALLS
+            | caps::INTROS
             | if self.settings.read_receipts { caps::READ } else { 0 }
             | if self.settings.typing { caps::TYPING } else { 0 }
             | if self.scanned { caps::SCANNED } else { 0 }

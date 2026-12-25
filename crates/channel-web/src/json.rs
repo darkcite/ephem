@@ -3,7 +3,7 @@
 //! The page's view of a channel as JSON (no serde: a handful of fields, escaped by hand).
 //!
 //! `{"name","root","sequence","validity","q","title","about","created","updated","missing",
-//! "mirrors":[…],"posts":[{"seq","ts","body","reply","deleted"}…]}` (`missing`: older posts not
+//! "mirrors":[…],"tips","posts":[{"seq","ts","body","reply","deleted"}…]}` (`missing`: older posts not
 //! in the blocks, §D.11.3; `q`: the owner's post-quantum key, §31, or "")
 
 use ephem_channel::View;
@@ -47,7 +47,7 @@ pub fn view(v: &View) -> String {
         }
         string(&mut o, m);
     }
-    o.push_str("],\"posts\":[");
+    let _ = write!(o, "],\"tips\":{},\"posts\":[", v.manifest.tips);
     for (i, p) in v.posts.iter().enumerate() {
         if i > 0 {
             o.push(',');

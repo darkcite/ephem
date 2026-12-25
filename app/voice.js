@@ -81,6 +81,9 @@ function tick() {
   }
 }
 
+/** Whether the microphone records. */
+export const active = () => !!rec;
+
 /** Ends the recording: 'send' it, 'keep' it above the message field, or 'drop' it. */
 export function stop(then) {
   const r = rec;

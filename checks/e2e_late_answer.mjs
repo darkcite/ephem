@@ -20,7 +20,15 @@ async function open(who, blocked) {
     const real = RTCPeerConnection.prototype.setRemoteDescription;
     RTCPeerConnection.prototype.setRemoteDescription = function (d) {
       globalThis.pcs.push(this);
+      this.addEventListener('iceconnectionstatechange', () => { if (/failed|disconnected/.test(this.iceConnectionState)) globalThis.gaveUp = true; });
       return real.call(this, on ? { type: d.type, sdp: d.sdp.replace(/^(a=candidate:\S+ \d \S+ \d+) \S+ \d+/gm, '$1 192.0.2.77 50009') } : d);
+    };
+    // What Ephem tells the browser again, to keep the way through its own router open (§9.7).
+    const add = RTCPeerConnection.prototype.addIceCandidate;
+    globalThis.knocks = 0;
+    RTCPeerConnection.prototype.addIceCandidate = function (c) {
+      globalThis.knocks++;
+      return add.call(this, on ? { ...c, candidate: c.candidate.replace(/^(candidate:\S+ \d \S+ \d+) \S+ \d+/, '$1 192.0.2.77 50009'), sdpMid: c.sdpMid } : c);
     };
   }, blocked);
   await p.goto(base);
@@ -41,8 +49,8 @@ try {
   await b.click('#b-apply');
   const answer = await link(b, '#a=');
   await b.waitForTimeout(LATE_MS);
-  const ice = await b.evaluate(() => globalThis.pcs[0].connectionState);
-  check('the browser that answered has given up by now', ice === 'failed', ice);
+  check('the browser that answered gave up meanwhile', await b.evaluate(() => globalThis.gaveUp === true));
+  check('…and Ephem told it to go on', await b.evaluate(() => globalThis.knocks > 0), String(await b.evaluate(() => globalThis.knocks)));
   check('Ephem has not: the answer is still on screen, with a word about Tor', await b.isVisible('#v-code .link') && await b.isVisible('#slow-path'));
   await a.fill('#t-answer', answer);
   await a.click('#b-answer');

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
 // Voice and video calls (docs/P2P-CHAT.md §32): in direct mode, between the two people of a chat.
-// Sound and picture go over a connection of their own, directly between the two browsers (never a
-// relay). Everything that sets it up travels inside the encrypted chat, with the secret both sides
-// derive the keys of call-worker.js from. One call at a time in a tab. The microphone and the
-// camera are on only while the call bar shows.
+// Sound and picture go over a connection of their own, directly between the two browsers, or through
+// a relay server that one of the two entered (§9.6). Everything that sets it up travels inside the
+// encrypted chat, with the secret both sides derive the keys of call-worker.js from. One call at a
+// time in a tab. The microphone and the camera are on only while the call bar shows.
 
 import { L } from './i18n.js';
 import { workerUrl } from './ui.js';
@@ -14,6 +14,7 @@ const RING_MS = 45_000;        // nobody answers
 const CONNECT_MS = 25_000;     // answered, but no path between the two
 const GATHER_MS = 3_000;       // §9.5, as for a chat
 const AFTER_SRFLX_MS = 1_500;
+const GATHER_RELAY_MS = 6_000; // with a relay server of the user's (§9.6)
 const PATH_WAIT_MS = 6_000;    // until the chat knows its own path (getStats)
 const MAX_CANDIDATES = 24;
 const TOLD_KEY = 'ephem-call-told';
@@ -24,7 +25,7 @@ let call = null;               // the call of this tab: see `begin`
 let ringer = 0;
 
 /** `host`: { error, sysLine(c, text), notify(text), display(c), can(c) → 0 no, 1 yes, 2 the other's
- *  version has no calls, send(c, bytes) → error text or '', stun() → [url], lanOnly(c), noV6(),
+ *  version has no calls, send(c, bytes) → error text or '', iceServers() → [server], lanOnly(c), noV6(),
  *  b64u, unb64u, busy() (a recording must stop) }. */
 export function init(host) {
   h = host;
@@ -37,6 +38,9 @@ export function init(host) {
   $('b-call-size').onclick = () => { $('call').classList.toggle('big'); draw(); };
   addEventListener('pagehide', () => { if (call) tell({ k: 'end', why: 'left' }); });
 }
+
+/** Whether this tab is in a call. */
+export const active = () => !!call;
 
 /** Whether chat `c` is in a call. */
 export const inCall = (c) => call?.c === c;
@@ -245,7 +249,7 @@ function waitForPath(me) {
 // ---- the connection -------------------------------------------------------------------------------
 
 async function connection(me, caller) {
-  const iceServers = h.lanOnly(me.c) ? [] : h.stun().map((urls) => ({ urls }));
+  const iceServers = h.lanOnly(me.c) ? [] : h.iceServers();
   me.pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
   me.pc.ontrack = ({ track }) => {
     if (call !== me) return;
@@ -263,6 +267,7 @@ async function connection(me, caller) {
       me.timer = setInterval(draw, 1_000);
       navigator.wakeLock?.request('screen').then((l) => { if (call === me) me.lock = l; else l.release(); }, () => {});
       draw();
+      throughRelay(me).then((yes) => { if (yes && call === me) h.sysLine(me.c, L('This call goes through a relay server that one of you entered. It sees both IP addresses and when you talk, never what.')); }, () => {});
     } else if (s === 'failed') {
       tell({ k: 'end', why: 'lost' });
       over(me.t0 ? ENDED.lost : L('No direct path for the call between your devices.'));
@@ -278,6 +283,19 @@ async function connection(me, caller) {
     { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(me.id), info: enc.encode(`ephem-call ${byCaller ? 'caller' : 'callee'} ${kind}`) },
     from, { name: 'AES-GCM', length: 256 }, false, [use]);
   me.caller = caller;
+}
+
+/** Whether the call goes through a relay server (§9.6). */
+async function throughRelay({ pc }) {
+  const all = await pc.getStats();
+  for (const t of all.values()) {
+    const pair = t.type === 'candidate-pair' && t.nominated && t.state === 'succeeded' ? t : null;
+    if (!pair) continue;
+    const ours = all.get(pair.localCandidateId), theirs = all.get(pair.remoteCandidateId);
+    // Its address may have been seen before it was announced: then it is called `prflx`.
+    if (ours?.candidateType === 'relay' || theirs?.candidateType === 'relay' || pc.remoteDescription.sdp.includes(` ${theirs?.address} ${theirs?.port} typ relay `)) return true;
+  }
+  return false;
 }
 
 /** Sound and picture of transceiver `t` go through call-worker.js, both ways: set before anything
@@ -307,10 +325,12 @@ async function gathered(me) {
   const { pc } = me;
   const t0 = performance.now();
   let srflx = 0;
+  const relay = pc.getConfiguration().iceServers.some((s) => s.username);
   while (pc.iceGatheringState !== 'complete') {
     const now = performance.now();
     if (!srflx && / typ srflx /.test(pc.localDescription.sdp)) srflx = now;
-    if (now - t0 > GATHER_MS || (srflx && now - srflx > AFTER_SRFLX_MS)) break;
+    const due = relay && !/ typ relay /.test(pc.localDescription.sdp);
+    if (now - t0 > (due ? GATHER_RELAY_MS : GATHER_MS) || (srflx && !due && now - srflx > AFTER_SRFLX_MS)) break;
     await new Promise((r) => setTimeout(r, 50));
   }
   while (call === me && !me.c.pathText && performance.now() - t0 < PATH_WAIT_MS) await new Promise((r) => setTimeout(r, 200));
@@ -340,8 +360,8 @@ const LINES = [
   /^a=extmap:\d{1,3} (urn:ietf:params:rtp-hdrext:sdes:mid|http:\/\/www\.ietf\.org\/id\/draft-holmer-rmcat-transport-wide-cc-extensions-01|http:\/\/www\.webrtc\.org\/experiments\/rtp-hdrext\/abs-send-time)$/,
 ];
 
-/** A description of a call, cut down to what one needs: no codec but ours, no relay, nothing we do
- *  not know. '' if that leaves no call. What addresses stay in it: `near`, those of a local network;
+/** A description of a call, cut down to what one needs: no codec but ours, nothing we do not
+ *  know. '' if that leaves no call. What addresses stay in it: `near`, those of a local network;
  *  `far`, all others; `v6`, IPv6 ones. Ours goes through this before it is sent, the other side's
  *  when it arrives. */
 export function clean(sdp, { near, far, v6 }) {
@@ -369,7 +389,7 @@ export function clean(sdp, { near, far, v6 }) {
     } else if (/^m=/.test(l)) return '';
     else if ((m = /^a=(rtpmap|fmtp|rtcp-fb):(\d{1,3}) [\w/=;, -]{1,200}$/.exec(l))) {
       if (kept.has(m[2])) out.push(l);
-    } else if ((m = /^a=candidate:(\S{1,40}) ([12]) udp (\d{1,10}) (\S{1,60}) (\d{1,5}) typ (host|srflx|prflx)\b/i.exec(l))) {
+    } else if ((m = /^a=candidate:(\S{1,40}) ([12]) udp (\d{1,10}) (\S{1,60}) (\d{1,5}) typ (host|srflx|prflx|relay)\b/i.exec(l))) {
       const name = HIDDEN.test(m[4]);
       // Any other name would be looked up, and tell whoever runs it that we are here.
       if (!name && !NUMERIC.test(m[4])) continue;

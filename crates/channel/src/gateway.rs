@@ -114,7 +114,7 @@ pub fn links(v: &Value, out: &mut Vec<Cid>) {
     }
 }
 
-fn response(status: &str, ctype: &str, body: &[u8]) -> Vec<u8> {
+pub fn response(status: &str, ctype: &str, body: &[u8]) -> Vec<u8> {
     head_and(status, ctype, "", body)
 }
 
@@ -129,7 +129,7 @@ fn head_and(status: &str, ctype: &str, extra: &str, body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn error(status: &str) -> Vec<u8> {
+pub fn error(status: &str) -> Vec<u8> {
     response(status, "text/plain; charset=utf-8", status.as_bytes())
 }
 

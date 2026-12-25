@@ -15,7 +15,7 @@
 | Implementation | Rust (edition 2024) → `wasm32-unknown-unknown` |
 | Transport | **Direct mode:** WebRTC DataChannel (SCTP / DTLS / ICE / UDP). **Tor mode** (opt-in, gated): a Tor client built into the WASM app, reaching Tor through Snowflake (§28) |
 | Signalling | Two-way out-of-band exchange (QR, link, paste, share) in direct mode; one-way invite in Tor mode. **No signalling server** |
-| Relay | None in direct mode (TURN disabled, relay candidates rejected). Tor mode routes through the volunteer Tor network, by explicit user choice only |
+| Relay | None in direct mode, unless one of the two entered a relay server of their own (§9.6); any other relay path is refused. Tor mode routes through the volunteer Tor network, by explicit user choice only |
 | STUN | Public, free, no registration: Google and Cloudflare by default (both dual-stack); user-editable (§9.3) |
 | Persistence | No messages, ever. Identity keys and contacts only if the user saves them, and only encrypted (§7.3) |
 | Targets | Desktop Chrome, Edge, Firefox and Safari; iOS Safari, as a tab and as an installed PWA (§17.5) |
@@ -86,7 +86,7 @@ There is no server, relay, database or history. Network paths can be thrown away
 | P5 | **Network paths are disposable.** Paths are rebuilt; identity, room and sequence numbers survive. |
 | P6 | **Encryption is mandatory and layered.** DTLS for transport, plus application E2E. |
 | P7 | **No history.** Private chats are RAM only, and keys are zeroized when the session ends. This applies to **every private chat, with no exception**. The only exception in the whole system is a separate, opt-in feature: **public channels** (§27), which are public, permanent publications and never contain private-chat data. |
-| P8 | **Failure is explicit.** No silent relay, whether a server or a peer. If there is no direct path, the application says so. There is never a silent switch between direct mode and Tor mode, in either direction. |
+| P8 | **Failure is explicit.** No silent relay, whether a server or a peer: only one that a user entered (§9.6), and both are told. If there is no direct path, the application says so. There is never a silent switch between direct mode and Tor mode, in either direction. |
 | P9 | **Trust is explicit.** Security is never stronger than (a) the integrity of the out-of-band channel and (b) the code served by the static host. The UI and documentation MUST say so. |
 | P10 | **Only our WASM.** The project builds and ships only the static web app (HTML, JS glue, WASM). No native companion, helper, daemon, extension or app-store build. A feature that cannot be done inside the browser sandbox is not built. Users MAY run third-party software on their own (a VPN, WARP, Kubo), but the app never requires it. |
 
@@ -133,7 +133,7 @@ Only a static host is required:
 
 ### 4.3 Forbidden
 
-Application backend, WebSocket or HTTP signalling, TURN, chat relay, message database, Redis, Kafka, IPFS message storage, a central presence service, central authentication, analytics or telemetry, remote logging, and third-party scripts. These bans apply **fully and without exception to private chats (1:1 and rooms)**.
+Application backend, WebSocket or HTTP signalling, TURN of ours or built in (§9.6: a user's own), chat relay, message database, Redis, Kafka, IPFS message storage, a central presence service, central authentication, analytics or telemetry, remote logging, and third-party scripts. These bans apply **fully and without exception to private chats (1:1 and rooms)**.
 
 - **Push services** (Google's, Apple's, Mozilla's, Microsoft's) MAY carry a notification without content from a saved contact to a device whose owner turned that on (§30). They never carry messages.
 - **Public Nostr relays** MAY hold encrypted text messages between two saved contacts who both turned that on, in Tor mode, for at most 14 days (§34). They learn neither who nor what.
@@ -484,7 +484,7 @@ Only UDP candidates with component 1 are carried.
 
 - Sizes: 7 bytes (v4) or 19 bytes (v6 or mDNS).
 - The receiver rebuilds each `a=candidate` line. It derives the foundation from `tag`, computes the priority with the RFC 8445 formula (type preference host 126, srflx 100), and uses `raddr 0.0.0.0 rport 0`.
-- `relay`, TCP and `prflx` candidates are **never** encoded.
+- TCP and `prflx` candidates are **never** encoded; `relay` only from the user's own relay server (§9.6), and then the code's version is 3.
 
 ### 8.5 Encoding and size
 
@@ -524,7 +524,7 @@ Only UDP candidates with component 1 are carried.
 
 ```js
 {
-  iceServers: [{ urls: STUN_LIST }],   // never contains turn: / turns:, asserted in Rust before the call
+  iceServers: [{ urls: STUN_LIST }],   // and the user's own relay server, if one was entered (§9.6)
   iceTransportPolicy: 'all',
   bundlePolicy: 'max-bundle',
   rtcpMuxPolicy: 'require',
@@ -539,9 +539,9 @@ Only UDP candidates with component 1 are carried.
 
 ### 9.2 Relay prohibition (defence in depth)
 
-1. `iceServers` MUST NOT contain TURN URLs. Rust validates this and aborts if it finds one.
-2. Remote candidates of type `relay`, and any candidate over TCP, are **dropped before they are applied**.
-3. After `connected`, and again after every selected-pair change, `getStats()` is read. If `candidateType` is `relay` on either side of the selected pair, the connection is closed with `E_RELAY_REJECTED`.
+1. No TURN server is built in. `iceServers` holds one only if the user entered it (§9.6).
+2. Remote candidates of type `relay` are taken only from a code of version 3, or from the peer's encrypted message in an ICE restart (§13), and any candidate over TCP is **dropped before it is applied**.
+3. After `connected`, and again after every selected-pair change, `getStats()` is read. If `candidateType` is `relay` on either side of the selected pair and neither side entered a relay server, the connection is closed with `E_RELAY_REJECTED`.
 4. **Limit:** candidate types are self-declared, so a peer can route through its own relay or VPN behind a `host` or `srflx` label. We guarantee that *we* introduce no relay, not that the peer's path is relay-free.
 
 ### 9.3 STUN and mDNS reality
@@ -558,7 +558,7 @@ Only UDP candidates with component 1 are carried.
   | `stun:global.stun.twilio.com:3478` | Twilio | no (optional) |
 
 - The default has **two** servers from two operators. That covers one operator being down while keeping gathering fast: Chromium warns that five or more servers slow down discovery, and every extra server is one more operator that sees the user's IP.
-- The list is editable in settings, with a limit of 4 entries. Only `stun:` URLs are accepted; `turn:` and `turns:` are rejected (§9.2).
+- The list is editable in settings, with a limit of 4 entries. Only `stun:` URLs are accepted; a `turn:` server has a field of its own (§9.6).
 - Whether each default server has an IPv6 (AAAA) address is checked in spike S8. A dual-stack server is needed for the direct IPv6 path.
 - **LAN-only mode**: no STUN, only mDNS host candidates, and the `LAN_ONLY` flag is set in the invite.
 
@@ -578,6 +578,27 @@ The builder filters by mode **regardless of what the browser exposes**.
 
 - Codes are sent without trickle ICE: we wait for `icegatheringstate === 'complete'`, or for 1 500 ms after the first srflx candidate, with a hard cap of 3 000 ms.
 - Candidates that arrive late are ignored for the code. They may still be used later through T1 (§13).
+- With a relay server of one's own (§9.6) we wait for its address, too, with a hard cap of 6 000 ms.
+
+### 9.6 One's own relay server (TURN, 2026-12-25, empty by default)
+
+Two people behind strict NATs have no direct path, and neither has a network that lets no UDP out. Whoever runs a TURN server, or knows somebody who does, can enter it: **Settings → Own relay server**, with its user name and password. It is an exception to P8 and §9.2 that a user makes for themselves; Ephem names no server and has none.
+
+- `turn:` or `turns:host[:port][?transport=udp|tcp]`, one server, user name and password of at most 256 bytes. Kept in this browser (`ephem-relay` in local storage, **unencrypted**, like the STUN list), never in the key file, and gone with a wipe.
+- **One of the two having one is enough.** Its address goes into the code like the others (tags 5 and 6, priority 0: used only if nothing else connects). A full list gives up its last address for it.
+- A code with such an address has **version 3**, so that an older Ephem says "another version" instead of "broken code". Every other code stays at version 2.
+- **Both are told.** Whoever opens such an invite is asked first, also when it comes by an introduction (§37) or a call without a code (§35); a room names each member whose connection goes that way; the chat says "Connected through a relay server that one of you entered", and the lines of §18 name the path.
+- Used by chats, rooms, calls (§32) and reconnects (§13). Not with **LAN only**, and never in Tor mode.
+- **What the server sees:** both IP addresses, when the two talk and how much. Never content: DTLS and Noise (§10) end at the two people. The password goes to the server only (as a hash, by the TURN protocol), never to the peer.
+- **What a wrong or hostile one can do:** drop packets, or log. It cannot read, alter or join.
+
+### 9.7 Keeping the way open until the answer is applied (2026-12-25)
+
+- **What went wrong:** whoever answers starts ICE at once. Chromium stops its checks after about 15 s, and an ordinary home router closes the opening some 30 s after the last packet nobody answered. If the inviter applied the answer later than that, its packets were dropped for good. Measured in `checks/nat-lab/`: 40 s worked, 60 s never did.
+- **What we do:** while an answer waits to be applied (`awaits_offerer`), and the browser has given up, it is given the addresses of the invite again every 15 s, under a new foundation. The same address under the same foundation is ignored; under a new one the checks start over. It ends when the invite expires.
+- This sends a few small packets to the addresses that the inviter put into the code, nowhere else.
+- Two **strict** NATs, or one of them, still have no direct path (§9.6, or Tor mode).
+- **Tests:** `checks/nat-lab/e2e_nat.mjs` with two browsers behind routers of their own: `late` (answers after 60 and 90 s), `strict` (with a relay server on one side), `blocked` (none). `docs/PLAN-NAT.md` has the measurements. Not tested: Firefox and Safari, and real mobile networks.
 
 ## 10. Application cryptography
 
@@ -1207,7 +1228,7 @@ Members     4 / 8  (links 5 / 6)
 
 - "Chats and rooms use hybrid post-quantum encryption (X25519 and ML-KEM-768)." Not: "quantum-proof"; and not for Tor itself, channels, boards or signatures.
 - "Messages are encrypted in transit (DTLS) and end-to-end at the application layer."
-- "Chat traffic travels directly between peers; the app uses no relay and rejects relay paths."
+- "Chat traffic travels directly between peers; the app has no relay and refuses relay paths, except through a server that one of the two entered."
 - "There is no server-side or app-side chat history."
 - "Your identity is independent of your network connection."
 - "Authenticity depends on how you exchanged codes. Compare the safety code when you did not meet in person."
@@ -1466,7 +1487,7 @@ None.
 - A DHT.
 - Blockchain or IPFS message storage.
 - Server-side signalling.
-- TURN fallback.
+- A relay server of ours, or a built-in one (a user can enter their own, §9.6).
 - Persistent history.
 - Multi-frame QR.
 - Single-QR bootstrap in **direct mode** (impossible, §25.1 R1). Tor mode supports it (§28.4).
@@ -1786,7 +1807,7 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 
 ### 32.4 Addresses
 
-- A call shows both people's addresses to each other, as a direct chat does. **No relay, ever** (P8): relay candidates are cut from both descriptions.
+- A call shows both people's addresses to each other, as a direct chat does. No relay of ours: a call goes through a relay server only if one of the two entered one (§9.6), and then both chats say so.
 - A browser that may use the microphone no longer hides the device's addresses in the local network. The app cuts them, unless the chat itself runs inside the local network or **LAN only** is set. **Drop IPv6 addresses** applies to calls as well.
 - **The other side's addresses pass the same settings:** our browser would try them from our own address. LAN only keeps local ones, Drop IPv6 no IPv6 one. A host name is never accepted, only numbers and the `….local` names browsers put in place of an address they hide.
 - **With some VPNs a call can show the real address even when a chat does not**, because the same permission lets the browser use every network connection of the device. The app says so before the first call and asks.
@@ -1952,6 +1973,84 @@ What a channel recommends (§27.1) is found by whoever follows it. Search also f
 ### 36.4 Tests
 
 `cargo test -p ephem-mail` (work, id, taking back) and `checks/tor-lab/e2e_tor_find.mjs`: announcing a channel and a board, forged and broken announcements, words in title and description, recommendations first, turning it off. On 2026-12-25 `nos.lol`, `relay.primal.net` and `nostr.mom` kept a random event of this kind and gave it back when asked for the kind (directly, not over Tor); `relay.damus.io` did not take the connection.
+
+## 37. Introducing two people to each other (built 2026-12-25)
+
+Somebody who has a chat with each of two people connects them, without cards or codes to carry around.
+
+- **🤝** in a chat lists the other people one has a chat with right now, on a version that knows introductions (capability bit 12). It works in both modes, not in rooms and not from one's other device (§7.7).
+- Everything travels as record INTRO (`0x19`, IGNORABLE, JSON of at most 4 KiB) in the two chats that exist:
+
+| Message | From → to | Meaning |
+|---|---|---|
+| `ask {id, n, p}` | introducer → both | "I want to introduce you to `n`": the name the introducer uses, and the key of that person |
+| `yes`, `no` | each → introducer | |
+| `make` | introducer → the first | Both said yes: make an invite |
+| `code {c}` | the first → introducer → the second | The invite; in direct mode the answer goes back the same way |
+| `up` | the first → introducer | The two are connected |
+| `off` | introducer → whoever waits | It will not happen (15 minutes at most) |
+
+- **Nothing happens before both agree.** Until then neither learns more than the name and the key. In direct mode the question says that the two will see each other's IP address.
+- The new chat opens without taking the screen. It is an ordinary chat of its own; the introducer is not part of it and gets none of it.
+- **Trust.** The introducer carries the codes, and could put themselves in the middle by handing out invites of their own. Each side therefore checks that the key that connected is the one it was told; that stops a mix-up, not a dishonest introducer, who names the keys, too. The chat says so: **only comparing the safety codes** shows that nobody, the introducer included, sits between the two. The new contact is not marked as verified.
+- **Tests:** `checks/e2e_intro.mjs`, `checks/tor-lab/e2e_tor_intro.mjs` (one scenario, `checks/intro_scenario.mjs`): asked, declined, agreed, the same two twice, the safety codes, the introducer sees none of it.
+
+## 38. App lock (built 2026-12-25, off by default)
+
+- **Settings → Lock.** After 1 to 60 minutes without a touch or key, or by **🔒**, a cover hides the screen until the lock code is typed. Chats, calls and downloads go on under it; notifications come as if the tab were in the background, and nothing is marked as read. A link opened meanwhile waits until it is unlocked. Ephem asks for the code at the start, too.
+- At least 4 characters. Of the code only an Argon2id mark (§7.3's parameters, a salt of this browser) is kept, in local storage. After 3 wrong codes each further one costs time: 5 s, doubled up to 5 minutes, also across reloads.
+- **Forgot it?** Erases Ephem from the device (§17.6). There is no other way in, and no hint.
+- **What it is for:** somebody who picks up the unlocked device. **What it is not for:** a program on the device, developer tools, or a copy of the browser's profile. The page's memory still holds the chats, and a short code can be tried out from a copy of the mark. Remembered identities stay encrypted under their passphrase as before.
+
+## 39. Panic passphrase (built 2026-12-25)
+
+For somebody who is made to open Ephem. Typed where the passphrase of a remembered identity or the lock code is asked for, it **erases everything Ephem keeps in this browser** and then opens as if it had been the right one.
+
+- Erased: as by quick wipe (§17.6): identities, contacts, channels, boards, unsent posts, settings, in all tabs. The app itself stays installed for use offline, with the Tor part or a language file if they were loaded once. The language stays, since a page that changes its language would give it away.
+- Then Ephem starts with **new, empty identities under the old labels**, with the panic passphrase as their passphrase; the one that was asked for is signed in. An active lock stays on, with the same minutes.
+- At least 12 characters, and neither the lock code nor the passphrase of a remembered identity.
+- Only an Argon2id mark is kept. The mark exists **from the first remembered identity on, random until a panic passphrase is set**, so neither the screen nor the storage tells whether there is one. Settings never shows it, not even to its owner.
+- **Limits:** contacts still have what was said, and other devices and downloaded key files keep everything. A device examined by experts can show that something was deleted, as with every deletion in a browser. Somebody who knows the contacts of the person will wonder about an empty list, and whoever saw the sign-in list before can notice that the short names (`anon_…`) are new.
+- It works wherever a passphrase is asked for, also when signing in with a key file. The file itself is not touched.
+- **Tests:** `checks/e2e_lock.mjs` (31 checks): §38 and §39.
+
+## 40. Private messages to a channel's owner (built 2026-12-25, off by default)
+
+Anybody can write to the owner of a channel without a name. Text only. The owner can answer while the writer's page is open.
+
+### 40.1 How it works
+
+- The owner ticks **Let readers write to you privately**. The manifest says so (a signed field, `tips`), and readers see **✉ Write to the owner privately**. Mirrors cannot take messages: only the owner's tab has the keys, so it has to be open.
+- The channel's own onion service answers two more requests (`crates/tip`, without I/O of its own):
+
+| Request | Answer |
+|---|---|
+| `GET /tip` | X25519 key and ML-KEM-768 key of this tab, a random seed, the effort; signed with both keys of the channel (§31) under `ephem-tip-offer` |
+| `POST /tip`, first byte 1 | The writer's half of the key exchange, a solved puzzle, the first box |
+| `POST /tip`, first byte 2 | The number of the conversation (16 bytes) and a box |
+
+- **Keys:** one for each direction from X25519 and ML-KEM-768 together (§10). Every box is ChaCha20-Poly1305 with a random nonce; an answer is bound to the nonce of its request, so it cannot be replayed or swapped.
+- **The writer's page asks every 10 to 25 s**, at random, for what the owner wrote. A message says which number it has, so one whose answer got lost arrives once.
+- **Work (Equi-X, as for boards):** effort 2000 for the first message of a conversation, some seconds to half a minute. It doubles with every 8 conversations the owner has not answered, up to 64 times. The puzzle is bound to the writer's keys and the tab's seed: it cannot be made in advance or used twice.
+- **Limits:** 64 conversations, 50 messages from a writer and 100 from the owner in each, 4096 bytes a message.
+- **Copies:** a message is copied into its request and into its box, once each on both sides (setup path, no data path).
+
+### 40.2 Who sees what
+
+- **The owner** sees text and times. No address, name or key that means anything elsewhere: the writer's page makes new keys for each conversation, on circuits of their own. An identity that is signed in is not used and not mentioned.
+- **The writer** knows that the owner of this channel's keys answers, and nobody else. It does not follow that the owner is who they say they are.
+- **Everybody else** sees nothing of it. Whoever watches both ends could match times, as with everything over Tor (§28). The owners of two channels who compare notes could guess that two conversations belong to one person if they start or end together.
+- **Nothing is stored.** Both sides keep the conversation in the tab's memory; closing either ends it. The keys live as long as the owner's tab: until then somebody who takes over that device could open what was recorded.
+- The page warns the writer: style and content can give a person away. It warns the owner: do not open links or files because a stranger asks.
+
+### 40.3 What can go wrong
+
+- Somebody with much computing power can fill the 64 places. The owner deletes conversations; new writers are told to try later.
+- When another device takes the channel over from the vault without its posts (§27), the switch is off there until the owner ticks it again.
+
+### 40.4 Tests
+
+`cargo test -p ephem-tip` and `checks/tor-lab/e2e_tor_tips.mjs`: off by default, turning it on, the first message with its work, answers, an answer that gets lost, two writers who see nothing of each other, deleting, turning it off. Not tested: the public Tor network, and how long the work takes on a phone.
 
 ---
 

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 Anton (darkcite)
+[package]
+name = "ephem-tip"
+description = "Ephem private messages to a channel's owner: the owner's signed offer, sealed requests and answers, proof of work"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ephem-proto = { path = "../proto" }
+ephem-crypto = { path = "../crypto" }
+ephem-pqsig = { path = "../pqsig" }
+ephem-channel = { path = "../channel" }
+ephem-board = { path = "../board", default-features = false }
+blake2 = { version = "0.10", default-features = false }
+zeroize = "1"
+
+[dev-dependencies]
+equix = { version = "=0.7.0", default-features = false }
