@@ -9,6 +9,7 @@
 #![allow(clippy::result_unit_err)]
 
 pub mod b64url;
+pub mod audio;
 pub mod buf;
 pub mod candidate;
 pub mod card;

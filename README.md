@@ -4,7 +4,7 @@
 
 Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the browser (Rust → WebAssembly). No account, no server, no history.
 
-- **Chats and rooms** (up to 16 people), up to 16 of them open at once in one tab: replies, edits, deletes, reactions, read receipts, self-destructing messages, photos (without their location and camera data) and files, straight from tab to tab.
+- **Chats and rooms** (up to 16 people), up to 16 of them open at once in one tab: replies, edits, deletes, reactions, read receipts, self-destructing messages, photos (without their location and camera data), voice messages and files, straight from tab to tab.
 - **Direct mode** (`app/`): WebRTC DataChannel between the browsers, Noise KK with ML-KEM-768 (post-quantum hybrid); two codes, one each way, by QR or link; never a relay. Without a direct path the same chat goes on through Tor, if both people ask for it.
 - **Tor mode** (`app/tor.html`): the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats go onion service to onion service with Noise IK and ML-KEM-768, so nobody sees anyone's IP address. One code, no answer; saved contacts reconnect without a code. Optional Snowflake **bridge lines** for networks where the defaults are blocked.
 - **Contacts** can be called through Tor without a code, the list shows who is online, and messages to someone away wait in the open tab.

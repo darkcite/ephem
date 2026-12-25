@@ -391,18 +391,20 @@ export class App {
         return ret;
     }
     /**
-     * Announces a file of `size` bytes, or a photo (`photo` = width | height << 16 in pixels, 0 =
-     * no photo), whose name of `len` bytes is at `text_ptr()` (§11.8). Returns its chat_seq or -error code; members ask
-     * for the content with FILE_GET.
+     * Announces a file of `size` bytes, a photo (`kind` 1, `dims` = width | height << 16 in
+     * pixels) or a voice message (`kind` 2, `dims` = seconds), whose name of `len` bytes is at
+     * `text_ptr()` (§11.8). Returns its chat_seq or -error code; members ask for the content with
+     * FILE_GET.
      * @param {number} len
      * @param {number} size
-     * @param {number} photo
+     * @param {number} kind
+     * @param {number} dims
      * @param {number} reply_sender
      * @param {number} reply_seq
      * @returns {number}
      */
-    file_send(len, size, photo, reply_sender, reply_seq) {
-        const ret = wasm.app_file_send(this.__wbg_ptr, len, size, photo, reply_sender, reply_seq);
+    file_send(len, size, kind, dims, reply_sender, reply_seq) {
+        const ret = wasm.app_file_send(this.__wbg_ptr, len, size, kind, dims, reply_sender, reply_seq);
         return ret;
     }
     /**
@@ -3385,6 +3387,19 @@ export class Tunnel {
 if (Symbol.dispose) Tunnel.prototype[Symbol.dispose] = Tunnel.prototype.free;
 
 /**
+ * What a received voice message is, from its first bytes: 1 WebM, 2 MP4, 3 Ogg, or 0 if it must
+ * not be played.
+ * @param {Uint8Array} head
+ * @returns {number}
+ */
+export function audio_info(head) {
+    const ptr0 = passArray8ToWasm0(head, wasm.__wbindgen_export);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.audio_info(ptr0, len0);
+    return ret >>> 0;
+}
+
+/**
  * What a received photo is, from its first bytes: format (1 JPEG, 2 PNG) << 28 | height << 14 |
  * width, or 0 if it must not be shown.
  * @param {Uint8Array} head
@@ -3550,7 +3565,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_6954(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_6960(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3651,7 +3666,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_6954_193(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_6960_194(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3681,7 +3696,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_6954_194(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_6960_195(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -3885,17 +3900,17 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 843, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_6925);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_6931);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 670, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5628);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5631);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 376, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3342);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3345);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -3927,30 +3942,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_3342(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3342(arg0, arg1);
+function __wasm_bindgen_func_elem_3345(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_3345(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_5628(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_5628(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_5631(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_5631(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_6954(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_6954(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_6960(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_6960(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6954_193(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_6954_193(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_6960_194(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_6960_194(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6954_194(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_6954_194(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_6960_195(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_6960_195(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_6925(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_6931(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_6925(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_6931(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

@@ -65,6 +65,7 @@ struct Seen {
     no_path: Option<ErrorCode>,
     slow: u32,
     onion: bool,
+    kinds: Vec<(FileKind, u16)>,
     files: Vec<(u64, String, u32, u32)>,
     gets: Vec<(u64, u32, u32)>,
     data: Vec<(u64, u32, Vec<u8>)>,
@@ -92,7 +93,10 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::IdentitySent => seen.identity_sent = true,
         Event::IdentityReceived(b) => seen.identity = b.to_vec(),
         Event::Chat { msg, text, ttl_s, reply } => seen.chats.push((msg.seq, text.to_vec(), ttl_s, reply)),
-        Event::File { msg, meta, ttl_s, .. } => seen.files.push((msg.seq, meta.name.to_owned(), meta.size, ttl_s)),
+        Event::File { msg, meta, ttl_s, .. } => {
+            seen.files.push((msg.seq, meta.name.to_owned(), meta.size, ttl_s));
+            seen.kinds.push((meta.kind, meta.width));
+        }
         Event::FileGet { seq, off, len: 0 } => seen.told.push((seq, off)),
         Event::FileGet { seq, off, len } => seen.gets.push((seq, off, len)),
         Event::FileData { seq, off, bytes } => seen.data.push((seq, off, bytes.to_vec())),
@@ -1442,6 +1446,22 @@ fn file_for_a_peer_that_does_not_take_files() {
     p.settle();
     let text = String::from_utf8(p.b.seen.chats[0].1.clone()).unwrap();
     assert!(p.b.seen.files.is_empty() && text.contains("cat.jpg") && text.contains("too old"), "{text}");
+}
+
+#[test]
+fn voice_message_and_a_peer_that_knows_files_only() {
+    let mut p = connect();
+    let mut buf = [0u8; MAX_META];
+    let mut b = Buf::new(&mut buf);
+    FileMeta { size: 900, kind: FileKind::Voice, width: 12, height: 0, name: "voice.webm" }.encode(&mut b).unwrap();
+    act!(p.a, send_file(NOW_MS, None, b.as_slice(), None)).unwrap();
+    p.a.s.peer_caps &= !caps::VOICE;
+    act!(p.a, send_file(NOW_MS, None, b.as_slice(), None)).unwrap();
+    act!(p.a, send_chat(NOW_MS, None, b"heard?", None)).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.kinds, vec![(FileKind::Voice, 12), (FileKind::File, 0)]);
+    assert_eq!(p.b.seen.files.iter().map(|f| (f.1.as_str(), f.2)).collect::<Vec<_>>(), vec![("voice.webm", 900); 2]);
+    assert_eq!(p.b.seen.chats.len(), 1);
 }
 
 #[test]

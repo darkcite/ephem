@@ -16,11 +16,12 @@ import * as channels from './channels.js';
 import * as boards from './boards.js';
 import * as tunnel from './tunnel.js';
 import * as files from './files.js';
+import * as voice from './voice.js';
 import * as perf from './perf.js';
 import { avatar, rowButton } from './ui.js';
 
 const TOR = document.documentElement.dataset.mode === 'tor';
-let App, qr_svg_path, photo_info, mod;
+let App, qr_svg_path, photo_info, audio_info, mod;
 
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
@@ -919,6 +920,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     }
     case EV.FILE: {
       const f = { name: text(ptr, len), size: mv.getUint32(META.SIZE, true), photo: mv.getUint8(META.KIND) === 1, w: mv.getUint16(META.WIDTH, true), h: mv.getUint16(META.HEIGHT, true) };
+      f.voice = mv.getUint8(META.KIND) === 2 ? f.w || 1 : 0; // seconds
       files.announced(c, addMessage(c, from, num, files.label(f), mv.getUint32(META.TTL, true), replyOf(mv)), f);
       if (!c.room) c.$('peer-state').textContent = '';
       break;
@@ -1413,6 +1415,10 @@ function wire(c) {
   on('b-attach', () => c.$('i-files').click());
   c.$('i-files').onchange = () => { const list = [...c.$('i-files').files]; c.$('i-files').value = ''; files.add(c, list); };
   c.$('c-original').onchange = () => files.redraw(c);
+  on('b-voice', () => voice.start(c));
+  on('b-rec-drop', () => voice.stop('drop'));
+  on('b-rec-keep', () => voice.stop('keep'));
+  on('b-rec-send', () => voice.stop('send'));
   c.$('t-msg').addEventListener('paste', (e) => {
     const list = [...e.clipboardData.files];
     // Text copied from an office program brings its picture along: the text is meant.
@@ -1986,7 +1992,7 @@ function send(ev, c) {
 function announce(c, f) {
   const reply = c.composing?.mode === 'reply' ? { sender: c.composing.sender, seq: c.composing.seq } : null;
   A(c);
-  const seq = app.file_send(writeText(f.name), f.size, f.photo ? f.w | (f.h << 16) : 0, reply?.sender ?? 0, reply?.seq ?? 0);
+  const seq = app.file_send(writeText(f.name), f.size, f.photo ? 1 : f.voice ? 2 : 0, f.photo ? f.w | (f.h << 16) : f.voice, reply?.sender ?? 0, reply?.seq ?? 0);
   if (seq < 0) {
     refused(seq);
     return null;
@@ -2509,7 +2515,7 @@ async function main() {
   }
   const frag = takeFragment();
   mod = await import(TOR ? './pkg/ephem_tor.js' : './pkg/ephem.js');
-  ({ App, qr_svg_path, photo_info } = mod);
+  ({ App, qr_svg_path, photo_info, audio_info } = mod);
   // The wasm module is fetched with the SHA-384 pinned in the page (§17.2).
   const wasmSri = document.querySelector('meta[name="ephem-wasm"]')?.content;
   const wasmUrl = new URL(TOR ? './pkg/ephem_tor_bg.wasm' : './pkg/ephem_bg.wasm', import.meta.url);
@@ -2579,11 +2585,12 @@ async function main() {
   $('b-scan-cancel').onclick = () => scanStop?.();
   files.init({
     select: (c) => (chats.has(c.id) && app.select(c.id) ? app : null),
-    enc, photoInfo: photo_info, overTor, error, announce, toBottom, save: saveBlob,
+    enc, photoInfo: photo_info, audioInfo: audio_info, overTor, error, announce, toBottom, save: saveBlob,
     autoShow: () => $('c-photos').checked,
     atBottom: (c) => c === shown && atBottom(),
   });
   $('viewer').onclick = files.closeViewer;
+  voice.init({ error, onScreen, canSend: files.canSend, done: files.addVoice });
   $('c-photos').onchange = savePrefs;
   // A file dropped beside a chat would replace the page, and every chat with it.
   const fileDrag = (e) => e.dataTransfer?.types.includes('Files');

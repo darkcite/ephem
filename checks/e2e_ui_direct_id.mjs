@@ -73,7 +73,8 @@ try {
     const file = fs.readFileSync(await a.lastDownload.path());
     row('b-id-do-save i-label', 'label, passphrase twice', 'a key file and the same as text; same handle; the label is shown', a.lastDownload.suggestedFilename() === 'ephem-Work.p2pkey' && file.toString('base64url') === keyA && handleA === before && /“Work”/.test(await a.textContent('#id-desc')), `${a.lastDownload.suggestedFilename()}, ${file.length} bytes`);
     row('t-keytext', 'the key text', 'does not contain the nickname in clear', !file.includes('Alice') && file.includes('Work'));
-    row('c-remember', 'on', 'the identity is in the device list, in use', /Work.*in use/.test((await slotsOf(a)).join()), (await slotsOf(a)).join());
+    // Written to the device after the download.
+    row('c-remember', 'on', 'the identity is in the device list, in use', await holds(a, () => /Work.*in use/.test(document.querySelector('#slots').textContent), null, 5000), (await slotsOf(a)).join());
     row('b-id-temp b-card-reset', 'after saving', 'both appear', await a.isVisible('#b-id-temp') && await a.isVisible('#b-card-reset'));
   });
 

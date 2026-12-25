@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-// Photos and files in chats and rooms (docs/P2P-CHAT.md §11.8). A file is announced by a message;
+// Photos, voice messages and files in chats and rooms (docs/P2P-CHAT.md §11.8). A file is announced by a message;
 // its content stays with the sender until a receiver asks for it, piece by piece (Rust keeps the
 // order and the windows, over reconnects too). This module holds the contents in this tab, encodes
 // photos anew (which removes camera and location data), and shows and saves what arrives.
+
+import { EXT, clock, drop as dropRecording, player } from './voice.js';
 
 const MB = 1024 * 1024;
 const MAX = 100 * MB;          // crates/proto/src/file.rs MAX_FILE
@@ -15,14 +17,15 @@ const LOADS = 2;               // at a time from one person, crates/core/src/ses
 const MAX_TRAY = 10;
 const SIDE = 2560, SIDE_TOR = 1600; // longest side of a photo we send, pixels
 const AUTO_MAX = 10 * MB;      // larger photos wait for a tap
-const HEAD = 64 * 1024;        // a photo's size is read from its first bytes
+const HEAD = 64 * 1024;        // what a photo or a voice message is, is read from its first bytes
+const AUDIO = [null, 'audio/webm', 'audio/mp4', 'audio/ogg']; // crates/proto/src/audio.rs
 const LINGER_MS = 600_000;     // crates/core/src/messages.rs HOLD_MS
 const BACKPRESSURE = -0x42;
 
 let h;                         // what app.js provides (see `init`)
 
 /** `host`: { select(c) → the Rust App with chat `c` loaded, or null if it is over; enc (a
- *  TextEncoder); photoInfo(bytes); overTor(c); autoShow(); atBottom(c); toBottom(); error(text);
+ *  TextEncoder); photoInfo(bytes); audioInfo(bytes); overTor(c); autoShow(); atBottom(c); toBottom(); error(text);
  *  announce(c, file) → its message, or null (the user was told why); save(blob, name) }. */
 export function init(host) {
   h = host;
@@ -74,8 +77,7 @@ async function encode(file, side) {
 
 /** Puts files in the tray above the message field; they go out with Send. */
 export async function add(c, list) {
-  if (!c.open || c.$('f-send').hidden) return;
-  if (!h.select(c)?.takes_files()) return h.error('Your peer’s version of Ephem cannot receive files. Ask them to reload the page and tap Update.');
+  if (!canSend(c)) return;
   const tor = h.overTor(c);
   const max = tor ? MAX_TOR : MAX;
   for (const file of list) {
@@ -106,10 +108,33 @@ export async function add(c, list) {
   }
 }
 
+/** A finished recording `v` = { blob, type, secs }: sent at once, or into the tray. */
+export function addVoice(c, v, send) {
+  const file = new File([v.blob], `voice.${EXT[v.type]}`, { type: v.type });
+  const it = { file, media: false, photo: null, voice: v.secs, url: URL.createObjectURL(file), busy: false };
+  if (send && sendOne(c, it, false)) return;
+  it.player = player(it.url, it.voice);
+  c.tray.push(it);
+  redraw(c);
+}
+
+/** Whether chat `c` can take a file now; the user is told if not. */
+export function canSend(c) {
+  if (!c.open || c.$('f-send').hidden) return false;
+  if (h.select(c)?.takes_files()) return true;
+  h.error('Your peer’s version of Ephem cannot receive files. Ask them to reload the page and tap Update.');
+  return false;
+}
+
+function dropItem(it) {
+  it.player?.close();
+  if (it.url) URL.revokeObjectURL(it.url);
+}
+
 const tooLarge = (file, tor) => `“${cleanName(file.name)}” is too large (${sizeText(file.size)}). The limit is ${tor ? '10 MB through Tor' : '100 MB'}.`;
 
 function clearTray(c) {
-  for (const it of c.tray) if (it.url) URL.revokeObjectURL(it.url);
+  c.tray.forEach(dropItem);
   c.tray = [];
   c.$('c-original').checked = false;
   redraw(c);
@@ -125,14 +150,15 @@ export function redraw(c) {
   for (const it of c.tray) {
     const li = document.createElement('li');
     const asPhoto = it.photo && !original;
-    if (it.url) {
+    if (it.voice) li.append(it.player.box);
+    else if (it.url) {
       const img = document.createElement('img');
       img.src = it.url;
       img.alt = '';
       li.append(img);
     }
     const t = document.createElement('span');
-    t.textContent = it.busy ? 'Preparing the photo…' : asPhoto ? `Photo, ${sizeText(it.photo.blob.size)}` : `${cleanName(it.file.name)}, ${sizeText(it.file.size)}`;
+    t.textContent = it.voice ? 'Voice message' : it.busy ? 'Preparing the photo…' : asPhoto ? `Photo, ${sizeText(it.photo.blob.size)}` : `${cleanName(it.file.name)}, ${sizeText(it.file.size)}`;
     li.append(t);
     if (!it.busy && !asPhoto && it.media) {
       const w = document.createElement('em');
@@ -145,7 +171,7 @@ export function redraw(c) {
     x.textContent = '✕';
     x.title = 'Remove';
     x.onclick = () => {
-      if (it.url) URL.revokeObjectURL(it.url);
+      dropItem(it);
       c.tray.splice(c.tray.indexOf(it), 1);
       redraw(c);
     };
@@ -162,26 +188,31 @@ export function sendTray(c) {
     return false;
   }
   const original = c.$('c-original').checked;
-  const max = h.overTor(c) ? MAX_TOR : MAX; // the chat may go on through Tor since
   while (c.tray.length) {
-    const it = c.tray[0];
-    const p = original ? null : it.photo;
-    const blob = p ? p.blob : it.file;
-    if (blob.size > max) {
-      h.error(tooLarge(it.file, h.overTor(c)));
-      return false;
-    }
-    const f = { name: p ? p.name : cleanName(it.file.name), size: blob.size, photo: !!p, w: p?.w || 0, h: p?.h || 0 };
-    const m = h.announce(c, f);
-    if (!m) return false;
-    c.shelf.set(m.seq, { blob, size: blob.size, to: new Map() });
-    m.file = { ...f, state: 'mine', url: '', got: 0 };
-    if (p) m.file.url = URL.createObjectURL(blob);
-    render(c, m);
-    if (it.url) URL.revokeObjectURL(it.url);
+    if (!sendOne(c, c.tray[0], original)) return false;
     c.tray.shift();
   }
   clearTray(c);
+  return true;
+}
+
+/** Announces `it` and keeps its content for whoever asks. False if it was refused. */
+function sendOne(c, it, original) {
+  const tor = h.overTor(c); // the chat may go on through Tor since it was chosen
+  const p = original ? null : it.photo;
+  const blob = p ? p.blob : it.file;
+  if (blob.size > (tor ? MAX_TOR : MAX)) {
+    h.error(tooLarge(it.file, tor));
+    return false;
+  }
+  const f = { name: p ? p.name : cleanName(it.file.name), size: blob.size, photo: !!p, w: p?.w || 0, h: p?.h || 0, voice: it.voice || 0 };
+  const m = h.announce(c, f);
+  if (!m) return false;
+  c.shelf.set(m.seq, { blob, size: blob.size, to: new Map() });
+  m.file = { ...f, state: 'mine', url: '', got: 0 };
+  if (p || f.voice) m.file.url = URL.createObjectURL(blob);
+  render(c, m);
+  dropItem(it);
   return true;
 }
 
@@ -252,7 +283,7 @@ export function active(c) {
 export function announced(c, m, f) {
   m.file = { ...f, state: 'offered', url: '', got: 0 };
   render(c, m);
-  if (f.photo && f.size <= AUTO_MAX && h.autoShow()) queueMicrotask(() => { if (c.msgs.get(m.li.dataset.key) === m && h.select(c)?.knows(m.sender)) load(c, m, false); });
+  if ((f.photo || f.voice) && f.size <= AUTO_MAX && h.autoShow()) queueMicrotask(() => { if (c.msgs.get(m.li.dataset.key) === m && h.select(c)?.knows(m.sender)) load(c, m, false); });
 }
 
 /** Loads the file of `m`; `asked` = the user tapped, so a file is saved when it is complete. */
@@ -299,10 +330,12 @@ export function piece(c, m, off, bytes) {
   f.got += bytes.length;
   if (f.got < f.size) return progress(c, m);
   f.state = 'here'; // kept as bytes: a browser may move a large Blob to its disk
+  const voice = f.voice;
   if (f.photo) show(f);
+  else if (voice) playable(f);
   queueMicrotask(() => {
-    if (!f.photo && f.asked) save(f);
-    if (m.seen) h.select(c)?.file_shown(m.sender, m.seq);
+    if (!f.photo && !voice && f.asked) save(f);
+    tellShown(c, m);
     next(c, m.sender);
   });
   render(c, m);
@@ -311,17 +344,41 @@ export function piece(c, m, off, bytes) {
 /** Never with a type a browser would open as a page (it would be one of our own origin). */
 const save = (f) => h.save(new Blob([f.data], { type: 'application/octet-stream' }), f.name);
 
+const ODD_PHOTO = 'This is not a photo Ephem can show safely.';
+
 /** A photo is shown only if its first bytes say JPEG or PNG of a sane size. */
 function show(f) {
   const info = h.photoInfo(f.data.subarray(0, HEAD));
   if (!info) {
     f.photo = false;
-    f.odd = true;
+    f.odd = ODD_PHOTO;
     return;
   }
   f.w = info & 0x3fff;
   f.h = (info >>> 14) & 0x3fff;
   f.url = URL.createObjectURL(new Blob([f.data], { type: info >>> 28 === 1 ? 'image/jpeg' : 'image/png' }));
+}
+
+/** A voice message is played only if its first bytes are of a container browsers record into. */
+function playable(f) {
+  const type = AUDIO[h.audioInfo(f.data.subarray(0, HEAD))];
+  if (type) f.url = URL.createObjectURL(new Blob([f.data], { type }));
+  else unplayable(f);
+}
+
+function unplayable(f) {
+  f.player?.close();
+  f.player = null;
+  if (f.url) URL.revokeObjectURL(f.url);
+  f.url = '';
+  f.voice = 0;
+  f.odd = 'This is not a voice message this browser can play.';
+}
+
+/** The countdown of `m` starts once its content was on screen; a voice message was heard. */
+function tellShown(c, m) {
+  const f = m.file;
+  if (m.seen && f && !m.mine && (f.state === 'gone' || (f.state === 'here' && (!f.voice || f.heard)))) h.select(c)?.file_shown(m.sender, m.seq);
 }
 
 /** The sender does not have the file of `m` any more, or is gone. */
@@ -348,18 +405,20 @@ function cancel(c, m) {
   render(c, m);
 }
 
-/** Message `m` was on screen: with its content there, its countdown starts. */
+/** Message `m` was on screen. */
 export function seen(c, m) {
   if (m.seen) return;
   m.seen = true;
-  if (m.file && !m.mine && (m.file.state === 'here' || m.file.state === 'gone')) h.select(c)?.file_shown(m.sender, m.seq);
+  tellShown(c, m);
 }
 
 // ---- forgetting ------------------------------------------------------------------------------
 
-function dropUrl(url) {
-  if (viewing === url) closeViewer();
-  URL.revokeObjectURL(url);
+function dropShown(f) {
+  f.player?.close();
+  if (!f.url) return;
+  if (viewing === f.url) closeViewer();
+  URL.revokeObjectURL(f.url);
 }
 
 /** Message `m` is deleted, or has expired: then somebody may still be loading our file. */
@@ -367,7 +426,7 @@ export function forget(c, m, expired) {
   const f = m.file;
   if (!f) return;
   m.file = null;
-  if (f.url) dropUrl(f.url);
+  dropShown(f);
   if (!m.mine) {
     if (f.state === 'loading') queueMicrotask(() => { h.select(c)?.file_cancel(m.sender, m.seq); next(c, m.sender); });
     return;
@@ -379,8 +438,9 @@ export function forget(c, m, expired) {
 
 /** The chat is over: nothing of it stays. */
 export function clear(c) {
+  dropRecording(c);
   for (const m of c.msgs.values()) {
-    if (m.file?.url) dropUrl(m.file.url);
+    if (m.file) dropShown(m.file);
     m.file = null;
   }
   c.shelf.clear();
@@ -390,7 +450,7 @@ export function clear(c) {
 // ---- on screen -------------------------------------------------------------------------------
 
 /** What lists, quotes and the reply bar say instead of the content. */
-export const label = (f) => (f.photo ? '📷 Photo' : `📎 ${f.name}`);
+export const label = (f) => (f.photo ? '📷 Photo' : f.voice ? `🎤 Voice message, ${clock(f.voice)}` : `📎 ${f.name}`);
 
 function button(text, fn) {
   const b = document.createElement('button');
@@ -418,7 +478,7 @@ function mineState(c, m) {
   const done = jobs.filter((j) => j.done).length;
   if (c.room) return done ? `received by ${done}` : jobs.length ? 'sending…' : '';
   if (done) return 'received';
-  return jobs.length ? `sending, ${Math.floor((jobs[0].at / item.size) * 100)} %` : m.file.photo ? '' : 'waiting for them to download it: keep this tab open';
+  return jobs.length ? `sending, ${Math.floor((jobs[0].at / item.size) * 100)} %` : m.file.photo || m.file.voice ? '' : 'waiting for them to download it: keep this tab open';
 }
 
 function render(c, m) {
@@ -434,22 +494,33 @@ function render(c, m) {
     img.width = f.w;
     img.height = f.h;
     img.draggable = false;
-    img.onerror = () => { if (m.file === f && !m.mine) { f.photo = false; f.odd = true; render(c, m); } };
+    img.onerror = () => { if (m.file === f && !m.mine) { f.photo = false; f.odd = ODD_PHOTO; render(c, m); } };
     b.append(img);
+  } else if (f.voice && f.url) {
+    f.player ||= player(f.url, f.voice, () => {
+      f.heard = true;
+      tellShown(c, m);
+    }, () => {
+      if (m.file !== f || m.mine) return;
+      unplayable(f);
+      tellShown(c, m);
+      render(c, m);
+    });
+    b.append(f.player.box);
   } else {
     const n = document.createElement('span');
     n.className = 'fname';
-    n.textContent = f.photo ? '📷 Photo' : `📎 ${f.name}`;
+    n.textContent = label(f);
     b.append(n);
   }
   const s = document.createElement('span');
   s.className = 'fstate';
   const say = (t) => { s.textContent = t; if (t) b.append(s); };
   if (f.state === 'mine') {
-    say([f.photo ? '' : sizeText(f.size), mineState(c, m)].filter(Boolean).join(', '));
+    say([f.photo || f.voice ? '' : sizeText(f.size), mineState(c, m)].filter(Boolean).join(', '));
   } else if (f.state === 'offered') {
     say(sizeText(f.size));
-    b.append(button(f.photo ? 'Show photo' : f.got ? 'Continue download' : 'Download', () => load(c, m, true)));
+    b.append(button(f.photo ? 'Show photo' : f.voice ? 'Load' : f.got ? 'Continue download' : 'Download', () => load(c, m, true)));
   } else if (f.state === 'queued' || f.state === 'loading') {
     const p = document.createElement('progress');
     p.max = f.size;
@@ -459,8 +530,8 @@ function render(c, m) {
     b.append(button('Cancel', () => cancel(c, m)));
   } else if (f.state === 'gone') {
     say('not available any more');
-  } else if (!f.photo) {
-    say(f.odd ? `${sizeText(f.size)}. This is not a photo Ephem can show safely.` : sizeText(f.size));
+  } else if (!f.photo && !f.voice) {
+    say(f.odd ? `${sizeText(f.size)}. ${f.odd}` : sizeText(f.size));
     b.append(button('Save', () => save(f)));
   }
   if (follow) h.toBottom();
@@ -472,7 +543,7 @@ export function actions(m, add) {
   if (f.photo && f.url) {
     add('View', () => view(f.url));
     if (f.state === 'here') add('Save', () => save(f));
-  }
+  } else if (f.voice && f.state === 'here') add('Save', () => save(f));
 }
 
 let viewing = '';

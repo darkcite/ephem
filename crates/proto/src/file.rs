@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-//! What a CHAT record with the FILE flag announces (§11.8): a photo or a file its sender holds.
+//! What a CHAT record with the FILE flag announces (§11.8): a photo, a voice message or a file
+//! its sender holds.
 //! The content is not in the message: the receiver asks for it piece by piece.
 //!
 //! `size u32 | kind u8 | width u16 | height u16 | name_len u8 | name`.
@@ -23,13 +24,15 @@ pub enum FileKind {
     File = 0,
     /// Shown in the chat. Its sender's page has encoded it anew, without camera or location data.
     Photo = 1,
+    /// Played in the chat; `width` is its length in seconds.
+    Voice = 2,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FileMeta<'a> {
     pub size: u32,
     pub kind: FileKind,
-    /// Of a photo, in pixels: the page reserves its place before it is loaded.
+    /// Of a photo, in pixels: the page reserves its place before it is loaded. See [`FileKind`].
     pub width: u16,
     pub height: u16,
     pub name: &'a str,
@@ -40,6 +43,11 @@ impl<'a> FileMeta<'a> {
     fn valid(&self) -> bool {
         let n = self.name;
         (1..=MAX_FILE).contains(&self.size) && !n.is_empty() && n.len() <= MAX_NAME && text::line_ok(n) && !n.contains(['/', '\\'])
+    }
+
+    /// The same content as a plain file, for a peer that does not know its kind.
+    pub fn plain(self) -> Self {
+        Self { kind: FileKind::File, width: 0, height: 0, ..self }
     }
 
     pub fn encode(&self, b: &mut Buf<'_>) -> Result<(), ()> {
@@ -61,7 +69,9 @@ impl<'a> FileMeta<'a> {
         let kind = match r.u8()? {
             0 => FileKind::File,
             1 => FileKind::Photo,
-            _ => return None,
+            2 => FileKind::Voice,
+            // A kind of a later version: its content can still be saved.
+            _ => FileKind::File,
         };
         let (width, height) = (r.u16()?, r.u16()?);
         let n = r.u8()? as usize;
@@ -91,7 +101,10 @@ mod tests {
         assert_eq!(FileMeta::decode(&long), None, "bytes after the name");
         long.pop();
         long[4] = 2;
-        assert_eq!(FileMeta::decode(&long), None, "unknown kind");
+        assert_eq!(FileMeta::decode(&long), Some(FileMeta { kind: FileKind::Voice, ..m }));
+        long[4] = 77;
+        assert_eq!(FileMeta::decode(&long), Some(FileMeta { kind: FileKind::File, ..m }), "a kind of a later version");
+        assert_eq!(m.plain(), FileMeta { kind: FileKind::File, width: 0, height: 0, ..m });
         let bad = |size, name| FileMeta { size, name, ..m }.encode(&mut Buf::new(&mut [0u8; 400])).is_err();
         assert!(bad(0, "a") && bad(MAX_FILE + 1, "a"), "size");
         assert!(bad(1, "") && bad(1, "a/b") && bad(1, "a\\b") && bad(1, "a\nb") && bad(1, "photo\u{202E}gpj.exe"), "name");

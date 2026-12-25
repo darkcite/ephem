@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-// Photos and files (docs/P2P-CHAT.md §11.8) through Tor, in the offline lab:
+// Photos, voice messages and files (docs/P2P-CHAT.md §11.8) through Tor, in the offline lab:
 //
-//   chat: an invite, a photo from somebody verified, a 3 MB file with messages passing meanwhile,
-//     the stream dropped in the middle, the 10 MB limit; then a photo sent to a contact who is
-//     away, who comes back and sees it.
+//   chat: an invite, a photo and a voice message from somebody verified, a 3 MB file with messages passing meanwhile,
+//     the stream dropped in the middle, the 10 MB limit; then a photo and a voice message to
+//     a contact who is away, who comes back and gets both.
 //   direct: a file half-way over a direct path that is lost goes on through Tor.
 //
 // Usage: node e2e_tor_files.mjs [chat|direct]. Needs `lab.sh up` and `./build.sh`.
@@ -30,9 +30,9 @@ async function newTab(ctx, who, page) {
   return p;
 }
 async function open(who, page) {
-  const b = await launch();
+  const b = await launch(['--use-fake-device-for-media-stream']);
   browsers.push(b);
-  return newTab(await torContext(await b.newContext({ acceptDownloads: true })), who, page);
+  return newTab(await torContext(await b.newContext({ acceptDownloads: true, permissions: ['microphone'] })), who, page);
 }
 async function save(p, nick) {
   await toSettings(p);
@@ -56,6 +56,13 @@ async function sendFile(p, name, buffer, mimeType = 'application/octet-stream') 
   await is(p, () => document.querySelector('#tray li') && !/Preparing/.test(document.querySelector('#tray').textContent), null, 20_000);
   await p.click('#b-send');
 }
+async function speak(p, ms) {
+  await p.click('#b-voice');
+  await p.waitForSelector('#rec:not([hidden])');
+  await p.waitForTimeout(ms);
+  await p.click('#b-rec-send');
+}
+const voices = (p) => is(p, () => document.querySelector('#log li.them .voice'));
 const say = async (p, t) => { await p.fill('#t-msg', t); await p.click('#b-send'); };
 const got = (p, t) => msgWith(p, 'them', t).waitFor({ timeout: T }).then(() => true, () => false);
 const photos = (p, n) => is(p, (k) => [...document.querySelectorAll('#log li.them .file img')].filter((i) => i.complete && i.naturalWidth).length === k, n);
@@ -81,6 +88,16 @@ async function chat() {
   check('a photo from a contact is shown without a tap', await photos(b, 1), secs(t0));
   const side = await b.locator('#log .file img').evaluate((i) => i.naturalWidth);
   check('photos through Tor are made smaller', side === 1600, `${jpg.length} bytes, ${side} pixels wide`);
+
+  t0 = Date.now();
+  await a.click('#b-voice');
+  await a.waitForSelector('#rec:not([hidden])');
+  check('while recording: a note that Tor does not hide a voice', /not your voice/.test(await a.locator('#rec').innerText()));
+  await a.click('#b-rec-drop');
+  await speak(a, 5000);
+  check('a voice message from a contact arrives without a tap', await voices(b), secs(t0));
+  await b.locator('#log li.them .voice button').click();
+  check('and plays to its end', await is(b, () => Number(document.querySelector('#log .voice input').value) > 3, null, 9000) && await is(b, () => document.querySelector('#log .voice button').textContent === '▶', null, 9000));
 
   const doc = crypto.randomBytes(3_000_123);
   await sendFile(a, 'doc.bin', doc);
@@ -110,8 +127,9 @@ async function chat() {
   await a.locator('#contacts li', { hasText: 'Bob' }).locator('button', { hasText: 'Connect' }).click();
   await say(a, 'see this');
   await sendFile(a, 'x.jpg', jpg, 'image/jpeg');
+  await speak(a, 1500);
   await say(a, 'nice, no?');
-  check('to somebody away: the photo waits', await is(a, () => document.querySelectorAll('#log li.me').length === 3 && !/✓/.test(document.querySelector('#log').textContent), null, 10_000));
+  check('to somebody away: the photo and the voice message wait', await is(a, () => document.querySelectorAll('#log li.me').length === 4 && !/✓/.test(document.querySelector('#log').textContent), null, 10_000));
   b = await newTab(cb, 'bob', 'tor.html');
   await toSettings(b);
   await b.click('#b-id-load').catch(() => {});
@@ -122,8 +140,8 @@ async function chat() {
     await li.locator('button', { hasText: 'Sign in' }).click();
   }
   await toHome(b);
-  check('he comes back: the messages in order, the photo shown', await photos(b, 1) && await got(b, 'nice, no?')
-    && (await b.locator('#log li.them .body').evaluateAll((l) => l.map((x) => (x.querySelector('img') ? 'IMG' : x.textContent)).join('|'))) === 'see this|IMG|nice, no?', await b.locator('#log').textContent());
+  check('he comes back: the messages in order, the photo shown, the voice message ready', await photos(b, 1) && await voices(b) && await got(b, 'nice, no?')
+    && (await b.locator('#log li.them .body').evaluateAll((l) => l.map((x) => (x.querySelector('img') ? 'IMG' : x.querySelector('.voice') ? 'VOICE' : x.textContent)).join('|'))) === 'see this|IMG|VOICE|nice, no?', await b.locator('#log').textContent());
 }
 
 async function direct() {

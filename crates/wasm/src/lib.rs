@@ -44,6 +44,7 @@ use ephem_core::{Event, MsgRef, Privacy, Session, Settings, State};
 use ephem_crypto::contacts::{Contact, self, ContactError, Contacts, OwnCard};
 use ephem_crypto::{Identity, PeerId, keyfile};
 use ephem_proto::ErrorCode;
+use ephem_proto::audio;
 use ephem_proto::b64url;
 use ephem_proto::buf::Buf;
 use ephem_proto::card::{Card, MAX_CARD_LEN};
@@ -755,6 +756,13 @@ impl App {
 #[wasm_bindgen]
 pub fn photo_info(head: &[u8]) -> u32 {
     image::sniff(head).map_or(0, |(f, w, h)| (f as u32) << 28 | h << 14 | w)
+}
+
+/// What a received voice message is, from its first bytes: 1 WebM, 2 MP4, 3 Ogg, or 0 if it must
+/// not be played.
+#[wasm_bindgen]
+pub fn audio_info(head: &[u8]) -> u32 {
+    audio::sniff(head).map_or(0, |c| c as u32)
 }
 
 #[inline]
@@ -1573,17 +1581,22 @@ impl App {
         result_f64(room::fan_out(&self.inner, |s, at, now, text, mut k| s.send_chat(now, at, &text[..len], reply, &mut k)).map(|q| q as f64))
     }
 
-    /// Announces a file of `size` bytes, or a photo (`photo` = width | height << 16 in pixels, 0 =
-    /// no photo), whose name of `len` bytes is at `text_ptr()` (§11.8). Returns its chat_seq or -error code; members ask
-    /// for the content with FILE_GET.
-    pub fn file_send(&self, len: u32, size: u32, photo: u32, reply_sender: u8, reply_seq: f64) -> f64 {
+    /// Announces a file of `size` bytes, a photo (`kind` 1, `dims` = width | height << 16 in
+    /// pixels) or a voice message (`kind` 2, `dims` = seconds), whose name of `len` bytes is at
+    /// `text_ptr()` (§11.8). Returns its chat_seq or -error code; members ask for the content with
+    /// FILE_GET.
+    pub fn file_send(&self, len: u32, size: u32, kind: u8, dims: u32, reply_sender: u8, reply_seq: f64) -> f64 {
         let reply = (reply_seq > 0.0).then_some(MsgRef { sender: reply_sender, seq: reply_seq as u64 });
         let mut out = [0u8; MAX_META];
         let mut b = Buf::new(&mut out);
         let encoded = {
             let g = self.inner.borrow();
-            let kind = if photo != 0 { FileKind::Photo } else { FileKind::File };
-            let (width, height) = (photo as u16, (photo >> 16) as u16);
+            let kind = match kind {
+                1 => FileKind::Photo,
+                2 => FileKind::Voice,
+                _ => FileKind::File,
+            };
+            let (width, height) = (dims as u16, (dims >> 16) as u16);
             core::str::from_utf8(&g.text[..(len as usize).min(MAX_TEXT)]).is_ok_and(|name| FileMeta { size, kind, width, height, name }.encode(&mut b).is_ok())
         };
         if !encoded {

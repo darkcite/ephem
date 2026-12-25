@@ -18,6 +18,7 @@
 
 use super::rt::sleep_ms;
 use crate::net::Dialer;
+use crate::sdp;
 use crate::stream::{Link, SnowflakeStream};
 use ephem_snowflake::Session;
 use js_sys::{ArrayBuffer, Uint8Array};
@@ -256,7 +257,10 @@ async fn negotiate(p: &SnowflakeParams, fingerprint: &str, w: &Warm) -> Result<(
     while pc.ice_gathering_state() != RtcIceGatheringState::Complete && now() - start < GATHER_TIMEOUT_MS {
         sleep_ms(50).await;
     }
-    let local = pc.local_description().ok_or("no local description")?.sdp();
+    let mut local = pc.local_description().ok_or("no local description")?.sdp();
+    if !p.ice.iter().any(|u| sdp::is_local_server(u)) {
+        local = sdp::strip_local(&local);
+    }
 
     // Broker: `1.0\n` + {"offer": "<SDP JSON>", "nat": ..., "fingerprint": ...}.
     let offer_json = js_sys::JSON::stringify(&json_obj(&[("type", "offer"), ("sdp", &local)])).map_err(js_err)?.as_string().unwrap_or_default();

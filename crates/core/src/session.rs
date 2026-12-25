@@ -21,7 +21,7 @@ use ephem_proto::ErrorCode;
 use ephem_proto::buf::{Buf, Rd};
 use ephem_proto::candidate::CandidateBin;
 use ephem_proto::code::{Code, IceParams, Kind, MAX_CODE_LEN, flags};
-use ephem_proto::file::{FILE_CHUNK, FileMeta, MAX_FILE};
+use ephem_proto::file::{FILE_CHUNK, FileKind, FileMeta, MAX_FILE};
 use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_FRAME, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
 use ephem_proto::sdp::{self, MAX_SDP_LEN};
 
@@ -93,6 +93,8 @@ pub mod caps {
     pub const SCANNED: u32 = 1 << 8;
     /// The sender takes files (§11.8).
     pub const FILES: u32 = 1 << 9;
+    /// The sender knows voice messages; another peer that takes files gets a plain file.
+    pub const VOICE: u32 = 1 << 10;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1674,6 +1676,7 @@ impl Session {
             return Ok(());
         }
         let files = self.peer_caps & caps::FILES != 0;
+        let voice = self.peer_caps & caps::VOICE != 0;
         let Some(slot) = self.pending.get_mut(seq) else { return Ok(()) };
         if slot.deleted {
             return Ok(());
@@ -1683,8 +1686,9 @@ impl Session {
         let slot = &*slot;
         let len = seal_records(tr, &mut self.tx, true, |b| {
             let (rf, text) = (slot.rflags, slot.text());
+            let meta = if rf & rflags::FILE != 0 { FileMeta::decode(text) } else { None };
             // A file for a peer that would not understand it becomes a line of text.
-            let instead = if rf & rflags::FILE != 0 && !files { FileMeta::decode(text) } else { None };
+            let instead = meta.filter(|_| !files);
             let rf = if instead.is_some() { rf & !rflags::FILE } else { rf };
             let body_len = instead.map_or(text.len(), |m| NO_FILES[0].len() + m.name.len() + NO_FILES[1].len());
             let ttl_len = if rf & rflags::TTL != 0 { 4 } else { 0 };
@@ -1702,7 +1706,11 @@ impl Session {
             }
             match instead {
                 Some(m) => [NO_FILES[0], m.name, NO_FILES[1]].iter().try_for_each(|s| b.put(s.as_bytes())),
-                None => b.put(text),
+                // The same length: the header above stands.
+                None => match meta.filter(|m| m.kind == FileKind::Voice && !voice) {
+                    Some(m) => m.plain().encode(b),
+                    None => b.put(text),
+                },
             }
         })?;
         self.last_tx_ms = now_ms;
@@ -2150,6 +2158,7 @@ impl Session {
     fn caps(&self) -> u32 {
         caps::RESUME
             | caps::FILES
+            | caps::VOICE
             | if self.settings.read_receipts { caps::READ } else { 0 }
             | if self.settings.typing { caps::TYPING } else { 0 }
             | if self.scanned { caps::SCANNED } else { 0 }
