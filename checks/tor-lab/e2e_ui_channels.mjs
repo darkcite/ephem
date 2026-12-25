@@ -466,6 +466,11 @@ try {
     await until(o2, () => !document.querySelector('#error').hidden);
     return [/not a channel of the signed-in identity/.test(await err(o2)), await err(o2)];
   });
+  // A slow disk: signing in is still reading this browser's channels when the backup comes back.
+  await o2.evaluate(() => {
+    const real = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
+    FileSystemDirectoryHandle.prototype.getDirectoryHandle = async function (...a) { await new Promise((r) => setTimeout(r, 250)); return real.apply(this, a); };
+  });
   await signInFile(o2, second, 'Separate');
   await o2.click('#tab-own');
   await o2.click('#b-own-new');
@@ -475,6 +480,11 @@ try {
     await o2.waitForSelector('#v-own:not([hidden])');
     await until(o2, () => /Online through Tor/.test(document.querySelector('#o-serving').textContent), null, T);
     return [(await oBodies(o2)).includes('news three') && (await o2.inputValue('#o-link')).startsWith(link), (await o2.inputValue('#o-link')).slice(-70)];
+  });
+  await step(A, 'Restore from a backup', 'while the store is still being read (slow disk)', 'the channel stays in My channels', async () => {
+    const seen = [];
+    for (let i = 0; i < 15; i++) { seen.push(await o2.locator('#owns li').count()); await o2.waitForTimeout(1000); }
+    return [seen.every((n) => n === 1), seen.join('')];
   });
   await step(A, 'Publish to IPFS routing', 'tap, the routing host does not answer', '“failed: …”, no hang', async () => {
     const t0 = Date.now();

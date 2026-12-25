@@ -251,7 +251,8 @@ async function scanOwned() {
         }
       }
     }
-    owned = found;
+    // One created while this read the store is not in `found`.
+    owned = found.concat(owned.filter((o) => b.open_boards().includes(o.i) && !found.some((f) => f.i === o.i))).sort((x, y) => x.i - y.i);
   } catch {
     owned = [];
   } finally {

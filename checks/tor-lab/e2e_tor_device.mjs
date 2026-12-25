@@ -83,10 +83,10 @@ async function invite(from, to) {
 }
 const say = async (p, t) => { await p.fill('#t-msg', t); await p.click('#b-send'); };
 const got = (p, t, side = 'them', timeout = T) => msgWith(p, side, t).waitFor({ timeout }).then(() => true, () => false);
-/** Opens the chat with `name` from the list. */
-async function chatWith(p, name, timeout = T) {
+/** Opens the chat with `name` from the list; `own`: one of this device, not the other one's (💻). */
+async function chatWith(p, name, timeout = T, own = false) {
   await toChats(p);
-  const row = p.locator('#chats li', { hasText: name }).first();
+  const row = p.locator('#chats li', { hasText: name, ...(own ? { hasNotText: '💻' } : {}) }).first();
   const ok = await row.waitFor({ timeout }).then(() => true, () => false);
   if (ok) await row.click();
   return ok;
@@ -243,7 +243,7 @@ async function address() {
   await toChats(bob);
   await bob.locator('#contacts li', { hasText: 'Me' }).locator('button', { hasText: 'Connect' }).click();
   await say(bob, 'who is there');
-  check('Bob reaches the phone', await chatWith(phone, 'Bob', 2 * T) && await got(phone, 'who is there'), secs(t));
+  check('Bob reaches the phone', await chatWith(phone, 'Bob', 2 * T, true) && await got(phone, 'who is there'), secs(t));
 
   // The computer comes back, and answers again.
   pc = await newTab(ctx, 'pc');

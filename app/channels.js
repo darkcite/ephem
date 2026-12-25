@@ -700,7 +700,8 @@ async function scanOwned() {
       ctx.error(L`Your channel ${i} could not be opened: ${e?.message || e}`);
     }
   }
-  owned = found;
+  // One created or restored while this read the store is not in `found`.
+  owned = found.concat(owned.filter((o) => ch.view(o.i) && o.n === ch.channel_name(o.i) && !found.some((f) => f.i === o.i))).sort((a, b) => a.i - b.i);
   renderOwned();
 }
 
