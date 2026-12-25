@@ -16,10 +16,12 @@
 use crate::cbor::{self, Value};
 use crate::cid::{Cid, RAW, base32, unbase32};
 use crate::ipns::{self, Record, RecordError};
+use crate::pkarr;
 use crate::varint;
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::SigningKey;
+use sha2::{Digest, Sha256};
 
 /// Largest padded plaintext: the record stays under the 10 KiB IPNS limit (base32 text of the
 /// inline CID is 1.6× the ciphertext; asserted in the tests).
@@ -295,7 +297,10 @@ pub fn seal(sign_seed: &[u8; 32], key: &[u8; 32], vault: &Vault, sequence: u64, 
 /// record's sequence.
 pub fn open(name: &Cid, key: &[u8; 32], record: &[u8], now_s: u64) -> Result<(Vault, u64), VaultError> {
     let r = ipns::verify(name, record, now_s, None).map_err(VaultError::Record)?;
-    let mut sealed = inline_data(&r.value).ok_or(VaultError::Invalid)?;
+    unseal(key, inline_data(&r.value).ok_or(VaultError::Invalid)?, r.sequence)
+}
+
+fn unseal(key: &[u8; 32], mut sealed: Vec<u8>, sequence: u64) -> Result<(Vault, u64), VaultError> {
     if sealed.len() < NONCE + TAG + 2 {
         return Err(VaultError::Invalid);
     }
@@ -303,11 +308,78 @@ pub fn open(name: &Cid, key: &[u8; 32], record: &[u8], now_s: u64) -> Result<(Va
     let nonce = XNonce::clone_from_slice(&sealed[..NONCE]);
     let n = sealed.len() - TAG;
     let body = &mut sealed[NONCE..n];
-    XChaCha20Poly1305::new(key.into()).decrypt_in_place_detached(&nonce, &aad(r.sequence), body, &tag).map_err(|_| VaultError::Invalid)?;
+    XChaCha20Poly1305::new(key.into()).decrypt_in_place_detached(&nonce, &aad(sequence), body, &tag).map_err(|_| VaultError::Invalid)?;
     let len = usize::from(u16::from_be_bytes([body[0], body[1]]));
     let enc = body.get(2..2 + len).ok_or(VaultError::Invalid)?;
-    let v = Vault::decode(enc).map_err(|newer| if newer { VaultError::Newer(r.sequence) } else { VaultError::Invalid })?;
-    Ok((v, r.sequence))
+    let v = Vault::decode(enc).map_err(|newer| if newer { VaultError::Newer(sequence) } else { VaultError::Invalid })?;
+    Ok((v, sequence))
+}
+
+/// `sequence(8) ‖ parts ‖ part`, then a piece of the sealed vault.
+const PART_HEAD: usize = 10;
+const PART: usize = pkarr::MAX_DATA - PART_HEAD;
+/// Parts of the largest vault.
+pub const MAX_PARTS: usize = (NONCE + MAX_PLAIN + TAG).div_ceil(PART);
+
+/// The key of part `i` of the vault's second copy (§33): nobody can tell that the parts belong
+/// together, or to the vault's name.
+fn part_key(sign_seed: &[u8; 32], i: usize) -> SigningKey {
+    let mut seed: [u8; 32] = Sha256::new().chain_update(b"ephem-vault-part-v1").chain_update(sign_seed).chain_update([i as u8]).finalize().into();
+    let key = SigningKey::from_bytes(&seed);
+    seed.fill(0);
+    key
+}
+
+/// The name of part `i` at a pkarr relay, and its key.
+pub fn part_name(sign_seed: &[u8; 32], i: usize) -> [u8; 32] {
+    part_key(sign_seed, i).verifying_key().to_bytes()
+}
+
+/// The vault `record` of [`seal`] again as pkarr records, for when the service that keeps the
+/// record is not there: the same sealed bytes in 1 to [`MAX_PARTS`] parts, `(name, body)` each.
+pub fn parts(sign_seed: &[u8; 32], record: &[u8], timestamp_us: u64) -> Option<Vec<([u8; 32], Vec<u8>)>> {
+    let r = ipns::verify(&name(sign_seed), record, 0, None).ok()?;
+    let sealed = inline_data(&r.value)?;
+    let n = sealed.len().div_ceil(PART);
+    sealed
+        .chunks(PART)
+        .enumerate()
+        .map(|(i, piece)| {
+            let mut data = Vec::with_capacity(PART_HEAD + piece.len());
+            data.extend_from_slice(&r.sequence.to_be_bytes());
+            data.extend_from_slice(&[n as u8, i as u8]);
+            data.extend_from_slice(piece);
+            let key = part_key(sign_seed, i);
+            Some((key.verifying_key().to_bytes(), pkarr::sign(&key, timestamp_us, &data)?))
+        })
+        .collect()
+}
+
+/// One part as read back.
+pub struct Part {
+    pub sequence: u64,
+    /// Parts of this version.
+    pub count: usize,
+    /// When it was published (Unix µs).
+    pub timestamp_us: u64,
+    piece: Vec<u8>,
+}
+
+/// Verifies the body a relay gave for part `i`.
+pub fn part(sign_seed: &[u8; 32], i: usize, body: &[u8]) -> Option<Part> {
+    let (timestamp_us, data) = pkarr::open(&part_name(sign_seed, i), body)?;
+    let (head, piece) = data.split_first_chunk::<PART_HEAD>()?;
+    let count = usize::from(head[8]);
+    (usize::from(head[9]) == i && i < count && count <= MAX_PARTS).then(|| Part { sequence: u64::from_be_bytes(head[..8].try_into().expect("8 bytes")), count, timestamp_us, piece: piece.to_vec() })
+}
+
+/// Opens the vault from all its parts, in order; parts of different versions do not open.
+pub fn join(key: &[u8; 32], parts: &[Part]) -> Result<(Vault, u64), VaultError> {
+    let first = parts.first().ok_or(VaultError::Invalid)?;
+    if parts.len() != first.count || parts.iter().any(|p| p.sequence != first.sequence || p.count != first.count) {
+        return Err(VaultError::Invalid);
+    }
+    unseal(key, parts.iter().flat_map(|p| p.piece.iter().copied()).collect(), first.sequence)
 }
 
 #[cfg(test)]
@@ -347,6 +419,35 @@ mod tests {
         let empty = Vault::default();
         let rec = seal(&sign, &key, &empty, 1, NOW, &[3; 24]).unwrap();
         assert_eq!(open(&name(&sign), &key, &rec, NOW), Ok((empty, 1)));
+    }
+
+    #[test]
+    fn the_second_copy_opens_from_all_its_parts() {
+        let (sign, key) = ([1; 32], [2; 32]);
+        let us = NOW * 1_000_000;
+        for (v, count) in [(Vault::default(), 1), (vault(1, 200), 2), (vault(1, 4000), MAX_PARTS)] {
+            let rec = seal(&sign, &key, &v, 5, NOW, &[3; 24]).unwrap();
+            let bodies = parts(&sign, &rec, us).unwrap();
+            assert_eq!(bodies.len(), count);
+            let read = |bodies: &[([u8; 32], Vec<u8>)]| -> Vec<Part> { bodies.iter().enumerate().map(|(i, (_, b))| part(&sign, i, b).unwrap()).collect() };
+            for (i, (name, b)) in bodies.iter().enumerate() {
+                assert_eq!(*name, part_name(&sign, i));
+                assert!(part(&[9; 32], i, b).is_none(), "another identity's");
+                assert!(part(&sign, i + 1, b).is_none(), "another part's");
+            }
+            let got = read(&bodies);
+            assert!(got.iter().all(|p| p.count == count && p.timestamp_us == us));
+            assert_eq!(join(&key, &got), open(&name(&sign), &key, &rec, NOW));
+            assert_eq!(join(&[9; 32], &got), Err(VaultError::Invalid));
+            assert_eq!(join(&key, &got[1..]), Err(VaultError::Invalid), "one is missing");
+            if count > 1 {
+                let newer = parts(&sign, &seal(&sign, &key, &v, 6, NOW, &[4; 24]).unwrap(), us + 1).unwrap();
+                let mut mixed = read(&bodies);
+                mixed[1] = read(&newer).remove(1);
+                assert_eq!(join(&key, &mixed), Err(VaultError::Invalid), "half replaced by a newer version");
+            }
+        }
+        assert!(parts(&[9; 32], &seal(&sign, &key, &vault(1, 1), 5, NOW, &[3; 24]).unwrap(), us).is_none(), "not our record");
     }
 
     #[test]

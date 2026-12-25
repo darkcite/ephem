@@ -67,6 +67,7 @@ struct Seen {
     slow: u32,
     onion: bool,
     wake: Vec<u8>,
+    mail: Vec<u8>,
     call: Vec<u8>,
     kinds: Vec<(FileKind, u16)>,
     files: Vec<(u64, String, u32, u32)>,
@@ -119,7 +120,8 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::NoPath(e) => seen.no_path = Some(e),
         Event::SlowPath => seen.slow += 1,
         Event::Onion => seen.onion = true,
-        Event::Wake(b) => seen.wake = b.to_vec(),
+        Event::Note(rtype::WAKE, b) => seen.wake = b.to_vec(),
+        Event::Note(_, b) => seen.mail = b.to_vec(),
         Event::Call(b) => seen.call = b.to_vec(),
         Event::Degraded | Event::Alive => {}
     }
@@ -1055,16 +1057,21 @@ fn offer(s: &mut Side, now: u64, m1: &[u8]) -> bool {
 #[test]
 fn wake_address_goes_through_the_chat() {
     let mut p = connect();
-    act!(p.a, send_wake(NOW_MS, b"address")).unwrap();
+    act!(p.a, send_note(NOW_MS, rtype::WAKE, b"address")).unwrap();
     p.settle();
     assert_eq!(p.b.seen.wake, b"address");
-    act!(p.a, send_wake(NOW_MS, &vec![7; MAX_WAKE])).unwrap();
+    act!(p.a, send_note(NOW_MS, rtype::WAKE, &vec![7; MAX_NOTE])).unwrap();
     p.settle();
-    assert_eq!(p.b.seen.wake.len(), MAX_WAKE);
-    act!(p.a, send_wake(NOW_MS, b"")).unwrap();
+    assert_eq!(p.b.seen.wake.len(), MAX_NOTE);
+    act!(p.a, send_note(NOW_MS, rtype::WAKE, b"")).unwrap();
     p.settle();
     assert_eq!(p.b.seen.wake, b"");
-    assert_eq!(act!(p.a, send_wake(NOW_MS, &vec![7; MAX_WAKE + 1])), Err(ErrorCode::NotPermitted));
+    assert_eq!(act!(p.a, send_note(NOW_MS, rtype::WAKE, &vec![7; MAX_NOTE + 1])), Err(ErrorCode::NotPermitted));
+    // §34: the other kind of note is told apart; nothing else goes this way.
+    act!(p.a, send_note(NOW_MS, rtype::MAIL, b"key")).unwrap();
+    p.settle();
+    assert_eq!((&p.b.seen.mail[..], &p.b.seen.wake[..]), (&b"key"[..], &b""[..]));
+    assert_eq!(act!(p.a, send_note(NOW_MS, rtype::CALL, b"x")), Err(ErrorCode::NotPermitted));
 }
 
 /// §7.5: a direct chat tells a saved contact our onion key; a Tor chat has it from the handshake.

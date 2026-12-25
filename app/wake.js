@@ -10,8 +10,9 @@
 import { L } from './i18n.js';
 
 const TLV_WAKE = 0x08;               // key-file section: { own: { device: … }, theirs: { contact: … } }
+const WAKE = 0x14;                   // record type (crates/proto/src/frame.rs `rtype`)
 const MAX_SECTION = 24 * 1024;       // of the key file's 64 KiB; the contacts heard longest ago go first
-const MAX_BODY = 4096;               // MAX_WAKE (crates/proto/src/wake.rs)
+const MAX_BODY = 4096;               // MAX_NOTE (crates/proto/src/frame.rs)
 const MAX_DEVICES = 4;
 const NAME = 32;                     // a contact's name, padded: every message has one size
 const SEALED = 12 + NAME + 16;
@@ -244,7 +245,7 @@ export async function tell(c) {
     list.pop();
     body = enc.encode(JSON.stringify(list));
   }
-  if (!c.over) h.A(c).send_wake(body);
+  if (!c.over) h.A(c).send_note(WAKE, body);
 }
 
 function tellAll() {

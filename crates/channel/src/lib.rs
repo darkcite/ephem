@@ -19,6 +19,7 @@ pub mod gateway;
 pub mod ipns;
 pub mod onion;
 pub mod page;
+pub mod pkarr;
 pub mod time;
 pub mod varint;
 pub mod vault;

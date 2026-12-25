@@ -696,13 +696,15 @@ export class App {
         return ret >>> 0;
     }
     /**
-     * Re-encrypts the saved identity with the key kept in memory (fresh nonce).
+     * Re-encrypts the saved identity with the key kept in memory (fresh nonce). `here`: for this
+     * device's own storage, with what must not leave it (`Saved::portable`).
+     * @param {boolean} here
      * @returns {Uint8Array}
      */
-    resave_identity() {
+    resave_identity(here) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.app_resave_identity(retptr, this.__wbg_ptr);
+            wasm.app_resave_identity(retptr, this.__wbg_ptr, here);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
@@ -919,14 +921,16 @@ export class App {
         return ret;
     }
     /**
-     * Tells the 1:1 peer, a saved contact, where our devices can be woken (§30; empty: nowhere).
+     * A word to the page of the 1:1 peer, a saved contact: record WAKE (§30: where our devices can
+     * be woken) or MAIL (§34: letters for someone who is away).
+     * @param {number} kind
      * @param {Uint8Array} body
      * @returns {number}
      */
-    send_wake(body) {
+    send_note(kind, body) {
         const ptr0 = passArray8ToWasm0(body, wasm.__wbindgen_export);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.app_send_wake(this.__wbg_ptr, ptr0, len0);
+        const ret = wasm.app_send_note(this.__wbg_ptr, kind, ptr0, len0);
         return ret >>> 0;
     }
     /**
@@ -1255,7 +1259,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_908(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_912(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1330,7 +1334,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_908_92(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_912_92(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1478,7 +1482,7 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 34, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_880);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_884);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
@@ -1527,18 +1531,18 @@ function __wasm_bindgen_func_elem_201_95(arg0, arg1, arg2) {
     wasm.__wasm_bindgen_func_elem_201_95(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_908(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_908(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_912(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_912(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_908_92(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_908_92(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_912_92(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_912_92(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_880(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_884(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_880(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_884(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

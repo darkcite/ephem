@@ -2,7 +2,7 @@
 # Copyright 2026 Anton (darkcite)
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/crypto", "crates/core", "crates/snowflake", "crates/tor", "crates/wasm", "crates/channel", "crates/channel-web", "crates/board", "crates/pow", "crates/pqsig"]
+members = ["crates/proto", "crates/crypto", "crates/core", "crates/snowflake", "crates/tor", "crates/wasm", "crates/channel", "crates/channel-web", "crates/board", "crates/pow", "crates/pqsig", "crates/mail"]
 
 [workspace.package]
 version = "0.1.0"

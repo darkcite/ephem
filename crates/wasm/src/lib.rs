@@ -156,6 +156,9 @@ pub mod ev {
     pub const WAKE: u32 = 37;
     /// About a call (§32); bytes = what the peer's page wrote.
     pub const CALL: u32 = 38;
+    /// About letters for someone who is away (§34); bytes = what the peer's page wrote. Not checked
+    /// for being a contact.
+    pub const MAIL: u32 = 39;
 }
 
 /// Byte offsets inside the meta block.
@@ -223,6 +226,16 @@ struct Saved {
     label: Vec<u8>,
     contacts: Contacts,
     others: Zeroizing<Vec<u8>>,
+}
+
+impl Saved {
+    /// The other sections of a key file that leaves this device: without the keys of letters
+    /// (§34), which two devices must not both use, and which a lost file must not give away.
+    fn portable(&self) -> Zeroizing<Vec<u8>> {
+        let mut o = self.others.clone();
+        contacts::set_section(&mut o, contacts::TLV_MAIL, &[]);
+        o
+    }
 }
 
 /// The member index of a link whose peer the owner has not admitted yet.
@@ -679,7 +692,7 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
         Event::SlowPath => emit(ev::NO_PATH, 0.0, &[]),
         // Handled once the borrow ends (`swap_onions`).
         Event::Device(_) => {}
-        Event::Wake(b) => emit(ev::WAKE, 0.0, b),
+        Event::Note(kind, b) => emit(if kind == rtype::MAIL { ev::MAIL } else { ev::WAKE }, 0.0, b),
         // Never over Tor: a call shows both addresses.
         Event::Call(b) => {
             if o.rtc.is_some() {
@@ -755,7 +768,7 @@ fn contact_err(e: ContactError) -> ErrorCode {
 
 /// The key-file sections the page may read and write (`App::section`).
 fn settings_section(t: u8) -> bool {
-    matches!(t, contacts::TLV_TOR_BRIDGES | contacts::TLV_FOLLOWS | contacts::TLV_BOARDS | contacts::TLV_WAKE)
+    matches!(t, contacts::TLV_TOR_BRIDGES | contacts::TLV_FOLLOWS | contacts::TLV_BOARDS | contacts::TLV_WAKE | contacts::TLV_MAIL)
 }
 
 #[inline]
@@ -986,7 +999,7 @@ impl App {
             // Already saved: the same identity under a new label or passphrase. Its contacts and
             // settings move along (they were dropped here, and the emptied file then replaced the
             // remembered one).
-            let tlv = Zeroizing::new(g.saved.as_ref().map(|s| s.contacts.to_tlv(&s.others)).unwrap_or_default());
+            let tlv = Zeroizing::new(g.saved.as_ref().map(|s| s.contacts.to_tlv(&s.portable())).unwrap_or_default());
             let blob = keyfile::seal(&key, &salt, keyfile::Kdf::DEFAULT, label.as_bytes(), g.id.seed(), g.prefs.settings.nick(), &tlv)?;
             let (contacts, others) = match g.saved.take() {
                 Some(s) => (s.contacts, s.others),
@@ -1002,11 +1015,12 @@ impl App {
         })
     }
 
-    /// Re-encrypts the saved identity with the key kept in memory (fresh nonce).
-    pub fn resave_identity(&self) -> Vec<u8> {
+    /// Re-encrypts the saved identity with the key kept in memory (fresh nonce). `here`: for this
+    /// device's own storage, with what must not leave it (`Saved::portable`).
+    pub fn resave_identity(&self, here: bool) -> Vec<u8> {
         let g = self.inner.borrow();
         let Some(s) = g.saved.as_ref() else { return Vec::new() };
-        let tlv = Zeroizing::new(s.contacts.to_tlv(&s.others));
+        let tlv = Zeroizing::new(if here { s.contacts.to_tlv(&s.others) } else { s.contacts.to_tlv(&s.portable()) });
         // A failed save says so (security audit F-08: an empty result made the page skip the
         // save without a word, e.g. past the 64 KiB body).
         keyfile::seal(&s.key, &s.salt, s.kdf, &s.label, g.id.seed(), g.prefs.settings.nick(), &tlv).unwrap_or_else(|_| {
@@ -1277,7 +1291,7 @@ impl App {
         let blob = {
             let g = self.inner.borrow();
             let sending = g.primary().is_some_and(|i| g.links[i].sess.transfer()) && g.saved.is_some();
-            if sending { Some(Zeroizing::new(self.resave_identity())) } else { None }
+            if sending { Some(Zeroizing::new(self.resave_identity(false))) } else { None }
         };
         let mut g = self.inner.borrow_mut();
         let Some(i) = g.primary() else { return status(Err(ErrorCode::PeerOffline)) };
@@ -1769,13 +1783,14 @@ impl App {
         }
     }
 
-    /// Tells the 1:1 peer, a saved contact, where our devices can be woken (§30; empty: nowhere).
-    pub fn send_wake(&self, body: &[u8]) -> u32 {
+    /// A word to the page of the 1:1 peer, a saved contact: record WAKE (§30: where our devices can
+    /// be woken) or MAIL (§34: letters for someone who is away).
+    pub fn send_note(&self, kind: u8, body: &[u8]) -> u32 {
         let mut g = self.inner.borrow_mut();
         let r = match g.primary().filter(|_| g.room.is_none()) {
             Some(i) if g.saved.as_ref().is_some_and(|s| s.contacts.get(&g.links[i].sess.remote()).is_some()) => {
                 let now = now_ms();
-                on_link!(g, i, |s, k, _t| s.send_wake(now, body, &mut k))
+                on_link!(g, i, |s, k, _t| s.send_note(now, kind, body, &mut k))
             }
             _ => Err(ErrorCode::NotAContact),
         };

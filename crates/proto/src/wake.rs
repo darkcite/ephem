@@ -3,9 +3,6 @@
 //! Waking a contact's sleeping device (§30): the push services a wake-up may go to. A contact
 //! chooses the address we post to, so it must not be able to name any other host.
 
-/// The longest WAKE record body: the addresses of a person's devices.
-pub const MAX_WAKE: usize = 4096;
-
 /// Who runs the push service at `host` (no port); `None`: not a push service we know.
 pub fn push_service(host: &str) -> Option<&'static str> {
     // A name under `domain`, itself made of ordinary labels.

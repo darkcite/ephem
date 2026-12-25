@@ -1263,6 +1263,7 @@ dependencies = [
  "ephem-board",
  "ephem-channel",
  "ephem-crypto",
+ "ephem-mail",
  "ephem-pqsig",
  "ephem-proto",
  "ephem-tor",
@@ -1302,6 +1303,17 @@ dependencies = [
  "ml-kem",
  "snow",
  "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "ephem-mail"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305 0.10.1",
+ "ephem-proto",
+ "k256",
+ "sha2",
  "zeroize",
 ]
 
@@ -2276,6 +2288,19 @@ checksum = "f4dc5fdb62af2f520116927304f15d25b3c2667b4817b90efdc045194c912c54"
 dependencies = [
  "digest 0.10.7",
  "sha3 0.10.9",
+]
+
+[[package]]
+name = "k256"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
+dependencies = [
+ "cfg-if",
+ "ecdsa",
+ "elliptic-curve",
+ "sha2",
+ "signature 2.2.0",
 ]
 
 [[package]]

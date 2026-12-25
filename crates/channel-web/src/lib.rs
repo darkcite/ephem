@@ -24,6 +24,8 @@ mod boards;
 mod https;
 mod json;
 mod pins;
+mod pkarr;
+mod relay;
 
 pub use boards::{BoardApp, Draft};
 
@@ -35,6 +37,7 @@ use ephem_channel::gateway::{self, Hosted};
 use ephem_channel::page::Served;
 use ephem_channel::{Cid, ipns};
 use ephem_crypto::{Identity, keyfile};
+use ephem_mail as mail;
 use ephem_proto::wake;
 use ephem_tor::web::{Circuits, DataStream, Service, Snowflake, Tor, TorSlot, list, onion_address, sleep_ms, tor_log};
 use futures::{AsyncReadExt, AsyncWriteExt};
@@ -112,6 +115,10 @@ struct State {
     vault_newer: bool,
     /// Boards hosted here (docs/BOARDS.md).
     boards: boards::Boards,
+    /// pkarr relays (§33), the vault's last second copy there, and the owners' records seen.
+    relays: Rc<pkarr::Relays>,
+    copied: pkarr::Copied,
+    seen: pkarr::Seen,
     /// The owners' post-quantum keys (§31).
     pins: Rc<RefCell<pins::Pins>>,
     /// Bumped at every identity change (BW-8): work started under another identity (a takeover,
@@ -139,6 +146,8 @@ impl State {
         self.vault_seq = 0;
         self.vault_known = false;
         self.vault_newer = false;
+        self.copied = pkarr::Copied::default();
+        self.seen.clear();
         self.boards.hosted.clear();
         // Board mirrors and the deletions read here go too (BW-9, as channel mirrors, M-1).
         self.boards.forget();
@@ -510,6 +519,49 @@ impl ChannelApp {
         }))
     }
 
+    /// The pkarr relays to use (§33; comma-separated hosts, `""`: none). `extra_root`: the lab's.
+    pub fn set_relays(&self, hosts: &str, extra_root: &[u8]) {
+        self.st.borrow_mut().relays = Rc::new(pkarr::Relays { hosts: list(hosts), root: extra_root.to_vec() });
+    }
+
+    /// Asks the relays, through Tor exits, where the owner of channel or board `name` says it is.
+    /// Resolves to `{"at":<Unix ms>,"o":[<onion>…]}`, or "" if they know nothing.
+    pub fn find(&self, name: &str) -> Result<js_sys::Promise, JsValue> {
+        let tor = self.tor()?;
+        let name = Cid::parse(name).ok_or_else(|| err("not a channel name"))?;
+        let (st, relays) = (self.st.clone(), self.st.borrow().relays.clone());
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let body = pkarr::find(&relays, &tor, &name).await.map_err(err)?;
+            Ok(JsValue::from(body.and_then(|b| pkarr::keep(&mut st.borrow_mut(), &name, &b)).map_or_else(String::new, |(at, o)| format!("{{\"at\":{at},\"o\":[\"{}\"]}}", o.join("\",\"")))))
+        }))
+    }
+
+    /// Tells the relays where channel or board `name` is: the owner's new record if it is hosted
+    /// here; if it is mirrored here, the owner's own record again (seen by [`Self::find`] or [`Self::keep_where`]).
+    /// Resolves to that record (a mirror stores it), empty if there is none to send.
+    pub fn announce(&self, name: &str) -> Result<js_sys::Promise, JsValue> {
+        let tor = self.tor()?;
+        let name = Cid::parse(name).ok_or_else(|| err("not a channel name"))?;
+        let (body, relays) = {
+            let st = self.st.borrow();
+            (pkarr::announcement(&st, &name), st.relays.clone())
+        };
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let body = body.unwrap_or_default();
+            if !body.is_empty() {
+                pkarr::tell(&relays, &tor, &name, &body).await.map_err(err)?;
+            }
+            Ok(js_sys::Uint8Array::from(&body[..]).into())
+        }))
+    }
+
+    /// A mirror's stored copy of the owner's record of `name`, from an earlier visit.
+    pub fn keep_where(&self, name: &str, body: &[u8]) {
+        if let Some(name) = Cid::parse(name) {
+            pkarr::keep(&mut self.st.borrow_mut(), &name, body);
+        }
+    }
+
     /// Wakes a contact's device (§30): one POST to its push service through a Tor exit of its own.
     /// `auth` is the VAPID `Authorization` value, `body` the encrypted message; both come from the
     /// page. Resolves to the service's answer, `status text`. Only push services are posted to:
@@ -524,6 +576,60 @@ impl ChannelApp {
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let (status, said) = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "POST", &host, &path, "application/octet-stream", &headers, &body, &root)).await.map_err(err)?;
             Ok(JsValue::from(format!("{status} {}", String::from_utf8_lossy(&said[..said.len().min(200)]))))
+        }))
+    }
+
+    // ---- messages for a contact who is away, at Nostr relays (§34) ----
+
+    /// Seals `text` as the letter at chain key `k` (wiped): `[id, event, k of the next letter]`.
+    /// `replaces`: the number of the letter it replaces, or -1. `created_at`: what relays see.
+    pub fn mail_write(&self, k: &mut [u8], text: &str, at: u32, replaces: i32, created_at: f64) -> Result<js_sys::Array, JsValue> {
+        let k = mail::take(k, 0).ok_or_else(|| err("not a chain key"))?;
+        let mut nonce = [0u8; 12];
+        ephem_crypto::random(&mut nonce);
+        let letter = mail::Letter { at, replaces: u32::try_from(replaces).ok(), text: text.to_owned() };
+        let e = mail::write(&k, &letter, created_at as u64, &nonce).ok_or_else(|| err("too long for a letter"))?;
+        Ok(js_sys::Array::of3(&e.id.into(), &e.json.into(), &js_sys::Uint8Array::from(&mail::advance(&k, 1)[..]).into()))
+    }
+
+    /// The names (hex keys, comma-separated) under which the next `count` letters from chain key
+    /// `k` (wiped) are published.
+    pub fn mail_names(&self, k: &mut [u8], count: u32) -> Result<String, JsValue> {
+        let mut k = mail::take(k, 0).ok_or_else(|| err("not a chain key"))?;
+        let mut names = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            names.push(mail::name(&k).ok_or_else(|| err("not a chain key"))?);
+            k = mail::advance(&k, 1);
+        }
+        Ok(names.join(","))
+    }
+
+    /// Opens the letter `steps` after chain key `k` (wiped): `[at, replaces or -1, text]`, or
+    /// `undefined` if `content` is not that letter.
+    pub fn mail_open(&self, k: &mut [u8], steps: u32, content: &str) -> Option<js_sys::Array> {
+        let k = mail::take(k, steps)?;
+        let l = mail::open(&k, content)?;
+        Some(js_sys::Array::of3(&l.at.into(), &l.replaces.map_or(-1.0, f64::from).into(), &l.text.into()))
+    }
+
+    /// The chain key `steps` letters after `k` (wiped).
+    pub fn mail_advance(&self, k: &mut [u8], steps: u32) -> Option<Vec<u8>> {
+        Some(mail::take(k, steps)?.to_vec())
+    }
+
+    /// The event that has relays delete letter `id`, `steps` after chain key `k` (wiped).
+    pub fn mail_delete(&self, k: &mut [u8], steps: u32, id: &str, created_at: f64) -> Option<String> {
+        mail::delete(&*mail::take(k, steps)?, id, created_at as u64).map(|e| e.json)
+    }
+
+    /// Says `messages` to the Nostr relay `host` through a Tor exit of its own and resolves to all
+    /// it says until each has an answer. `extra_root`: the lab's stand-in.
+    pub fn relay(&self, host: &str, messages: Vec<String>, extra_root: &[u8]) -> Result<js_sys::Promise, JsValue> {
+        let tor = self.tor()?;
+        let (host, root) = (host.to_owned(), extra_root.to_vec());
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let said = with_timeout(FETCH_TIMEOUT_MS, relay::talk(&tor, &host, &messages, &root)).await.map_err(err)?;
+            Ok(said.into_iter().map(JsValue::from).collect::<js_sys::Array>().into())
         }))
     }
 
@@ -570,26 +676,54 @@ impl ChannelApp {
     /// Fetches the vault record through a Tor exit (`GET https://<host>/routing/v1/ipns/<vault
     /// name>`), verifies and opens it. Resolves to the vault as JSON ([`vault_json`]), or to ""
     /// when there is none (404: never published, or forgotten by the DHT). A record older than
-    /// one seen before is ignored (the newer one stays); an equal one replaces ours.
+    /// one seen before is ignored (the newer one stays); an equal one replaces ours. If the service
+    /// does not answer, or has nothing new enough, its second copy is read (§33).
     pub fn vault_fetch(&self, host: &str, extra_root: &[u8]) -> Result<js_sys::Promise, JsValue> {
         let tor = self.tor()?;
-        let name = vault::name(&{
-            let (sign, mut key) = self.vault_seeds()?;
-            key.fill(0);
-            sign
-        });
+        let (mut sign, mut key) = self.vault_seeds()?;
+        let name = vault::name(&sign);
         let (host, root, st) = (host.to_owned(), extra_root.to_vec(), self.st.clone());
+        let (relays, generation) = {
+            let st = st.borrow();
+            (st.relays.clone(), st.generation)
+        };
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             // A fresh URL each time: the service caches answers by URL (a takeover would stay
             // unseen for minutes, §D.11.6).
             let mut nonce = [0u8; 8];
             ephem_crypto::random(&mut nonce);
             let path = format!("/routing/v1/ipns/{}?fresh={:016x}", name.to_text(), u64::from_le_bytes(nonce));
-            let (status, body) = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "GET", &host, &path, gateway::CT_RECORD, "", &[], &root)).await.map_err(err)?;
             // No vault yet: 404, or (delegated-ipfs.dev, 2026-09-29) 200 with a text body
             // "delegate error: routing: not found".
-            let missing = std::str::from_utf8(&body).is_ok_and(|t| t.contains("not found"));
-            if status == 404 || (status == 200 && missing) {
+            let missing = |b: &[u8]| std::str::from_utf8(b).is_ok_and(|t| t.contains("not found"));
+            let mut read = match with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "GET", &host, &path, gateway::CT_RECORD, "", &[], &root)).await {
+                Ok((404, _)) => Ok(None),
+                Ok((200, body)) if missing(&body) => Ok(None),
+                Ok((200, body)) => Ok(Some(vault::open(&name, &key, &body, now_s()))),
+                Ok((status, _)) => Err(format!("the routing service answered {status}")),
+                Err(e) => Err(e),
+            };
+            let enough = match &read {
+                Ok(Some(Ok((_, seq)))) => {
+                    let st = st.borrow();
+                    st.vault_known || *seq >= st.vault_seq
+                }
+                Ok(Some(Err(vault::VaultError::Newer(_)))) => true,
+                _ => false,
+            };
+            if !enough {
+                match relays.get_vault(&tor, &sign, &key).await {
+                    Ok(Some(copy)) => read = Ok(Some(Ok(copy))),
+                    Err(e @ vault::VaultError::Newer(_)) => read = Ok(Some(Err(e))),
+                    _ => {}
+                }
+            }
+            sign.fill(0);
+            key.fill(0);
+            if st.borrow().generation != generation {
+                return Err(err("the identity changed meanwhile"));
+            }
+            let Some(opened) = read.map_err(err)? else {
                 // The record expired from the DHT (13–86 h without a republish, V-P2) or never
                 // existed: this tab may publish from what it holds. Not over a vault a newer
                 // app wrote (BW-3): that one may only be missing for now.
@@ -599,13 +733,7 @@ impl ChannelApp {
                 }
                 st.vault_known = true;
                 return Ok(JsValue::from_str(""));
-            }
-            if status != 200 {
-                return Err(err(format!("the routing service answered {status}")));
-            }
-            let (_, mut key) = st.borrow().id.as_ref().ok_or_else(|| err("sign in first"))?.vault_seeds();
-            let opened = vault::open(&name, &key, &body, now_s());
-            key.fill(0);
+            };
             if let Err(vault::VaultError::Newer(seq)) = opened {
                 // Written by a newer app: never overwrite it from here (docs/BOARDS.md G.13.1).
                 let mut st = st.borrow_mut();
@@ -897,11 +1025,13 @@ impl ChannelApp {
 /// Publishes the vault (§D.11, docs/BOARDS.md G.13) through a Tor exit. `channels`: this device
 /// writes the channels (their lease and entries are refreshed); otherwise they stay as last read
 /// and only the boards hosted here are (each board has its own lease). Boards hosted here get the
-/// lease `{device, until}`; other boards stay as last read. Resolves to the new sequence.
+/// lease `{device, until}`; other boards stay as last read. A second copy goes to the pkarr relays
+/// when it is due (§33); if the routing service does not take the record, the copy is enough.
+/// Resolves to the new sequence.
 fn publish_vault(st_rc: &Rc<RefCell<State>>, host: &str, extra_root: &[u8], device: &str, until: f64, channels: bool) -> Result<js_sys::Promise, JsValue> {
     let tor = st_rc.borrow().tor.borrow().clone().ok_or_else(|| err("Tor is not started"))?;
     let dev = unhex16(device).ok_or_else(|| err("device id: 32 hex digits"))?;
-    let (v, seq, record, name) = {
+    let (v, seq, record, name, mut sign) = {
         let st = st_rc.borrow();
         if st.vault_newer || ((st.vault_seq > 0 || !channels) && !st.vault_known) {
             return Err(err("the list of your channels could not be read yet; not overwriting it"));
@@ -928,23 +1058,45 @@ fn publish_vault(st_rc: &Rc<RefCell<State>>, host: &str, extra_root: &[u8], devi
         boards.sort_by_key(|b| b.index);
         let v = Vault { lease, entries, boards };
         let seq = st.vault_seq + 1;
-        let (mut sign, mut key) = st.id.as_ref().ok_or_else(|| err("sign in first"))?.vault_seeds();
+        let (sign, mut key) = st.id.as_ref().ok_or_else(|| err("sign in first"))?.vault_seeds();
         let mut nonce = [0u8; 24];
         ephem_crypto::random(&mut nonce);
         let record = vault::seal(&sign, &key, &v, seq, now_s(), &nonce);
         let name = vault::name(&sign);
-        sign.fill(0);
         key.fill(0);
-        (v, seq, record.map_err(|e| err(format!("vault: {e:?}")))?, name)
+        (v, seq, record.map_err(|e| err(format!("vault: {e:?}")))?, name, sign)
     };
     let (host, root, st) = (host.to_owned(), extra_root.to_vec(), st_rc.clone());
+    let generation = st.borrow().generation;
     Ok(wasm_bindgen_futures::future_to_promise(async move {
         let path = format!("/routing/v1/ipns/{}", name.to_text());
-        let status = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, "", &record, &root)).await.map_err(err)?.0;
-        if !(200..300).contains(&status) {
-            return Err(err(format!("the routing service answered {status}")));
+        let sent = match with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, "", &record, &root)).await {
+            Ok((200..300, _)) => Ok(()),
+            Ok((status, _)) => Err(format!("the routing service answered {status}")),
+            Err(e) => Err(e),
+        };
+        let relays = st.borrow().relays.clone();
+        let copy = {
+            let (st, v) = (st.clone(), v.clone());
+            async move {
+                let r = relays.put_vault(&tor, &sign, &record).await;
+                sign.fill(0);
+                match &r {
+                    Ok(()) => st.borrow_mut().copied.sent(&v),
+                    Err(e) => tracing::info!("vault copy: {e}"),
+                }
+                r
+            }
+        };
+        if let Err(e) = sent {
+            copy.await.map_err(|_| err(e))?;
+        } else if st.borrow().copied.due(&v) {
+            wasm_bindgen_futures::spawn_local(async move { drop(copy.await) });
         }
         let mut st = st.borrow_mut();
+        if st.generation != generation {
+            return Err(err("the identity changed meanwhile"));
+        }
         if seq > st.vault_seq {
             st.vault = v;
             st.vault_seq = seq;

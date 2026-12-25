@@ -136,6 +136,7 @@ Only a static host is required:
 Application backend, WebSocket or HTTP signalling, TURN, chat relay, message database, Redis, Kafka, IPFS message storage, a central presence service, central authentication, analytics or telemetry, remote logging, and third-party scripts. These bans apply **fully and without exception to private chats (1:1 and rooms)**.
 
 - **Push services** (Google's, Apple's, Mozilla's, Microsoft's) MAY carry a notification without content from a saved contact to a device whose owner turned that on (§30). They never carry messages.
+- **Public Nostr relays** MAY hold encrypted text messages between two saved contacts who both turned that on, in Tor mode, for at most 14 days (§34). They learn neither who nor what.
 - IPFS MAY mirror the **static assets**.
 - **The only exception** is the separate, opt-in **public channels** feature (§27). Its **public** posts use the IPFS data format, are served by the owner **only over a Tor onion service**, and may be mirrored by followers (optionally to public IPFS). Private-chat data (messages, keys, codes, membership) MUST NOT enter it. In code this is enforced by crate and page isolation: the `channel` crate has no API that accepts chat data, and it runs only on `channel.html`, which has its own CSP.
 
@@ -686,6 +687,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x14 | WAKE | JSON, at most 4096 bytes, with `rflags` IGNORABLE: where the sender's devices can be woken; empty: nowhere any more. 1:1 chats, to a saved contact only (§30) |
 | 0x15 | PROOF | ML-DSA-65 public key [1952], signature [3309], with `rflags` IGNORABLE: in the first frame, right after HELLO (§31.2) |
 | 0x16 | CALL | JSON, at most 12 KiB: sets up a call. Direct 1:1 chats, to peers with `caps` bit 11 only (§32) |
+| 0x17 | MAIL | JSON, at most 4096 bytes, with `rflags` IGNORABLE: the key for letters to the sender's device, or the letters that are also in this chat. 1:1 chats, to a saved contact only (§34) |
 | 0x50 | FILE_GET | `chat_seq u64`, `off u32`, `len u32` (≤ 512 KiB): receiver → sender, send this part of the file. `len` 0 = I have all of it (§11.8) | Files |
 | 0x51 | FILE_DATA | `chat_seq u64`, `off u32`, then up to 16 000 B of content | Files |
 | 0x52 | FILE_GONE | `chat_seq u64`: the sender does not have it any more | Files |
@@ -1029,7 +1031,7 @@ manifest-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'
 ### 17.4 Mobile lifecycle
 
 - A connection may survive, be suspended, or be killed in the background. A killed connection goes to `SUSPENDED` / T3.
-- Messages sent while a peer is fully offline are lost: there is no mailbox, and the UI says so ("Messages are delivered only while peers are connected").
+- Messages sent while a peer is fully offline wait in the open tab (§13.6). There is no mailbox, unless both contacts turned on the one of §34.
 - **Risk (spike S6):** iOS may kill the pending peer connection while Alice switches to a messenger to share an invite. Mitigations: use the system share sheet, and regenerate the invite automatically when the app returns to the foreground if the connection has died.
 
 ### 17.5 iOS Safari (a required target)
@@ -1793,6 +1795,94 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 
 ---
 
+## 33. A second way to find channels, boards and one's own list: pkarr (built 2026-12-25)
+
+**The gap.** A reader finds a channel by the onion addresses in its link, plus the mirrors it learned later. If all of them are dead, the link is dead. A person's own list of channels (the vault, §D.11) depended on one service, `delegated-ipfs.dev`.
+
+**pkarr** keeps small signed records in BitTorrent's public directory (the Mainline DHT, BEP 44). A web page reaches it through HTTP relays, here always through a Tor exit. A record's name is an Ed25519 key, and only the holder of that key can write it.
+
+### 33.1 The record
+
+- A relay takes and gives `signature 64 ‖ time u64 (µs, big endian) ‖ DNS packet` at `https://<relay>/<key in z-base-32>`; the signature covers `3:seqi<time>e1:v<length>:` ‖ packet. At most 1000 bytes of packet.
+- Our packet has one TXT answer, `_ephem.<key>`, with at most 913 bytes of our data (`crates/channel/src/pkarr.rs`). The official `pkarr` crate opens our records at every size tried (1 to 913 bytes).
+- **Relays:** `pkarr.pubky.app` and `relay.pkarr.org`, both asked and both told. The newest valid record counts. A relay can withhold a record or give an old one; it cannot make one up.
+- Records expire within hours, so they are sent again and again while a tab is open.
+
+### 33.2 Where a channel or board is (the owner's choice, off by default)
+
+- **Owner:** **Let followers look up its addresses in a public directory** in the channel's or board's settings. Data: `1 ‖ onion keys`, the owner's address first, then the mirrors the owner signed. It is signed with the channel's or board's own key, so the name in the link is the name of the record. Sent hourly, and at once when the mirror list changes. The choice is kept with the board settings in the key file (section 0x07, list `w`).
+- **Off by default, because the directory is public:** whoever watches it can see that this name exists and which addresses it has. Nothing in it names the owner. Turned off, nothing more is sent, and the last record expires.
+- **Reader, by itself:** when the known addresses have not answered for 30 s, or a link names none, it looks the name up (at most every 10 minutes) and reads at the addresses found too. The first answer counts. What is read is verified as always (§D.6, §31), so a wrong address can only fail.
+- **Mirrors keep the record alive.** They cannot sign one, so they send the owner's own again, unchanged, every hour, and keep it for their next visit. So a link still works after its owner has gone offline, as long as a mirror the owner signed is there.
+
+### 33.3 The second copy of one's own list (automatic)
+
+- The vault (§D.11) is also sent as pkarr records: encrypted with the vault's key, cut into 1 to 7 parts, each under a key of its own derived from the identity. The parts name nothing and nobody can tell that they belong together, except by the time they arrive.
+- Sent when the list changes and every 20 minutes. If `delegated-ipfs.dev` does not take a change, the copy alone counts as published.
+- Read when that service fails, has nothing, or has an older version than this device has seen.
+- No switch: it is encrypted, and it goes where its first copy already goes, to a public directory.
+
+### 33.4 Limits and tests
+
+- **Not tested:** whether the relays take requests from Tor exits. They answered the build container directly.
+- `checks/tor-lab/e2e_tor_where.mjs`, with a stand-in relay that checks each record with Node's own Ed25519: nothing is sent unless asked for; an old link finds a new mirror after the owner is gone; a mirror sends the owner's record again after it expired; a board's link with a dead address; turning it off; two devices with the routing service down.
+
+---
+
+## 34. Messages for someone who is away: Nostr relays (built 2026-12-25, off by default)
+
+**What it adds.** §13.6 keeps messages for an absent contact in the writer's open tab. With this on, they also wait at public servers, so they arrive after the writer has closed Ephem. It relaxes §4.3 for this one case, by the owner's decision.
+
+**Only** in Tor mode, between **saved contacts**, in 1:1 chats, if **both** have it on, for text without a timer. Files, voice messages, rooms and messages with a timer keep to §13.6. The setting needs an identity that this device remembers, because its keys never leave the device.
+
+### 34.1 Keys (`crates/mail`)
+
+- In each chat, each side sends the other a **random 32-byte key** in record MAIL (0x17), inside the chat's encryption, so it is post-quantum (§10.1). It starts a **chain** for one direction, from one device to one device.
+- `K(n+1) = H("next", K(n))`, seal key `H("seal", K(n))`, signing key `H("sign", K(n))`, with `H(label, k) = SHA-256("ephem/mail/1" ‖ label ‖ k)`.
+- The writer drops `K(n)` when letter `n` is written, before it is sent. The reader drops it when the letter is shown. **A device taken later opens no earlier letter.** A key taken *before* a letter is read opens that letter and the later ones of its chain; the next chat starts a new chain.
+- A chain takes letters for 45 days after its chat and is read for 14 days more, or for 14 days after a newer one replaced it. At most 4 devices per contact and 8 KiB in all; the oldest go first.
+
+### 34.2 A letter
+
+- One Nostr event (NIP-01): kind **8437** (a regular event, in no public list of kinds), signed with the letter's own secp256k1 key (BIP 340), one tag `expiration` 14 days later (NIP-40). To anyone else each letter comes from a different stranger.
+- `content` = base64url of `nonce 12 ‖ ChaCha20-Poly1305 ‖ tag`, authenticated with the event's public key. Inside: `version 1 ‖ time u32 ‖ replaces u32 ‖ length u16 ‖ text`, filled up to 512, 2048 or 4107 bytes.
+- `created_at` is up to an hour early, at random.
+- `replaces` names the first letter of the same message: this one is an edit, or without text a deletion. The one before it is deleted at the relays.
+- The seal proves the writer, since nobody else has the chain. So the reader does not check the event's signature: a relay that alters anything makes the letter fail to open.
+
+### 34.3 Leaving, finding, deleting
+
+- **Relays:** `relay.damus.io`, `nos.lol`, `relay.primal.net`, `nostr.mom`. Each letter goes to all of them, each over a Tor circuit of its own (WebSocket over TLS, `crates/channel-web/src/relay.rs`). One that does not take it is asked again every minute.
+- **Leaving:** after 20 s without the contact. If the contact closed Ephem, the chat ended with a goodbye: one taps **Connect** and writes in the new one. The message is marked 📮 once a relay has it (one's other device, §7.7, still shows 🕓).
+- **Finding:** at sign-in and every 5 minutes, one question for the next 16 names of every chain, filled up with random names to a multiple of 64. The letters show as "2 messages left for you" at the contact; **Read now** opens the chat. They stay at the relays until then, so closing the tab before reading loses nothing.
+- **Deleting:** once shown, or once the message arrived in the chat itself, whoever noticed asks the relays to delete it (NIP-09; both sides have the key to sign that).
+- **Not twice:** when the chat comes up after all, the writer names the letters whose messages it also sends there (`l` in MAIL), and the reader drops them.
+- MAIL is JSON, at most 4096 bytes: `{d: device, k: key}` (without `k`: no letters, please) or `{l: [starts of event ids]}`.
+
+### 34.4 What the relays see, and what can go wrong
+
+| They see | They do not see |
+|---|---|
+| That a Tor user left something of one of three sizes, and when | Who, for whom, or what |
+| That a Tor user asked for a set of names, and which letters matched. **Asked again, the same names show that it is the same reader**, until the chain moves on | Whose names they are, or how many contacts there are (only a rough upper limit) |
+
+- They can lose, refuse or keep letters longer than asked. The reader is told when a letter of a chain is missing. Several relays make loss less likely; nothing makes it impossible.
+- **No proof of who wrote:** either side could have made a letter, as in the chat itself.
+- The signing keys are not post-quantum. Breaking one lets somebody delete or fake an event at a relay, never read or forge a letter.
+- **A contact is removed, or the setting goes off:** the chains in both directions are deleted.
+
+### 34.5 Where it is kept
+
+Section 0x0A of the key file **as stored on this device**. The file one downloads, and an identity moved to another device (§7.6), are written without it: two devices must not use one chain, and a lost file must not open letters. So signing in from a file on a device that already remembers the identity turns the setting off there, and letters not read yet stay unread; the same goes for a device that is erased. The writer cannot tell: 📮 means "waiting", never "read".
+
+### 34.6 Tests
+
+- `cargo test -p ephem-mail`: letters open only in their place, sizes, the chain, ids and signatures.
+- `checks/tor-lab/e2e_tor_mail.mjs`, with a stand-in relay that checks ids and BIP 340 signatures with code of its own, and a second relay that is down.
+- **Not tested:** whether the four relays take connections from Tor exits. On 2026-12-25 `nos.lol`, `relay.primal.net` and `nostr.mom` took a random letter of ours from the build container (directly, not over Tor), gave it back and took its deletion; `relay.damus.io` answered 503. **Settings** shows how many answered at the last look.
+
+---
+
 ## Appendix A — SDP reconstruction template
 
 The receiver renders the remote description from a `&'static str` template, filling fields into a preallocated buffer. `{role}` is `actpass` for an offer and `active` for an answer.
@@ -2141,6 +2231,8 @@ https://<owner>.github.io/ephem/channel.html#c=<ipns-name>&o=<channel-onion>[&m=
 | **An IPFS storage provider** the user chooses (optional, V.4) | The whole channel (CARs), plain: the channel is public anyway | For as long as the account lasts | An account with a third party; the upload goes through a Tor exit |
 
 Everything else follows from this table: the vault makes the *state* follow the identity for free; the *content* follows it for free only while some holder is online (another device, a mirror, a provider), and otherwise the new device **continues the channel without its history** and back-fills it later.
+
+**Second copy (2026-12-25):** the record also goes to pkarr relays, for when `delegated-ipfs.dev` fails (§33.3).
 
 #### D.11.1 Keys (all derived, nothing new to keep)
 

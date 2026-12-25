@@ -22,9 +22,8 @@ use ephem_proto::buf::{Buf, Rd};
 use ephem_proto::candidate::CandidateBin;
 use ephem_proto::code::{Code, IceParams, Kind, MAX_CODE_LEN, flags};
 use ephem_proto::file::{FILE_CHUNK, FileKind, FileMeta, MAX_FILE};
-use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_CALL, MAX_FRAME, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
+use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_CALL, MAX_FRAME, MAX_NOTE, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
 use ephem_proto::sdp::{self, MAX_SDP_LEN};
-use ephem_proto::wake::MAX_WAKE;
 use ephem_pqsig::{PK_LEN, Pin, SIG_LEN};
 
 /// Idle interval after which a PING is sent (§12).
@@ -308,7 +307,7 @@ pub enum Event<'a> {
     /// The peer told us its onion key ([`Session::contact_onion`]).
     Onion,
     /// The peer told where its devices can be woken (§30).
-    Wake(&'a [u8]),
+    Note(u8, &'a [u8]),
     /// What the peer's page says about a call (§32).
     Call(&'a [u8]),
     /// Our other device sent these bytes (§7.7).
@@ -1002,13 +1001,13 @@ impl Session {
         self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::ONION, rflags::IGNORABLE, onion))
     }
 
-    /// Tells the peer where our devices can be woken (§30; empty: nowhere any more). The page sends
-    /// it to saved contacts only.
-    pub fn send_wake(&mut self, now_ms: u64, body: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        if !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_WAKE {
+    /// A word from our page to the peer's: where our devices can be woken (WAKE, §30; empty: nowhere
+    /// any more), or how letters are left for us (MAIL, §34). To saved contacts only.
+    pub fn send_note(&mut self, now_ms: u64, kind: u8, body: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_NOTE || !matches!(kind, rtype::WAKE | rtype::MAIL) {
             return Err(ErrorCode::NotPermitted);
         }
-        self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::WAKE, rflags::IGNORABLE, body))
+        self.send_records(now_ms, sink, |b| frame::write_record(b, kind, rflags::IGNORABLE, body))
     }
 
     /// Whether the peer's version knows calls.
@@ -2096,11 +2095,11 @@ impl Session {
                     self.contact_onion = Some(rec.body.try_into().map_err(|_| Bad)?);
                     sink(Event::Onion);
                 }
-                rtype::WAKE if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
-                    if rec.body.len() > MAX_WAKE {
+                rtype::WAKE | rtype::MAIL if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
+                    if rec.body.len() > MAX_NOTE {
                         return Err(Bad);
                     }
-                    sink(Event::Wake(rec.body));
+                    sink(Event::Note(rec.rtype, rec.body));
                 }
                 rtype::CALL if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
                     if rec.body.len() > MAX_CALL {

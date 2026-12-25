@@ -25,6 +25,10 @@ pub const TLV_WAKE: u8 = 0x08;
 /// versions keep as they find it.
 pub const TLV_PINS: u8 = 0x09;
 
+/// The keys of letters for people who are away (§34). Each opens or signs one letter, on one device:
+/// never in a file or on a link that leaves it.
+pub const TLV_MAIL: u8 = 0x0a;
+
 /// The value of section `t` in a TLV area (`others` of [`Contacts::from_tlv`]).
 pub fn section(tlv: &[u8], t: u8) -> Option<&[u8]> {
     let mut r = Rd::new(tlv);

@@ -19,6 +19,7 @@ import * as tunnel from './tunnel.js';
 import * as files from './files.js';
 import * as device from './device.js';
 import * as wake from './wake.js';
+import * as mail from './mail.js';
 import * as sites from './sites.js';
 import * as voice from './voice.js';
 import * as call from './call.js';
@@ -34,7 +35,7 @@ let App, qr_svg_path, photo_info, audio_info, mod;
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
   REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
-  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38 };
+  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38, MAIL: 39 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
@@ -532,8 +533,7 @@ function addMessage(c, sender, seq, body, ttl, reply) {
   if (mine) {
     tick = document.createElement('span');
     tick.className = 'tick';
-    tick.textContent = '🕓';
-    tick.title = L('Pending');
+    sending(tick);
     li.append(tick);
   }
   const reacts = document.createElement('span');
@@ -629,9 +629,15 @@ function forgetText(c, m) {
 }
 
 /** Message `m` was edited, by us or by its sender. */
+function sending(tick) {
+  tick.textContent = '🕓';
+  tick.title = L('Pending');
+}
+
 function setEdited(c, m, t) {
   m.text = m.body.textContent = t;
   m.edited = true;
+  if (m.left && !mail.isLeft(m)) sending(m.tick); // the relays have the text before it
   m.meta.textContent = L`${ttlLabel(m.ttl)} edited`.trim();
   refreshQuotes(c, m.li.dataset.key);
   device.touch(c, m.li.dataset.key);
@@ -950,7 +956,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       later(() => renderPeer(c));
       if (c.room) later(() => renderRoom(c));
-      later(() => wake.tell(c));
+      later(() => { wake.tell(c); mail.tell(c); });
       break;
     }
     case EV.CALL: {
@@ -961,6 +967,11 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     case EV.WAKE: {
       const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
       later(() => wake.heard(c, told));
+      break;
+    }
+    case EV.MAIL: {
+      const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
+      later(() => mail.heard(c, told));
       break;
     }
     case EV.REACTION: {
@@ -1226,7 +1237,8 @@ function redialling(c, num, why) {
     if (num < 2) return;
     if (num === 2) sysLine(c, L`${c.title} is not reachable yet: their Ephem must be open in Tor mode and signed in, with you in their contacts. Ephem keeps calling while this tab is open.`);
     // Once per call, by itself: whoever calls wants to be noticed.
-    if (num === 2) later(() => wakePeer(c));
+    // Not when it was opened to read what they left.
+    if (num === 2 && !c.reading) later(() => wakePeer(c));
     c.$('peer-state').textContent = L`calling… attempt ${num}`;
     dialling(c, true);
   } else if (c.open) c.$('peer-state').textContent = L`reconnecting… attempt ${num}${num > 2 ? L('. Their tab may be closed: a reloaded tab cannot continue this chat') : ''}${why ? L` (last: ${why.slice(0, 80)})` : ''}`;
@@ -1508,7 +1520,7 @@ function leave(c) {
 /** The peer becomes a contact, under the name they gave themselves; it can be changed in the
  *  contact's pane (Chats → Contacts). */
 function saveContact(c) {
-  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => { renderPeer(c); wake.saved(c); });
+  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => { renderPeer(c); wake.saved(c); mail.saved(c); });
 }
 
 // ---- the controls of one chat (its copy of #t-chat) -------------------------------------------
@@ -1525,7 +1537,7 @@ function wire(c) {
   on('b-again', () => closeChat(c));
   on('b-leave', () => {
     if (c.room?.owner && c.names.size > 1 && !confirm(L('Close the room for everyone?'))) return;
-    const waiting = c.calling || (c.lost && !c.room) ? [...c.msgs.values()].filter((m) => m.mine && !m.level && !m.deleted).length : 0;
+    const waiting = c.calling || (c.lost && !c.room) ? [...c.msgs.values()].filter((m) => m.mine && !m.level && !m.deleted && !mail.isLeft(m)).length : 0;
     if (waiting && !confirm(Ln(waiting, 'A message is not delivered yet. Leave and delete it?', '{0} messages are not delivered yet. Leave and delete them?'))) return;
     if (files.active(c) && !confirm(L('A file is still being sent or received. Leave and stop it?'))) return;
     const note = c.room ? (c.room.owner ? L('You closed the room. Nothing was stored.') : L('You left the room. Nothing was stored.')) : L('You left the chat. Nothing was stored.');
@@ -1657,6 +1669,7 @@ function renderIdentity() {
   channels.onIdentity();
   if (TOR) device.onIdentity();
   wake.onIdentity();
+  mail.onIdentity();
 }
 
 // ---- remembered identities (§7.2) and contacts (§7.5) ---------------------------------------
@@ -1698,6 +1711,7 @@ async function renderSlots() {
       if (!confirm(L`Forget “${slot.label}” on this device? Without a downloaded key file it is gone for good.`)) return;
       await slots.remove(slot.id);
       wake.forgotten(slot.id);
+      mail.forgotten(slot.id);
       renderSlots();
     };
     li.append(forget);
@@ -1730,7 +1744,8 @@ function renderContacts() {
   const ul = $('contacts');
   ul.replaceChildren();
   for (const r of rows) {
-    if (inChat.has(r.handle)) continue;
+    // What they left is shown even beside a chat that has ended.
+    if (inChat.has(r.handle) && !mail.count(r.hex)) continue;
     const li = document.createElement('li');
     li.dataset.hex = r.hex;
     li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span><button class="act"></button>';
@@ -1739,9 +1754,10 @@ function renderContacts() {
     const tor = TOR && r.onion;
     const up = tor ? online.get(r.hex) : undefined;
     li.classList.toggle('ok', up === true);
-    li.querySelector('.sub').textContent = tor ? (up === undefined ? L('Connect through Tor') : up ? L('Online') : L('Offline: write now, sent when they are back')) : TOR ? L('Invite needed (no Tor address)') : L('Invite to chat');
+    const left = mail.count(r.hex);
+    li.querySelector('.sub').textContent = left ? Ln(left, '{0} message left for you', '{0} messages left for you') : tor ? (up === undefined ? L('Connect through Tor') : up ? L('Online') : L('Offline: write now, sent when they are back')) : TOR ? L('Invite needed (no Tor address)') : L('Invite to chat');
     const act = li.querySelector('.act');
-    act.textContent = tor ? L('Connect') : L('Invite');
+    act.textContent = left ? L('Read now') : tor ? L('Connect') : L('Invite');
     act.onclick = (e) => { e.stopPropagation(); contactAction(r); };
     rowButton(li, () => showPerson(r.hex));
     if (person === r.hex && !$('v-person').hidden) li.classList.add('active');
@@ -1861,6 +1877,7 @@ function removeContact() {
   person = null;
   persist();
   wake.removed(r.hex);
+  mail.removed(r.hex);
   clearTimeout(undoTimer);
   undoTimer = setTimeout(endUndo, UNDO_MS);
   $('toast-text').textContent = L`${r.name} removed.`;
@@ -1904,7 +1921,7 @@ async function persist(matters = true) {
   backupStale ||= matters && !!app.identity_label();
   device.contactsChanged();
   if (matters) renderIdentity();
-  const blob = app.resave_identity();
+  const blob = app.resave_identity(true);
   if (!blob.length) return;
   const slot = await slots.get(app.lock_name());
   if (slot) await slots.put({ ...slot, blob, stale: slot.stale || matters });
@@ -2208,24 +2225,24 @@ function saveIdentity() {
     moved = true;
   }
   moved = channels.moveToKeyFile() || moved;
-  if (moved) blob = app.resave_identity();
+  if (moved) blob = app.resave_identity(false);
   download(blob, keyFileName());
   $('t-keytext').value = b64u(blob);
   $('id-saved').hidden = false;
   backupStale = false;
   lockIdentity();
-  if ($('c-remember').checked) remember(blob).then(renderIdentity);
+  if ($('c-remember').checked) remember(app.resave_identity(true)).then(renderIdentity);
   renderIdentity();
 }
 
 const keyFileName = () => `ephem-${app.identity_label().replace(/[^\w-]+/g, '_') || 'identity'}.p2pkey`;
 
 async function downloadBackup() {
-  const blob = app.resave_identity();
+  const blob = app.resave_identity(false);
   if (!blob.length) return;
   download(blob, keyFileName());
   const slot = await slots.get(app.lock_name());
-  if (slot) await slots.put({ ...slot, blob, stale: false });
+  if (slot) await slots.put({ ...slot, blob: app.resave_identity(true), stale: false });
   backupStale = false;
   $('backup-stale').hidden = true;
 }
@@ -2502,6 +2519,36 @@ function connectContact(hex, name) {
   openChat(c, L`Calling ${name} through Tor: usually 10–60 seconds, if their Ephem is open in Tor mode and signed in. You can write already: it is sent when they are reached, today or later, as long as this tab stays open. Nothing is stored.`);
   c.$('s-chat-ttl').disabled = true;
   c.status(L('connecting via Tor'));
+  c.reading = mail.count(hex) > 0;
+  mail.deliver(c);
+}
+
+/** A message the contact left at relays (mail.js), as a line of its own: it is no message of this
+ *  chat, so it cannot be answered to or reacted to. */
+function letterLine(c, body, at) {
+  const li = sysLine(c, body);
+  li.className = 'them';
+  const text = document.createElement('span');
+  text.className = 'body';
+  text.textContent = body;
+  const meta = document.createElement('span');
+  meta.className = 'meta';
+  meta.textContent = L`left ${new Date(at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+  li.replaceChildren(text, meta);
+  if (!onScreen(c)) {
+    c.unread++;
+    noticeMessage(c, c.title);
+    renderList();
+  }
+  return li;
+}
+
+/** `n` messages that contact `hex` left were found at relays, and no chat with them is open. */
+function lettersArrived(hex, n) {
+  const r = contactRows().find((x) => x.hex === hex);
+  if (!r || !n) return;
+  notify(L('New message in Ephem'));
+  notice(`mail:${hex}`, r.name, Ln(n, '{0} message left for you', '{0} messages left for you'), () => contactAction(r));
 }
 
 // Test hooks, set before the page loads (a page script cannot set them: the CSP allows only our
@@ -2709,6 +2756,10 @@ async function main() {
   });
   wake.init({
     app, A, TOR, ch: channels.channelApp, chats: () => chats, contactRows, persist, error, b64u, unb64u, torReady: () => torReady,
+  });
+  mail.init({
+    app, A, TOR, ch: channels.channelApp, chats: () => chats, contactRows, persist, b64u, unb64u, torReady: () => torReady,
+    line: sysLine, letter: letterLine, arrived: lettersArrived, changed: renderContacts,
   });
   device.init({
     app, mod, ch: channels.channelApp, A, chats: () => chats, error, b64u, unb64u, persist, contactRows, setStatus, display, typed, react, saveContact, leave, ended,

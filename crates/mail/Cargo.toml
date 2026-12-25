@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 Anton (darkcite)
+[package]
+name = "ephem-mail"
+description = "Ephem messages left at Nostr relays for a contact who is away: one-time keys, sealed letters, events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ephem-proto = { path = "../proto" }
+chacha20poly1305 = { version = "0.10", default-features = false }
+k256 = { version = "0.13", default-features = false, features = ["schnorr"] }
+sha2 = { version = "0.10", default-features = false }
+zeroize = "1"

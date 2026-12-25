@@ -11,6 +11,7 @@
 import { L, Ln } from './i18n.js';
 import * as slots from './slots.js';
 import * as bridges from './bridges.js';
+import * as where from './where.js';
 import { linksIn, linkTo, textWithLinks } from './links.js';
 import { SUGGESTED } from './suggested.js';
 import { avatar, rowButton } from './ui.js';
@@ -54,6 +55,7 @@ export function init(c) {
     ch = new ctx.mod.ChannelApp();
     ctx.app.bind_channels(ch);
     engine = Promise.resolve(ch);
+    where.use(ch);
     if (globalThis.ephemTorLab) globalThis.ephemChannel = ch; // lab test hook (C-P3)
   }
   if (globalThis.ephemTorLab) Object.assign(globalThis, { ephemChannelsRefresh: refreshAll, ephemProbeAll: () => probeAll(true) }); // lab: now
@@ -75,6 +77,8 @@ export function channelApp() {
 /** The follow list, boards included (`k: 'board'`; their rows are boards.js's). */
 /** Resolves once the channels' Tor client is up (boards read and post over it). */
 export const torIsUp = () => torUp;
+/** Whether it is up now. */
+export const torIsUpNow = () => !!ch && !torResolve;
 /** The label of the identity that owns channels and boards here ('' when none is signed in): the
  *  chats' identity, or the separate one signed in under “New channel”. */
 export const ownerLabel = () => ch?.label() || '';
@@ -224,6 +228,7 @@ async function loadEngine(quiet) {
   torWasm = await mod.default({ module_or_path: fetch(new URL('./pkg/ephem_tor_bg.wasm', import.meta.url), sri ? { integrity: sri } : {}) });
   ch = new mod.ChannelApp();
   if (globalThis.ephemTorLab) globalThis.ephemChannel = ch;
+  where.use(ch);
   for (const o of owners.splice(0)) knowOwner(...o);
   const lab = globalThis.ephemTorLab;
   const log = lab?.log || globalThis.ephemTorLog;
@@ -301,6 +306,11 @@ function idb(mode, fn) {
     };
   });
 }
+
+/** A mirror's copy of the owner's address record (where.js). */
+export const whereKept = (n) => idb('readonly', (s) => s.get(`where/${n}`)).catch(() => undefined);
+export const keepWhere = (n, body) => idb('readwrite', (s) => s.put(body, `where/${n}`)).catch((e) => console.info('where:', e?.message || e));
+export const mirroredChannels = () => follows.filter((f) => isChannel(f) && f.m).map((f) => f.n);
 
 async function store(kind, n, car, record) {
   try {
@@ -394,7 +404,7 @@ async function refreshAll() {
   const worker = async () => {
     for (let f = queue.shift(); f; f = queue.shift()) {
       try {
-        const r = await ch.read(f.n, f.o.join(','), f.s || 0);
+        const r = await readFrom(f.n, f.o, f.s || 0);
         take(f, r);
         f.err = false;
         if (f.m) await serveMirror(f, r);
@@ -531,20 +541,16 @@ function readStatus(n, label, cls) {
   if (readerOnScreen(n) || $('status').textContent === READING_STATUS) ctx.setStatus(label, cls);
 }
 
+/** Channel `n` from its known addresses, or from where its owner says it is (where.js). */
+const readFrom = (n, onions, min) => where.readAnywhere(n, onions, (o) => ch.read(n, o.join(','), min));
+
 async function read(n, onions) {
   ctx.setStatus(READING_STATUS);
-  if (!onions.length) {
-    ctx.error(L('This channel link names no onion address to read from.'));
-    ctx.setStatus(L('no address'), 'bad');
-    $('r-source').textContent = L('Not read: the link names no onion address.');
-    $('gateway-warn').hidden = false;
-    return;
-  }
   try {
     await torUp;
     // The link's addresses, those the follow list learnt, and the signed mirrors seen last.
     const known = [...new Set([...onions, ...(follows.find((x) => x.n === n)?.o || []), ...(signedMirrors.get(n) || [])])];
-    const r = await ch.read(n, known.join(','), highWater(n));
+    const r = await readFrom(n, known, highWater(n));
     signedMirrors.set(n, JSON.parse(r.json).mirrors);
     const f = follows.find((x) => x.n === n);
     if (f) {
@@ -557,8 +563,12 @@ async function read(n, onions) {
   } catch (e) {
     readStatus(n, L('unreachable'), 'bad');
     if (current?.read === n) {
-      if (readerOnScreen(n)) ctx.error(L`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
-      if (!readings.has(n)) $('r-source').textContent = L('Not read: nobody serving this channel answered.');
+      if (!onions.length && readerOnScreen(n)) {
+        ctx.setStatus(L('no address'), 'bad');
+        ctx.error(L('This channel link names no onion address to read from.'));
+        if (!readings.has(n)) $('r-source').textContent = L('Not read: the link names no onion address.');
+      } else if (readerOnScreen(n)) ctx.error(L`The channel is not reachable right now (its owner and mirrors may be offline): ${e?.message || e}`);
+      if (onions.length && !readings.has(n)) $('r-source').textContent = L('Not read: nobody serving this channel answered.');
       $('gateway-warn').hidden = false;
     }
   }
@@ -803,6 +813,7 @@ function renderOwn(o) {
   // A sync in the background redraws the page: never over what is being typed.
   if (document.activeElement !== $('i-mirrors')) $('i-mirrors').value = v.mirrors.join(', ');
   $('o-link').value = o.onion ? linkFor(o, v) : '';
+  $('o-where').checked = where.on(o.n);
   $('o-plain').hidden = !o.onion;
   $('o-plain-url').textContent = o.onion ? `http://${o.onion}/` : '';
   $('o-missing').hidden = !v.missing;
@@ -1430,7 +1441,13 @@ function wire() {
   $('b-copy').onclick = () => ctx.copyField($('o-link'), $('b-copy'));
   $('b-export').onclick = () => { const o = own(); if (o) { ctx.download(ch.car(o.i), 'channel.car'); ctx.download(ch.record(o.i), 'record.bin'); } };
   $('b-takeover').onclick = () => syncVault(true);
-  $('b-mirrors').onclick = () => { const o = own(); if (o) change(o, () => ch.set_mirrors(o.i, $('i-mirrors').value)); };
+  $('b-mirrors').onclick = async () => {
+    const o = own();
+    if (!o) return;
+    await change(o, () => ch.set_mirrors(o.i, $('i-mirrors').value));
+    where.renew(o.n);
+  };
+  $('o-where').onchange = () => { const o = own(); if (o) where.set(o.n, $('o-where').checked); };
   $('b-publish').onclick = async () => {
     const o = own();
     if (!o) return;

@@ -127,6 +127,14 @@ impl Boards {
         self.known_dels.borrow_mut().clear();
     }
 
+    /// Index, address and mirrors of board `name`, if it is hosted here.
+    pub(crate) fn whereabouts(&self, name: &Cid) -> Option<(u32, String, Vec<String>)> {
+        self.hosted.iter().find_map(|b| {
+            let h = b.host.borrow();
+            (h.served.name == *name).then(|| (b.index, b.onion.clone(), h.board.manifest.mirrors.clone()))
+        })
+    }
+
     /// The vault entries of the boards hosted here, with this device's lease (G.13).
     pub(crate) fn vault_entries(&self, lease: ephem_channel::vault::Lease, now_s: u64) -> Vec<ephem_channel::vault::BoardEntry> {
         self.hosted

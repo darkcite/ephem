@@ -54,7 +54,7 @@
       <h2>What it does not do</h2>
       <ul>
         <li>In direct mode your peer can see your IP address, and so can the STUN servers used to find a path (Google, Cloudflare). Use Tor mode, or a VPN, to hide it.</li>
-        <li>It cannot deliver to someone who is offline: messages travel only while both tabs are open, and a channel is online only while its owner or a mirror has it open.</li>
+        <li>It cannot deliver to someone who is offline: messages travel only while both tabs are open (in Tor mode two contacts can choose to let encrypted text wait at public relays), and a channel is online only while its owner or a mirror has it open.</li>
         <li>It cannot connect every pair of networks directly; then it says so instead of silently using a relay. Tor mode is slower (0.5–2 s per message; files up to 10 MB).</li>
         <li>It cannot stop a peer from copying what you send, and channel posts are public and permanent: followers may keep copies.</li>
         <li>It cannot protect you from a compromised device, browser or extension, and you trust the code this site serves.</li>

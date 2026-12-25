@@ -12,6 +12,8 @@ pub const HEADER_LEN: usize = 12;
 pub const TAG_LEN: usize = 16;
 /// Largest frame on the wire (cross-browser safe DataChannel message).
 pub const MAX_FRAME: usize = 16 * 1024;
+/// The longest WAKE or MAIL record body.
+pub const MAX_NOTE: usize = 4096;
 /// The longest CALL record body: a call's description, cut down to what it needs, is 3 to 5 KB.
 pub const MAX_CALL: usize = 12 * 1024;
 /// Largest plaintext chat body.
@@ -98,7 +100,7 @@ pub mod rtype {
     /// contact, who can then call through Tor without a code. IGNORABLE.
     pub const ONION: u8 = 0x13;
     /// Where the sender's devices can be woken (§30): opaque bytes of the page, at most
-    /// `MAX_WAKE`; empty: nowhere any more. Only between saved contacts, 1:1. IGNORABLE.
+    /// `MAX_NOTE`; empty: nowhere any more. Only between saved contacts, 1:1. IGNORABLE.
     pub const WAKE: u8 = 0x14;
     /// Right after HELLO, in the same frame: the sender's ML-DSA-65 key ‖ signature over the
     /// connection (§31). IGNORABLE.
@@ -106,6 +108,9 @@ pub mod rtype {
     /// Voice and video calls (§32): opaque bytes of the page, at most `MAX_CALL`. Only in a 1:1 chat
     /// that runs directly. IGNORABLE.
     pub const CALL: u8 = 0x16;
+    /// Letters for someone who is away (§34): opaque bytes of the page, at most `MAX_NOTE`. Only
+    /// between saved contacts, 1:1. IGNORABLE.
+    pub const MAIL: u8 = 0x17;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;

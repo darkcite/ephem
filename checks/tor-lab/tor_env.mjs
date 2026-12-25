@@ -223,3 +223,139 @@ export async function routingStandIn() {
   });
   return { server, cfg, routed };
 }
+
+const Z32 = 'ybndrfg8ejkmcpqxot1uwisza345h769';
+/** The bytes of a z-base-32 key (pkarr's names). */
+function unz32(text) {
+  let acc = 0, bits = 0;
+  const out = [];
+  for (const c of text) {
+    acc = (acc << 5 | Z32.indexOf(c)) & 0xffff;
+    bits += 5;
+    if (bits >= 8) out.push(acc >> (bits -= 8) & 0xff);
+  }
+  return Buffer.from(out);
+}
+
+/** A stand-in pkarr relay (design/relays.md of pkarr): it takes only what BEP 44 allows, checked
+ *  with Node's own Ed25519. `kept` (z-base-32 name → body) can be cleared, as records expire;
+ *  `puts` lists what was taken, `bad` what was refused. `cfg` goes into `ephemTorLab.pkarr`. */
+export async function pkarrStandIn(extra = {}) {
+  const kept = new Map(), puts = [], bad = [], gets = [];
+  const { server, cfg } = await labHttps((q, res) => {
+    const name = q.url.slice(1);
+    const answer = (status, body) => { res.writeHead(status, { 'content-length': body?.length || 0 }); res.end(body); };
+    if (q.method === 'GET') {
+      gets.push(name);
+      return answer(kept.has(name) ? 200 : 404, kept.get(name));
+    }
+    const chunks = [];
+    q.on('data', (c) => chunks.push(c));
+    q.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const v = body.subarray(72);
+      const key = crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), unz32(name)]), format: 'der', type: 'spki' });
+      const signed = Buffer.concat([Buffer.from(`3:seqi${body.readBigUInt64BE(64)}e1:v${v.length}:`), v]);
+      if (body.length > 1072 || !crypto.verify(null, signed, key, body.subarray(0, 64))) {
+        bad.push(name);
+        return answer(400);
+      }
+      if (kept.has(name) && kept.get(name).readBigUInt64BE(64) > body.readBigUInt64BE(64)) return answer(409);
+      kept.set(name, body);
+      puts.push({ name, body });
+      answer(204);
+    });
+  });
+  return { server, cfg: { ...cfg, ...extra }, kept, puts, bad, gets };
+}
+
+// ---- a Nostr relay ----
+
+const P = 2n ** 256n - 2n ** 32n - 977n;
+const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const G = [0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798n, 0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8n];
+const mod = (a, m = P) => ((a % m) + m) % m;
+function power(b, e) {
+  let r = 1n;
+  for (b = mod(b); e; e >>= 1n, b = mod(b * b)) if (e & 1n) r = mod(r * b);
+  return r;
+}
+function plus(a, b) {
+  if (!a || !b) return a || b;
+  if (a[0] === b[0] && a[1] !== b[1]) return null;
+  const l = a[0] === b[0] ? 3n * a[0] * a[0] * power(2n * a[1], P - 2n) : (b[1] - a[1]) * power(b[0] - a[0], P - 2n);
+  const x = mod(l * l - a[0] - b[0]);
+  return [x, mod(l * (a[0] - x) - a[1])];
+}
+function times(p, k) {
+  let r = null;
+  for (; k; k >>= 1n, p = plus(p, p)) if (k & 1n) r = plus(r, p);
+  return r;
+}
+const sha = (...b) => { const h = crypto.createHash('sha256'); for (const x of b) h.update(x); return h.digest(); };
+const int = (b) => BigInt(`0x${b.toString('hex')}`);
+/** BIP 340, from its text: nothing of the app's is in it. */
+function schnorr(pub, msg, sig) {
+  const x = int(pub), r = int(sig.subarray(0, 32)), s = int(sig.subarray(32));
+  if (x >= P || r >= P || s >= N) return false;
+  const y2 = mod(x ** 3n + 7n), y = power(y2, (P + 1n) / 4n);
+  if (mod(y * y) !== y2) return false;
+  const tag = sha('BIP0340/challenge');
+  const e = mod(int(sha(tag, tag, sig.subarray(0, 32), pub, msg)), N);
+  const R = plus(times(G, s), times([x, y & 1n ? P - y : y], N - e));
+  return !!R && !(R[1] & 1n) && R[0] === r;
+}
+
+/** A stand-in Nostr relay over WebSocket and TLS: NIP-01 (id and signature checked), NIP-09,
+ *  NIP-40. `kept` (id → event), `got` (all it took), `asked` (filters), `bad` (refused), `hosts`
+ *  for `ephemTorLab.relays`: this one and one that is down. */
+export async function nostrStandIn(extra = {}) {
+  const kept = new Map(), got = [], asked = [], bad = [];
+  const { server, cfg } = await labHttps((q, res) => res.writeHead(400).end());
+  const say = (s, a) => {
+    const b = Buffer.from(JSON.stringify(a));
+    const head = b.length < 126 ? [0x81, b.length] : b.length < 65536 ? [0x81, 126, b.length >> 8, b.length & 255] : [0x81, 127, 0, 0, 0, 0, b.length >>> 24, b.length >> 16 & 255, b.length >> 8 & 255, b.length & 255];
+    s.write(Buffer.concat([Buffer.from(head), b]));
+  };
+  const event = (s, e) => {
+    const id = sha(JSON.stringify([0, e.pubkey, e.created_at, e.kind, e.tags, e.content]));
+    if (id.toString('hex') !== e.id || !schnorr(Buffer.from(e.pubkey, 'hex'), id, Buffer.from(e.sig, 'hex'))) {
+      bad.push(e);
+      return say(s, ['OK', e.id, false, 'invalid: bad event id or signature']);
+    }
+    got.push(e);
+    if (e.kind === 5) {
+      for (const [t, x] of e.tags) if (t === 'e' && kept.get(x)?.pubkey === e.pubkey) kept.delete(x);
+    } else kept.set(e.id, e);
+    say(s, ['OK', e.id, true, '']);
+  };
+  server.on('upgrade', (q, s) => {
+    s.on('error', () => {});
+    const accept = crypto.createHash('sha1').update(`${q.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    s.write(Buffer.from([0x89, 2, 1, 2])); // a ping
+    let buf = Buffer.alloc(0);
+    s.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 2) {
+        let len = buf[1] & 127, at = 2;
+        if (len === 126) [len, at] = [buf.length >= 4 ? buf.readUInt16BE(2) : Infinity, 4];
+        if (buf.length < at + 4 + len) return;
+        const mask = buf.subarray(at, at + 4);
+        const body = Buffer.from(buf.subarray(at + 4, at + 4 + len).map((x, i) => x ^ mask[i & 3]));
+        const code = buf[0] & 15;
+        buf = buf.subarray(at + 4 + len);
+        if (code === 8) return s.end();
+        if (code !== 1) continue;
+        const m = JSON.parse(body);
+        if (m[0] === 'EVENT') event(s, m[1]);
+        else if (m[0] === 'REQ') {
+          asked.push(m[2]);
+          for (const e of kept.values()) if (m[2].kinds.includes(e.kind) && m[2].authors.includes(e.pubkey)) say(s, ['EVENT', m[1], e]);
+          say(s, ['EOSE', m[1]]);
+        }
+      }
+    });
+  });
+  return { server, kept, got, asked, bad, cfg: { hosts: [cfg.host, '127.0.0.1:9'], root: cfg.root, ...extra } };
+}

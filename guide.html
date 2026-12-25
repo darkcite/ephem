@@ -102,7 +102,14 @@
       <li>There are no calls in Tor mode, which is too slow for them, and none in rooms. Both of you need a current Chrome, Edge, Firefox or Safari. If the connection drops, the call ends: call again.</li>
     </ul>
     <h3 id="away">Writing to someone who is away</h3>
-    <p>In Tor mode, tap <b>Connect</b> next to a contact and write, even if they are offline. Your messages wait (🕓) and are sent once both of you are online, minutes or hours later. <strong>They exist only in your open tab</strong>: keep it open. You can still edit or delete them. If you close the tab, they are gone.</p>
+    <p>In Tor mode, tap <b>Connect</b> next to a contact and write, even if they are offline. Your messages wait (🕓) and are sent once both of you are online, minutes or hours later. <strong>They exist only in your open tab</strong>: keep it open. You can still edit or delete them. If you close the tab, they are gone, unless you use the next setting.</p>
+    <p id="relays"><b>To close your tab and still be heard,</b> both of you turn on <b>Settings → Messages may wait at public relays while one of us is away</b>, then chat once more so that your devices swap keys. From then on, what you write to them while they are away also waits at public servers (Nostr relays), encrypted. 📮 next to a message says it is there. They see “1 message left for you” when they open Ephem in Tor mode, and tap <b>Read now</b>.</p>
+    <ul>
+      <li>It works in Tor mode, for text between saved contacts. Files, voice messages, rooms and messages with a timer still need both of you online.</li>
+      <li>The servers see that somebody left or looked for something, how large it is and when. They do not learn who you are, whom you write to or what you wrote.</li>
+      <li>A message waits for up to 14 days and is deleted once it is read. Nobody can force a server to delete it or to keep it, and 📮 only means that it waits, not that it was read. Do not rely on it for anything urgent.</li>
+      <li>The keys stay on the device that had the chat, and are not in the key file you download. The identity must be remembered on that device.</li>
+    </ul>
     <p>The contact list shows who is <b>Online</b>. Ephem looks every 3 minutes while it is on your screen.</p>
     <h3 id="wake">Being notified while Ephem is closed</h3>
     <p>Turn on <b>Settings → Let my contacts wake this device while Ephem is closed</b>. When a saved contact then calls you through Tor and you are away, their Ephem has a notification shown on your device: “A contact wants to talk”. Tap it, sign in, and the call gets through while their tab is still open.</p>
@@ -194,6 +201,7 @@
       <li>Posts are up to 4 KiB of text. <strong>Everything you post is public and permanent</strong>: followers may keep copies even of posts you delete. Your writing style and posting times can identify you.</li>
       <li>One device writes your channels at a time. <b>Take over here</b> moves hosting to the device you are on; the other one stops within minutes and says so.</li>
       <li><b>Export backup</b> saves the whole channel. <b>Mirrors you vouch for</b> lists other onions that serve it, signed by you.</li>
+      <li id="lookup"><b>Let followers look up its addresses in a public directory</b> helps when a link is old or your mirrors change: followers then find the current addresses by themselves. Off at first, because the directory is public: people who watch it can see that your channel exists, though not who you are. Boards have the same setting.</li>
     </ul>
   </section>
 
@@ -231,6 +239,7 @@
       <dt>Send read receipts / typing notifications</dt><dd>Off means you neither send nor see them.</dd>
       <dt>Notify me of new messages and posts</dt><dd>While Ephem is open in the background. The notification never shows the text. For when Ephem is closed, see the next setting.</dd>
       <dt>Let my contacts wake this device while Ephem is closed</dt><dd>See <a href="#wake">below</a>. Off unless you turn it on.</dd>
+      <dt>Messages may wait at public relays while one of us is away</dt><dd>See <a href="#relays">above</a>. Off unless you turn it on. The line below it says how many relays answered at the last look.</dd>
       <dt>Tell me when a channel or board I follow comes back online</dt><dd>Checks its owner's address through Tor every 2 minutes while it is offline. In direct mode this starts once you open <b>Following</b> or <b>My channels</b>.</dd>
       <dt>Addresses in my codes</dt><dd>Direct mode: what your codes reveal. <b>LAN only</b> for the same network, <b>Drop IPv6 addresses</b> if your VPN covers only IPv4.</dd>
       <dt>Tor connection</dt><dd><b>Automatic</b> uses the Tor Project's Snowflake. <b>My own bridges</b> takes Snowflake bridge lines (from bridges.torproject.org, choose snowflake, or from whoever runs the bridge). Only Snowflake works in a web page. <b>Share my bridges</b> gives friends a link with them.</dd>
@@ -261,7 +270,7 @@
         <ul class="no">
           <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address. A <a href="#calls">call</a> can show your real one even behind some VPNs.</li>
           <li>A peer can copy or screenshot anything you send. Channel and board posts are public and may be kept forever; the ones you publish or mirror are also stored unencrypted in your browser.</li>
-          <li>Messages travel only while both of you are online. For someone who is away they wait in your open tab (see <a href="#away">above</a>), never on a server.</li>
+          <li>Messages travel only while both of you are online. For someone who is away they wait in your open tab (see <a href="#away">above</a>). Only if both of you <a href="#relays">turn it on</a> do they also wait, encrypted, on public servers.</li>
           <li>The Snowflake volunteer proxy sees your IP address and that you use Tor, not whom you talk to.</li>
           <li>A compromised device, browser or extension can see everything. You trust the code this site serves.</li>
         </ul>
@@ -281,7 +290,7 @@
       <dt>“This could not be proved to be the person you know”</dt><dd>Your contact's Ephem did not show the post-quantum signature you know them by. Usually they opened an old version: ask them to reload and tap <b>Update</b>. If they are up to date, somebody may be posing as them, so ask them some other way. Nothing was sent.</dd>
       <dt>“This link names another owner”</dt><dd>You already know this channel or board under another owner's key. The link is damaged or forged: ask for a new one.</dd>
       <dt>A call does not connect</dt><dd>Calls need a direct path between your devices, and some networks and VPNs do not allow one for sound and picture. Allow the microphone for this site in your browser, then try again.</dd>
-      <dt>A channel or board does not load</dt><dd>Its owner's tab is probably closed. You see the last verified copy; turn on <b>Tell me when a channel or board I follow comes back online</b>. A first read through Tor can take up to a minute.</dd>
+      <dt>A channel or board does not load</dt><dd>Its owner's tab is probably closed. You see the last verified copy, and Ephem looks for another address by itself if the owner <a href="#lookup">allows it</a>. Turn on <b>Tell me when a channel or board I follow comes back online</b>. A first read through Tor can take up to a minute.</dd>
       <dt>A contact cannot be reached</dt><dd>Their Ephem has to be open in Tor mode, signed in with the identity you know, and you have to be in their contacts as well. If you only have their contact card, it works for the first connection until it expires or they reset it.</dd>
       <dt>Links open in Safari, not in the installed app</dt><dd>iOS does that. Use <b>⌗ Code</b> to scan or paste the code inside the app.</dd>
       <dt>Forgot the passphrase</dt><dd>It cannot be recovered, by design. Create a new identity and share your new contact card.</dd>

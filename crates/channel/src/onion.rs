@@ -24,16 +24,20 @@ pub fn address(pk: &[u8; 32]) -> String {
     s
 }
 
-/// Whether `s` is a well-formed v3 onion address (lower case, checksum and version right).
-pub fn valid(s: &str) -> bool {
-    let Some(b32) = s.strip_suffix(".onion") else { return false };
+/// The key of a well-formed v3 onion address (lower case, checksum and version right).
+pub fn key(s: &str) -> Option<[u8; 32]> {
+    let b32 = s.strip_suffix(".onion")?;
     if b32.len() != 56 || !b32.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7')) {
-        return false;
+        return None;
     }
-    let Some(raw) = crate::cid::unbase32(b32) else { return false };
-    let Ok(raw) = <[u8; 35]>::try_from(raw.as_slice()) else { return false };
+    let raw = <[u8; 35]>::try_from(crate::cid::unbase32(b32)?.as_slice()).ok()?;
     let pk: [u8; 32] = raw[..32].try_into().expect("32 bytes");
-    raw[34] == VERSION && raw[32..34] == checksum(&pk)
+    (raw[34] == VERSION && raw[32..34] == checksum(&pk)).then_some(pk)
+}
+
+/// Whether `s` is a well-formed v3 onion address.
+pub fn valid(s: &str) -> bool {
+    key(s).is_some()
 }
 
 /// A "see also" entry: `<board name>@<onion>` (G.12), the name a `k51…` Ed25519 IPNS name.

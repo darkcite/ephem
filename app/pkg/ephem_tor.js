@@ -806,13 +806,15 @@ export class App {
         return ret >>> 0;
     }
     /**
-     * Re-encrypts the saved identity with the key kept in memory (fresh nonce).
+     * Re-encrypts the saved identity with the key kept in memory (fresh nonce). `here`: for this
+     * device's own storage, with what must not leave it (`Saved::portable`).
+     * @param {boolean} here
      * @returns {Uint8Array}
      */
-    resave_identity() {
+    resave_identity(here) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-            wasm.app_resave_identity(retptr, this.__wbg_ptr);
+            wasm.app_resave_identity(retptr, this.__wbg_ptr, here);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
@@ -1029,14 +1031,16 @@ export class App {
         return ret;
     }
     /**
-     * Tells the 1:1 peer, a saved contact, where our devices can be woken (§30; empty: nowhere).
+     * A word to the page of the 1:1 peer, a saved contact: record WAKE (§30: where our devices can
+     * be woken) or MAIL (§34: letters for someone who is away).
+     * @param {number} kind
      * @param {Uint8Array} body
      * @returns {number}
      */
-    send_wake(body) {
+    send_note(kind, body) {
         const ptr0 = passArray8ToWasm0(body, wasm.__wbindgen_export);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.app_send_wake(this.__wbg_ptr, ptr0, len0);
+        const ret = wasm.app_send_note(this.__wbg_ptr, kind, ptr0, len0);
         return ret >>> 0;
     }
     /**
@@ -2804,6 +2808,30 @@ export class ChannelApp {
         wasm.__wbg_channelapp_free(ptr, 0);
     }
     /**
+     * Tells the relays where channel or board `name` is: the owner's new record if it is hosted
+     * here; if it is mirrored here, the owner's own record again (seen by [`Self::find`] or [`Self::keep_where`]).
+     * Resolves to that record (a mirror stores it), empty if there is none to send.
+     * @param {string} name
+     * @returns {Promise<any>}
+     */
+    announce(name) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.channelapp_announce(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Joins the older posts of channel `index` from a CAR (fetched from a host that holds
      * them, or a backup); still-missing ones stay missing. Resolves the view's `missing`.
      * @param {number} index
@@ -2946,11 +2974,46 @@ export class ChannelApp {
         }
     }
     /**
+     * Asks the relays, through Tor exits, where the owner of channel or board `name` says it is.
+     * Resolves to `{"at":<Unix ms>,"o":[<onion>…]}`, or "" if they know nothing.
+     * @param {string} name
+     * @returns {Promise<any>}
+     */
+    find(name) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.channelapp_find(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * The page signed out of channels or switched identity (also done by `bind` and
      * `sign_in` when the identity changes, M-1).
      */
     forget() {
         wasm.channelapp_forget(this.__wbg_ptr);
+    }
+    /**
+     * A mirror's stored copy of the owner's record of `name`, from an earlier visit.
+     * @param {string} name
+     * @param {Uint8Array} body
+     */
+    keep_where(name, body) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray8ToWasm0(body, wasm.__wbindgen_export);
+        const len1 = WASM_VECTOR_LEN;
+        wasm.channelapp_keep_where(this.__wbg_ptr, ptr0, len0, ptr1, len1);
     }
     /**
      * @returns {string}
@@ -2969,6 +3032,136 @@ export class ChannelApp {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export5(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * The chain key `steps` letters after `k` (wiped).
+     * @param {Uint8Array} k
+     * @param {number} steps
+     * @returns {Uint8Array | undefined}
+     */
+    mail_advance(k, steps) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = passArray8ToWasm0(k, wasm.__wbindgen_export);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.channelapp_mail_advance(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(k), steps);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v2;
+            if (r0 !== 0) {
+                v2 = getArrayU8FromWasm0(r0, r1).slice();
+                wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            }
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The event that has relays delete letter `id`, `steps` after chain key `k` (wiped).
+     * @param {Uint8Array} k
+     * @param {number} steps
+     * @param {string} id
+     * @param {number} created_at
+     * @returns {string | undefined}
+     */
+    mail_delete(k, steps, id, created_at) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = passArray8ToWasm0(k, wasm.__wbindgen_export);
+            var len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(id, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len1 = WASM_VECTOR_LEN;
+            wasm.channelapp_mail_delete(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(k), steps, ptr1, len1, created_at);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v3;
+            if (r0 !== 0) {
+                v3 = getStringFromWasm0(r0, r1);
+                wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            }
+            return v3;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The names (hex keys, comma-separated) under which the next `count` letters from chain key
+     * `k` (wiped) are published.
+     * @param {Uint8Array} k
+     * @param {number} count
+     * @returns {string}
+     */
+    mail_names(k, count) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = passArray8ToWasm0(k, wasm.__wbindgen_export);
+            var len0 = WASM_VECTOR_LEN;
+            wasm.channelapp_mail_names(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(k), count);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr2 = r0;
+            var len2 = r1;
+            if (r3) {
+                ptr2 = 0; len2 = 0;
+                throw takeObject(r2);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Opens the letter `steps` after chain key `k` (wiped): `[at, replaces or -1, text]`, or
+     * `undefined` if `content` is not that letter.
+     * @param {Uint8Array} k
+     * @param {number} steps
+     * @param {string} content
+     * @returns {Array<any> | undefined}
+     */
+    mail_open(k, steps, content) {
+        var ptr0 = passArray8ToWasm0(k, wasm.__wbindgen_export);
+        var len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(content, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.channelapp_mail_open(this.__wbg_ptr, ptr0, len0, addHeapObject(k), steps, ptr1, len1);
+        return takeObject(ret);
+    }
+    /**
+     * Seals `text` as the letter at chain key `k` (wiped): `[id, event, k of the next letter]`.
+     * `replaces`: the number of the letter it replaces, or -1. `created_at`: what relays see.
+     * @param {Uint8Array} k
+     * @param {string} text
+     * @param {number} at
+     * @param {number} replaces
+     * @param {number} created_at
+     * @returns {Array<any>}
+     */
+    mail_write(k, text, at, replaces, created_at) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            var ptr0 = passArray8ToWasm0(k, wasm.__wbindgen_export);
+            var len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len1 = WASM_VECTOR_LEN;
+            wasm.channelapp_mail_write(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(k), ptr1, len1, at, replaces, created_at);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -3264,6 +3457,35 @@ export class ChannelApp {
         }
     }
     /**
+     * Says `messages` to the Nostr relay `host` through a Tor exit of its own and resolves to all
+     * it says until each has an answer. `extra_root`: the lab's stand-in.
+     * @param {string} host
+     * @param {string[]} messages
+     * @param {Uint8Array} extra_root
+     * @returns {Promise<any>}
+     */
+    relay(host, messages, extra_root) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(host, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passArrayJsValueToWasm0(messages, wasm.__wbindgen_export);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passArray8ToWasm0(extra_root, wasm.__wbindgen_export);
+            const len2 = WASM_VECTOR_LEN;
+            wasm.channelapp_relay(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Stops writing here: the open channels close and their onions go down (another device
      * holds the lease, §D.11.3 step 5). The store keeps them for reading.
      */
@@ -3369,6 +3591,18 @@ export class ChannelApp {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * The pkarr relays to use (§33; comma-separated hosts, `""`: none). `extra_root`: the lab's.
+     * @param {string} hosts
+     * @param {Uint8Array} extra_root
+     */
+    set_relays(hosts, extra_root) {
+        const ptr0 = passStringToWasm0(hosts, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray8ToWasm0(extra_root, wasm.__wbindgen_export);
+        const len1 = WASM_VECTOR_LEN;
+        wasm.channelapp_set_relays(this.__wbg_ptr, ptr0, len0, ptr1, len1);
     }
     /**
      * Whether channel `index` should be reachable by now (`Service::settled`).
@@ -3558,7 +3792,8 @@ export class ChannelApp {
      * Fetches the vault record through a Tor exit (`GET https://<host>/routing/v1/ipns/<vault
      * name>`), verifies and opens it. Resolves to the vault as JSON ([`vault_json`]), or to ""
      * when there is none (404: never published, or forgotten by the DHT). A record older than
-     * one seen before is ignored (the newer one stays); an equal one replaces ours.
+     * one seen before is ignored (the newer one stays); an equal one replaces ours. If the service
+     * does not answer, or has nothing new enough, its second copy is read (§33).
      * @param {string} host
      * @param {Uint8Array} extra_root
      * @returns {Promise<any>}
@@ -4301,7 +4536,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_7202(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7366(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -4402,7 +4637,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_7202_233(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7366_243(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -4432,7 +4667,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_7202_234(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_7366_244(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -4473,6 +4708,10 @@ function __wbg_get_imports() {
         },
         __wbg_of_20798cb14708764f: function(arg0, arg1) {
             const ret = Array.of(getObject(arg0), getObject(arg1));
+            return addHeapObject(ret);
+        },
+        __wbg_of_dde0b9d3265685ee: function(arg0, arg1, arg2) {
+            const ret = Array.of(getObject(arg0), getObject(arg1), getObject(arg2));
             return addHeapObject(ret);
         },
         __wbg_parse_0fc53dead14b3b42: function() { return handleError(function (arg0, arg1) {
@@ -4635,18 +4874,18 @@ function __wbg_get_imports() {
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 843, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_7173);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 848, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_7337);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 670, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_5875);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("MessageEvent")], shim_idx: 675, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_6038);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 376, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3588);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 380, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_3754);
             return addHeapObject(ret);
         },
         __wbindgen_generic_0000000000000004: function(arg0) {
@@ -4678,30 +4917,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_3588(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_3588(arg0, arg1);
+function __wasm_bindgen_func_elem_3754(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_3754(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_5875(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_5875(arg0, arg1, addHeapObject(arg2));
+function __wasm_bindgen_func_elem_6038(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_6038(arg0, arg1, addHeapObject(arg2));
 }
 
-function __wasm_bindgen_func_elem_7202(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_7202(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7366(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7366(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_7202_233(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_7202_233(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7366_243(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7366_243(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_7202_234(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_7202_234(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
+function __wasm_bindgen_func_elem_7366_244(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_7366_244(arg0, arg1, addHeapObject(arg2), addHeapObject(arg3));
 }
 
-function __wasm_bindgen_func_elem_7173(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_7337(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.__wasm_bindgen_func_elem_7173(retptr, arg0, arg1, addHeapObject(arg2));
+        wasm.__wasm_bindgen_func_elem_7337(retptr, arg0, arg1, addHeapObject(arg2));
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -4951,6 +5190,16 @@ function passArrayF64ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 8, 8) >>> 0;
     getFloat64ArrayMemory0().set(arg, ptr / 8);
     WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    const mem = getDataViewMemory0();
+    for (let i = 0; i < array.length; i++) {
+        mem.setUint32(ptr + 4 * i, addHeapObject(array[i]), true);
+    }
+    WASM_VECTOR_LEN = array.length;
     return ptr;
 }
 

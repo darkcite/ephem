@@ -30,6 +30,8 @@ const COVER = new Map([
   ...by('room', `b-room-invite b-room-observer t-room-answer b-room-answer b-scan-room b-room-connect b-room-decline`),
   // e2e_wake.mjs and tor-lab/e2e_tor_wake.mjs
   ...by('wake', `c-wake c-wake-name b-wake-test b-wake`),
+  ...by('tor-lab/e2e_tor_mail', `c-mail`),
+  ...by('tor-lab/e2e_tor_where', `o-where bo-where`),
   // Shown only in Tor mode, or only once a channel or board was reached through Tor.
   ...by('tor', `go:devices c-home c-other a:mode-back a:tor.html c-reach b-continue-tor b-slow-tor b-resume-tor r-br-auto r-br-custom t-bridges c-br-fallback b-br-apply b-br-share br-link b-redial b-card-accept b-card-decline
     b-follow b-unfollow b-refresh b-mirror b-unmirror b-kubo b-gateway b-gateway-go b-dl-car b-dl-record
