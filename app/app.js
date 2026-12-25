@@ -20,6 +20,7 @@ import * as files from './files.js';
 import * as device from './device.js';
 import * as wake from './wake.js';
 import * as mail from './mail.js';
+import * as ring from './ring.js';
 import * as sites from './sites.js';
 import * as voice from './voice.js';
 import * as call from './call.js';
@@ -28,6 +29,7 @@ import { avatar, rowButton } from './ui.js';
 
 document.documentElement.lang = lang;
 translate(document.body);
+if (lang !== 'en') document.querySelector('#about a[href="../guide.html"]').href = `../guide.${lang}.html`;
 
 const TOR = document.documentElement.dataset.mode === 'tor';
 let App, qr_svg_path, photo_info, audio_info, mod;
@@ -35,7 +37,7 @@ let App, qr_svg_path, photo_info, audio_info, mod;
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
   REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
-  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38, MAIL: 39 };
+  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38, MAIL: 39, RING: 40 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
@@ -251,6 +253,7 @@ function home() {
 /** Closes chat `c` for good (Rust wipes it) and drops its view. */
 function closeChat(c) {
   call.drop(c);
+  ring.done(c);
   device.over(c, L('The chat was closed on your other device.'));
   files.clear(c);
   gone.set(c.id, Date.now());
@@ -851,6 +854,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
         break;
       }
       c.codeExpires = num === 1 || num === 3 || num === 5 ? Date.now() + Number($('s-ttl').value) * 1000 : 0;
+      if (ring.code(c, num, code)) break;
       if (num <= 2 || num === 5) showCode(c, num, code);
       else showResumeCode(c, num, code);
       later(() => renderExposure(c));
@@ -892,6 +896,8 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       const emoji = Array.from(b.subarray(0, 4), (x) => String.fromCodePoint(0x1f400 + x) + '️').join(' ');
       const handle = dec.decode(b.subarray(36));
       if (!c.room) c.peerHex = Array.from(b.subarray(4, 36), (x) => x.toString(16).padStart(2, '0')).join('');
+      const { peerHex } = c;
+      later(() => ring.done(c, peerHex));
       c.peerNick = '';
       if (c.transferring) {
         later(() => showTransfer(c, digits, emoji));
@@ -936,6 +942,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     }
     case EV.RESTARTED:
       peerRestarted(c, from, num);
+      later(() => { mail.restarted(c); ring.restarted(c); });
       break;
     case EV.MISSED:
       sysLine(c, num
@@ -960,7 +967,7 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       }
       later(() => renderPeer(c));
       if (c.room) later(() => renderRoom(c));
-      later(() => { wake.tell(c); mail.tell(c); });
+      later(() => { wake.tell(c); mail.tell(c); ring.tell(c); });
       break;
     }
     case EV.CALL: {
@@ -976,6 +983,11 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
     case EV.MAIL: {
       const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
       later(() => mail.heard(c, told));
+      break;
+    }
+    case EV.RING: {
+      const told = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
+      later(() => ring.heard(c, told));
       break;
     }
     case EV.REACTION: {
@@ -1482,6 +1494,7 @@ function rejectCodes(c) {
 
 function ended(c, name) {
   call.drop(c);
+  ring.done(c);
   if (!chats.has(c.id)) return;
   device.over(c, explain(name));
   c.transferring = null;
@@ -1525,7 +1538,7 @@ function leave(c) {
 /** The peer becomes a contact, under the name they gave themselves; it can be changed in the
  *  contact's pane (Chats → Contacts). */
 function saveContact(c) {
-  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => { renderPeer(c); wake.saved(c); mail.saved(c); });
+  if (A(c).save_contact(c.peerNick || '') === 0) persist().then(() => { renderPeer(c); wake.saved(c); mail.saved(c); ring.saved(c); });
 }
 
 // ---- the controls of one chat (its copy of #t-chat) -------------------------------------------
@@ -1675,6 +1688,7 @@ function renderIdentity() {
   if (TOR) device.onIdentity();
   wake.onIdentity();
   mail.onIdentity();
+  ring.onIdentity();
 }
 
 // ---- remembered identities (§7.2) and contacts (§7.5) ---------------------------------------
@@ -1704,7 +1718,8 @@ async function renderSlots() {
         if (pass.hidden) { pass.hidden = false; pass.focus(); return; }
         const pw = enc.encode(pass.value);
         pass.value = '';
-        await signIn(slot.blob, pw, false);
+        // Another tab may have saved it since the list was drawn.
+        await signIn((await slots.get(slot.id) || slot).blob, pw, false);
       };
       pass.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
       li.append(pass, go);
@@ -1717,6 +1732,7 @@ async function renderSlots() {
       await slots.remove(slot.id);
       wake.forgotten(slot.id);
       mail.forgotten(slot.id);
+      ring.forgotten(slot.id);
       renderSlots();
     };
     li.append(forget);
@@ -1731,6 +1747,7 @@ async function renderSlots() {
 // person pane; its button does the primary action (Tor: connect; otherwise: invite).
 const UNDO_MS = 8000;
 let undoTimer = 0;                   // a removed contact can be put back while it runs
+let keysBack = [];                   // …and with it the keys for calls and letters
 let person = null;                   // the contact whose pane is open (hex)
 
 /** Contacts as [{ hex, flags, nick, handle, name, verified, onion }] (none for a temporary identity). */
@@ -1760,9 +1777,9 @@ function renderContacts() {
     const up = tor ? online.get(r.hex) : undefined;
     li.classList.toggle('ok', up === true);
     const left = mail.count(r.hex);
-    li.querySelector('.sub').textContent = left ? Ln(left, '{0} message left for you', '{0} messages left for you') : tor ? (up === undefined ? L('Connect through Tor') : up ? L('Online') : L('Offline: write now, sent when they are back')) : TOR ? L('Invite needed (no Tor address)') : L('Invite to chat');
+    li.querySelector('.sub').textContent = left ? Ln(left, '{0} message left for you', '{0} messages left for you') : tor ? (up === undefined ? L('Connect through Tor') : up ? L('Online') : L('Offline: write now, sent when they are back')) : TOR ? L('Invite needed (no Tor address)') : ring.can(r.hex) ? L('Chat without a code') : L('Invite to chat');
     const act = li.querySelector('.act');
-    act.textContent = left ? L('Read now') : tor ? L('Connect') : L('Invite');
+    act.textContent = left ? L('Read now') : tor ? L('Connect') : ring.can(r.hex) ? L('Chat') : L('Invite');
     act.onclick = (e) => { e.stopPropagation(); contactAction(r); };
     rowButton(li, () => showPerson(r.hex));
     if (person === r.hex && !$('v-person').hidden) li.classList.add('active');
@@ -1833,6 +1850,7 @@ function filterPeople() {
 
 function contactAction(r) {
   if (TOR && r.onion) return connectContact(r.hex, r.name);
+  if (ring.can(r.hex)) return ring.call(r);
   // An invite: the chat then recognises the pinned key (name and ✔).
   home();
   $('b-invite').click();
@@ -1864,12 +1882,13 @@ function renderPerson() {
   $('p-verified').className = 'pill' + (r.verified ? ' ok' : '');
   $('p-handle').textContent = L`${r.handle} · the handle comes from their key; the name above is yours for them.`;
   const tor = TOR && r.onion;
-  $('b-p-go').textContent = tor ? L('Connect through Tor') : L('Invite to a chat');
+  $('b-p-go').textContent = tor ? L('Connect through Tor') : ring.can(r.hex) ? L('Chat') : L('Invite to a chat');
   $('p-tor').hidden = TOR || !r.onion;
   const up = tor ? online.get(r.hex) : undefined;
   $('p-mode').textContent = tor ? `${up === undefined ? '' : up ? L('Online now. ') : L('Not reachable when Ephem last looked: you can call and write, it is sent when they are back. ')}` + L('No code is needed, if their Ephem is open in Tor mode, signed in, and you are in their contacts too.')
     : TOR ? L('This contact has no Tor address yet: send them an invite. After one chat “Connect” works.')
-      : L('Direct mode: a chat still needs an invite (two codes). The contact pins their key and name, so the chat shows who it is.');
+      : ring.can(r.hex) ? L('No code is needed: they are called, if their Ephem is open in direct mode and signed in. You will both see each other’s IP address.') + (ring.silent(r.hex) ? ` ${L('One of their devices has not answered for a long time and is no longer called: chat with it once more to change that.')}` : '')
+        : L('Direct mode: a chat still needs an invite (two codes). The contact pins their key and name, so the chat shows who it is.');
   $('p-who').textContent = r.name;
   $('p-fp').textContent = app.contact_fingerprint(r.hex);
   $('b-p-verify').hidden = r.verified;
@@ -1882,7 +1901,7 @@ function removeContact() {
   person = null;
   persist();
   wake.removed(r.hex);
-  mail.removed(r.hex);
+  keysBack = [mail.removed(r.hex), ring.removed(r.hex)];
   clearTimeout(undoTimer);
   undoTimer = setTimeout(endUndo, UNDO_MS);
   $('toast-text').textContent = L`${r.name} removed.`;
@@ -1891,13 +1910,25 @@ function removeContact() {
 }
 
 function endUndo() {
+  keysBack = [];
   clearTimeout(undoTimer);
   $('toast').hidden = true;
 }
 
 function undoRemoval() {
+  const back = keysBack;
   endUndo();
-  if (app.undo_remove_contact() === 0) persist();
+  if (app.undo_remove_contact() === 0) {
+    persist();
+    for (const f of back) f();
+    for (const c of chats.values()) if (c.open && !c.over && !c.lost && !c.room) { mail.saved(c); ring.saved(c); }
+  }
+}
+
+/** ＋ New → an invite; the chat it started, or null. */
+function invite() {
+  applyPrefs();
+  return start(() => app.create_invite(Number($('s-ttl').value)));
 }
 
 /** ＋ New → Add a contact: paste or scan a card, and share ours. */
@@ -1919,6 +1950,7 @@ function showAdd(text = '') {
 
 // After a change of contacts, nickname or settings: re-encrypt (the file key stays in wasm
 // memory, §7.3), update the remembered slot, and flag the downloaded backup as out of date.
+// Resolves to whether this device's copy is up to date now.
 // `matters` = false: only what a refresh learnt (versions seen, addresses): saved, but the
 // downloaded backup stays good, so no warning (a warning that is always on is read by nobody).
 let backupStale = false; // this identity changed since its key file was downloaded
@@ -1927,10 +1959,11 @@ async function persist(matters = true) {
   device.contactsChanged();
   if (matters) renderIdentity();
   const blob = app.resave_identity(true);
-  if (!blob.length) return;
+  if (!blob.length) return false;
   const slot = await slots.get(app.lock_name());
   if (slot) await slots.put({ ...slot, blob, stale: slot.stale || matters });
   if (matters) $('backup-stale').hidden = false;
+  return !!slot;
 }
 
 async function remember(blob) {
@@ -2057,21 +2090,33 @@ function applyCode(raw, scanned, fromLink = false) {
   if (app.apply_code(v, scanned) !== 0) return;
   // Answers and reconnect codes go to the chat that made the invite (Rust finds it).
   if (kind !== 1 && kind !== 5) return;
-  const c = started();
+  const c = answering(info);
   if (!c) return;
   c.transferring = sending ? 'sender' : null;
   c.room = group ? { owner: false, role: (info >> 8) & FLAG_OBSERVER ? 2 : 1, confirmed: kind === 5 } : null;
-  c.lan = !!((info >> 8) & FLAG_LAN);
-  c.myIdx = 1;
   c.title = group ? L('Room (joining)') : L('Chat (connecting)');
   if (kind === 5) {
     c.status(L('connecting via Tor'));
-    c.$('note-title').textContent = L('Connecting through Tor…');
-    c.$('note-text').textContent = L('Reaching your peer\'s onion service. This usually takes 10–60 seconds; their tab must be open.');
-    c.$('b-again').textContent = L('Cancel');
-    c.show('v-note');
+    waiting(c, L('Connecting through Tor…'), L('Reaching your peer\'s onion service. This usually takes 10–60 seconds; their tab must be open.'));
   }
   $('t-code').value = '';
+}
+
+/** The chat that an invite with `info` just started here. */
+function answering(info) {
+  const c = started();
+  if (!c) return null;
+  c.lan = !!((info >> 8) & FLAG_LAN);
+  c.myIdx = 1;
+  return c;
+}
+
+/** Instead of codes: what `c` waits for, and "Cancel". */
+function waiting(c, title, text) {
+  c.$('note-title').textContent = title;
+  c.$('note-text').textContent = text;
+  c.$('b-again').textContent = L('Cancel');
+  c.show('v-note');
 }
 
 /** `v` is a code of the other mode. An invite opens there (a page change, so it asks when a chat
@@ -2767,6 +2812,16 @@ async function main() {
     app, A, TOR, ch: channels.channelApp, chats: () => chats, contactRows, persist, b64u, unb64u, torReady: () => torReady,
     line: sysLine, letter: letterLine, arrived: lettersArrived, changed: renderContacts,
   });
+  ring.init({
+    app, A, TOR, chats: () => chats, contactRows, persist, b64u, unb64u, later, error, notify, display, invite, close: closeChat,
+    changed: renderContacts,
+    // What a code is; 0 if it is for a room or moves an identity: nobody may start those by calling.
+    kindOf: (code) => { const info = app.code_info(code); return (info >> 8) & (FLAG_GROUP | FLAG_TRANSFER) ? 0 : info & 0xff; },
+    answer: (code) => { applyPrefs(); return app.apply_code(code, false) === 0 ? answering(app.code_info(code)) : null; },
+    apply: (code) => app.apply_code(code, false),
+    wait: (c, name, title, text) => { c.title = name; c.status(L('connecting')); waiting(c, title, text); },
+    show: showCode,
+  });
   device.init({
     app, mod, ch: channels.channelApp, A, chats: () => chats, error, b64u, unb64u, persist, contactRows, setStatus, display, typed, react, saveContact, leave, ended,
     torReady: () => torReady, torStarted: () => torStarted,
@@ -2846,10 +2901,7 @@ async function main() {
   $('error').onclick = () => { $('error').hidden = true; };
   for (const li of document.querySelectorAll('#list-settings [data-go]')) rowButton(li, () => openSettings(li.dataset.go));
   $('b-new').onclick = home;
-  $('b-invite').onclick = () => {
-    applyPrefs();
-    start(() => app.create_invite(Number($('s-ttl').value)));
-  };
+  $('b-invite').onclick = invite;
   $('b-code').onclick = () => ($('code-sheet').hidden ? openCodeSheet() : closeCodeSheet());
   $('b-code-close').onclick = closeCodeSheet;
   $('code-sheet').onclick = (e) => { if (e.target === $('code-sheet')) closeCodeSheet(); };

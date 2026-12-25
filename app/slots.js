@@ -25,7 +25,7 @@ async function tx(mode, fn) {
       const t = db.transaction(STORE, mode);
       const req = fn(t.objectStore(STORE));
       t.oncomplete = () => resolve(req?.result);
-      t.onerror = () => reject(t.error);
+      t.onerror = t.onabort = () => reject(t.error || new Error('storage refused it'));
     });
   } finally {
     db.close();

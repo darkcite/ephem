@@ -1,0 +1,339 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<!-- Copyright 2026 Anton (darkcite) -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Cómo usar Ephem: chats, salas, contactos, modo Tor, canales y tablones, y qué protege cada uno.">
+<title>Ephem — guía de uso</title>
+<link rel="stylesheet" href="site.css">
+<link rel="alternate" hreflang="en" href="guide.html">
+<link rel="alternate" hreflang="de" href="guide.de.html">
+<link rel="alternate" hreflang="es" href="guide.es.html">
+<link rel="alternate" hreflang="fr" href="guide.fr.html">
+<link rel="alternate" hreflang="ru" href="guide.ru.html">
+<link rel="icon" href="app/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="app/icons/apple-touch-icon.png">
+</head>
+<body>
+<header class="hero guide-hero">
+  <p class="mark"><a href="./">Ephem</a></p>
+  <h1>Guía de uso</h1>
+  <p class="sub">Todo lo que necesitas para chatear, seguir canales y llevar un tablón, y lo que Ephem puede y no puede proteger. Las palabras en <b>negrita</b> son las que ves en pantalla.</p>
+  <a class="start" href="app/">Abrir Ephem</a>
+  <p class="small langs"><a href="guide.html" lang="en">English</a> · <a href="guide.de.html" lang="de">Deutsch</a> · Español · <a href="guide.fr.html" lang="fr">Français</a> · <a href="guide.ru.html" lang="ru">Русский</a></p>
+</header>
+
+<main class="guide">
+  <nav class="toc" aria-label="Contenido">
+    <h2>Contenido</h2>
+    <ol>
+      <li><a href="#start">Empieza en un minuto</a></li>
+      <li><a href="#modes">¿Modo directo o modo Tor?</a></li>
+      <li><a href="#chat">Chats</a></li>
+      <li><a href="#rooms">Salas</a></li>
+      <li><a href="#identity">Tu identidad y tus contactos</a></li>
+      <li><a href="#channels">Canales</a></li>
+      <li><a href="#boards">Tablones</a></li>
+      <li><a href="#settings">Ajustes que conviene conocer</a></li>
+      <li><a href="#privacy">Qué está protegido y qué no</a></li>
+      <li><a href="#trouble">Cuando algo sale mal</a></li>
+      <li><a href="#words">Palabras que se usan en Ephem</a></li>
+    </ol>
+  </nav>
+
+  <section id="start">
+    <h2>1 · Empieza en un minuto</h2>
+    <p>Ephem funciona en tu navegador. No hay nada que instalar ni ninguna cuenta que crear.</p>
+    <ol class="steps">
+      <li>Abre <a href="app/">Ephem</a> (modo directo) o <a href="app/tor.html">Ephem en modo Tor</a>. En un iPhone o iPad puedes añadirlo a la pantalla de inicio desde el menú Compartir de Safari.</li>
+      <li>En <b>Chats</b>, toca <b>＋ Nuevo</b> y luego <b>Crear invitación</b>. Ephem muestra un código QR y un enlace.</li>
+      <li>Deja que la otra persona escanee el código QR, o envíale el enlace por cualquier app de mensajería. Funciona una sola vez.</li>
+      <li>Solo en modo directo: en la pantalla de la otra persona aparece una <b>respuesta</b>. Te la envía; tú la escaneas o la pegas en <b>2 · Pega su respuesta</b> y tocas <b>Conectar</b>. En modo Tor no hay respuesta: mantén Ephem abierto y la otra persona se conecta contigo. En un teléfono debe seguir <b>en pantalla</b>: cambiar a otra app lo pausa, así que primero envía el enlace y luego vuelve.</li>
+      <li>Ya hay conexión. Si no fue en persona, compara el <b>Código de seguridad</b> con la otra persona en una llamada y toca <b>Los códigos coinciden</b>.</li>
+    </ol>
+    <p class="note">¿Alguien te dio un código, un enlace o un QR? Toca <b>⌗ Código</b>, arriba en la app. Acepta todos los tipos: una invitación, una respuesta, un código de reconexión, una tarjeta de contacto, un enlace de canal, un enlace de tablón y líneas de puente. Si la invitación es del otro modo, Ephem te ofrece abrirla allí.</p>
+  </section>
+
+  <section id="modes">
+    <h2>2 · ¿Modo directo o modo Tor?</h2>
+    <table>
+      <thead><tr><th></th><th>Modo directo <small>(app/)</small></th><th>Modo Tor <small>(app/tor.html)</small></th></tr></thead>
+      <tbody>
+        <tr><th>Tu dirección IP</th><td>La ve la otra persona (y los servidores STUN que ayudan a encontrar un camino)</td><td>Oculta para la otra persona. La ve el voluntario de Snowflake que te da entrada a Tor, pero no con quién hablas</td></tr>
+        <tr><th>Empezar un chat</th><td>Dos códigos: una invitación y una respuesta</td><td>Un solo código, sin respuesta</td></tr>
+        <tr><th>Velocidad</th><td>Rápida: de navegador a navegador</td><td>Unos 0,5–2 s por mensaje; la primera conexión puede tardar un minuto</td></tr>
+        <tr><th>Llamadas y videollamadas</th><td>Sí, en chats de dos personas</td><td>No: es demasiado lento</td></tr>
+        <tr><th>Contactos guardados</th><td>Necesitan una invitación nueva cada vez, salvo que ambas partes permitan las <a href="#ring">llamadas sin códigos</a></td><td><b>Conectar</b> sin ningún código, si cada uno está en los contactos del otro</td></tr>
+        <tr><th>Ambas partes</th><td>La otra persona también usa el modo directo. Si no existe un camino directo, el chat puede continuar a través de Tor</td><td>La otra persona también usa el modo Tor</td></tr>
+      </tbody>
+    </table>
+    <p>Regla práctica: <strong>usa el modo Tor</strong>, salvo que la velocidad te importe más que ocultar dónde estás. Los canales y los tablones siempre van a través de Tor, incluso cuando los abres desde el modo directo (en ese caso, Ephem descarga una vez su parte de Tor, unos 2 MB; tus chats siguen siendo directos).</p>
+    <p>Donde Tor esté bloqueado, añade tus propias <b>líneas de puente</b> de Snowflake en <b>Ajustes → Conexión y privacidad</b> (consulta <a href="#settings">Ajustes</a>).</p>
+  </section>
+
+  <section id="chat">
+    <h2>3 · Chats</h2>
+    <h3>Durante un chat</h3>
+    <ul>
+      <li>Toca un mensaje para <b>Responder</b>, <b>Reaccionar</b>, <b>Editar</b> (los tuyos), <b>Eliminar para todos</b> (los tuyos), <b>Eliminar para mí</b> y <b>Copiar</b>.</li>
+      <li><b>⏱</b> configura los mensajes que se autodestruyen: desactivado, 5 s, 30 s, 1 min, 5 min, 1 h o 1 día. Cambia el temporizador para todas las personas del chat, para los mensajes enviados a partir de ese momento. En un mensaje de voz, el tiempo empieza a contar cuando se ha escuchado hasta el final.</li>
+      <li>Las marcas indican que el mensaje se entregó y, si ambas partes lo permiten, que se leyó.</li>
+      <li><b>ⓘ</b> muestra cómo es la conexión y, en modo directo, lo que la otra persona puede ver de ti (<b>Mostrar direcciones</b>).</li>
+      <li><b>＋ Añadir a contactos</b> guarda su clave y su nombre (necesita una identidad guardada, consulta <a href="#identity">identidad</a>). Para poder llamarse más adelante sin un código, deben hacerlo las dos personas. Después funciona en modo Tor, sin importar en qué modo fue el primer contacto; para el modo directo, consulta <a href="#ring">llamar sin códigos</a>.</li>
+    </ul>
+    <h3>Si se corta la conexión</h3>
+    <p>En modo directo, un cambio de red (por ejemplo, de Wi-Fi a datos móviles) puede cortar el camino. Ephem muestra <b>Camino directo perdido</b>. Lo más fácil: las dos personas tocan <b>Continuar a través de Tor</b>; no hace falta ningún código, pero el chat se vuelve más lento. Para seguir en directo, una de las dos toca <b>Crear código de reconexión</b>; la otra lo escanea o lo pega y envía de vuelta el código que le aparece. Tus mensajes, también los que no se han enviado, se conservan 10 minutos. En modo Tor, Ephem se reconecta solo; <b>Reconectar ahora</b> evita la espera.</p>
+    <h3 id="files">Fotos, mensajes de voz y archivos</h3>
+    <ul>
+      <li>Toca <b>📎</b>, pega una imagen o arrastra archivos al chat. Esperan encima del campo de mensaje hasta que tocas <b>Enviar</b>. El límite es de 100 MB en modo directo y de 10 MB a través de Tor.</li>
+      <li>Las fotos se vuelven a crear antes de enviarse: se quitan el lugar, la hora, los datos de la cámara y el nombre del archivo, y las grandes se reducen. <b>Enviar los archivos originales</b> lo conserva todo. Los videos, los GIF y los demás archivos siempre salen tal cual; Ephem te avisa cuando pueden contener un lugar o una hora.</li>
+      <li>El contenido va directamente de tu pestaña a la suya, cifrado como tus mensajes. Un archivo se envía cuando la otra persona toca <b>Descargar</b>, así que <b>mantén tu pestaña abierta</b> hasta que veas <b>recibido</b>. No importa si se corta la conexión: sigue donde se quedó.</li>
+      <li>Toca <b>🎤</b> para grabar un mensaje de voz, de hasta 10 minutos. Luego toca <b>Enviar mensaje de voz</b>, <b>Escuchar antes</b> o <b>Descartar</b>. El micrófono solo está encendido mientras se ve la barra roja, y se apaga si sales del chat. La primera vez, tu navegador te pide permiso.</li>
+      <li><b>Una voz se puede reconocer.</b> Tor oculta tu dirección, no tu voz: si alguien no debe saber quién eres, mejor escribe.</li>
+      <li>Las fotos y los mensajes de voz de contactos guardados, y de personas cuyo código de seguridad confirmaste, se cargan solos. Los de cualquier otra persona esperan hasta que tocas <b>Mostrar foto</b> o <b>Cargar</b>. Un mensaje de voz solo se reproduce cuando tocas <b>▶</b>.</li>
+      <li>Toca una foto para <b>Ver</b> y <b>Guardar</b>. Lo que guardas se queda en tu dispositivo; todo lo demás desaparece con el chat.</li>
+      <li>Abre solo archivos que esperabas. Ephem no puede comprobar qué contienen.</li>
+    </ul>
+    <h3 id="calls">Llamadas y videollamadas</h3>
+    <ul>
+      <li>En un chat directo con una sola persona, toca <b>📞</b> para una llamada de voz o <b>🎥</b> para una videollamada. La otra persona toca <b>Responder</b>, <b>Responder con cámara</b> o <b>Rechazar</b>. Suena durante 45 segundos, y solo mientras su Ephem está abierto.</li>
+      <li>Durante una llamada: <b>Silenciar</b>, <b>Encender cámara</b> o <b>Apagar cámara</b>, <b>Más grande</b> para llenar la ventana, <b>Colgar</b>. Puedes seguir escribiendo en el chat. El micrófono y la cámara solo están encendidos mientras se ve la barra de la llamada.</li>
+      <li>Las llamadas van cifradas de extremo a extremo con claves de tu chat, y nunca pasan por un servidor. No se graba nada.</li>
+      <li><b>Las llamadas muestran tu dirección IP</b> a la otra persona, igual que el propio modo directo. Con algunas VPN, una llamada puede mostrar tu dirección real aunque los chats no lo hagan. Ephem te pide confirmación una vez, antes de tu primera llamada.</li>
+      <li>No hay llamadas en modo Tor, que es demasiado lento para ellas, ni en las salas. Ambas partes necesitan una versión actual de Chrome, Edge, Firefox o Safari. Si se corta la conexión, la llamada termina: vuelve a llamar.</li>
+    </ul>
+    <h3 id="away">Escribir a alguien que no está</h3>
+    <p>En modo Tor, toca <b>Conectar</b> junto a un contacto y escribe, aunque no esté en línea. Tus mensajes esperan (🕓) y se envían en cuanto ambas partes estén en línea, minutos u horas después. <strong>Solo existen en tu pestaña abierta</strong>: mantenla abierta. Todavía puedes editarlos o eliminarlos. Si cierras la pestaña, desaparecen, salvo que uses el siguiente ajuste.</p>
+    <p id="relays"><b>Para cerrar tu pestaña y que tus mensajes lleguen igualmente,</b> ambas partes activan <b>Ajustes → Los mensajes pueden esperar en relés públicos mientras uno de los dos no está</b>, y luego chatean una vez más para que sus dispositivos intercambien claves. A partir de entonces, lo que le escribes mientras no está también espera, cifrado, en servidores públicos (relés de Nostr). 📮 junto a un mensaje indica que está allí. La otra persona ve “1 mensaje para ti” cuando abre Ephem en modo Tor, y toca <b>Leer ahora</b>.</p>
+    <ul>
+      <li>Funciona en modo Tor, para texto entre contactos guardados. Para los archivos, los mensajes de voz, las salas y los mensajes con temporizador, ambas partes tienen que seguir estando en línea.</li>
+      <li>Los servidores ven que alguien dejó o buscó algo, su tamaño y cuándo. No saben quién eres, a quién escribes ni qué escribiste.</li>
+      <li>Un mensaje espera hasta 14 días y se elimina en cuanto se lee. Nadie puede obligar a un servidor a eliminarlo ni a conservarlo, y 📮 solo significa que está esperando, no que se haya leído. No cuentes con esto para nada urgente.</li>
+      <li>Las claves se quedan en el dispositivo en el que tuvo lugar el chat, y no están en el archivo de clave que descargas. La identidad debe estar recordada en ese dispositivo.</li>
+    </ul>
+    <p>En modo Tor, la lista de contactos muestra quién está <b>En línea</b>. Ephem lo comprueba cada 3 minutos mientras está en tu pantalla.</p>
+    <h3 id="ring">Llamar a los contactos sin códigos en modo directo</h3>
+    <p>En modo directo, un chat necesita una invitación y una respuesta, enviadas a mano. Dos contactos guardados pueden ahorrárselo: ambas partes activan <b>Ajustes → Mis contactos y yo podemos llamarnos sin enviar códigos</b>, y luego tienen un chat directo más para que sus dispositivos intercambien claves. A partir de entonces, el botón junto al contacto dice <b>Chatear</b> en lugar de <b>Invitar</b>. Tócalo; la otra persona ve “… quiere chatear” y toca <b>Responder</b> o <b>Rechazar</b>.</p>
+    <ul>
+      <li>Su Ephem tiene que estar abierto en modo directo y con la sesión iniciada. Suena durante 45 segundos. Si nadie responde, recibes el código para enviarlo a mano, como antes.</li>
+      <li>Los códigos viajan cifrados por cuatro servidores públicos (relés de Nostr), sin Tor. Mientras Ephem está abierto en modo directo, esos servidores ven tu dirección IP y que usas Ephem. No saben quién llama a quién. Si eso te parece demasiado, déjalo desactivado o usa el modo Tor.</li>
+      <li>Cada uno ve la dirección IP del otro, como en todo chat directo: tu contacto puede ver la tuya en cuanto suena, y tú ves la suya solo después de que toque <b>Responder</b>.</li>
+      <li>Las claves se quedan en el dispositivo en el que tuvo lugar el chat, y no están en el archivo de clave que descargas. La identidad debe estar recordada en ese dispositivo.</li>
+    </ul>
+    <h3 id="wake">Recibir avisos mientras Ephem está cerrado</h3>
+    <p>Activa <b>Ajustes → Permitir que mis contactos despierten este dispositivo mientras Ephem está cerrado</b>. Cuando después un contacto guardado te llama a través de Tor y no estás, su Ephem hace que se muestre una notificación en tu dispositivo: “Un contacto quiere hablar contigo”. Tócala, inicia sesión, y la llamada te llega mientras su pestaña siga abierta.</p>
+    <ul>
+      <li>Necesitas una identidad guardada, y cada uno debe estar en los contactos del otro. En el próximo chat que tengas con un contacto, su Ephem se entera de que se te puede despertar.</li>
+      <li><b>En un iPhone o iPad</b>, primero añade Ephem a la pantalla de inicio (Compartir → Añadir a pantalla de inicio) y ábrelo desde allí. La copia de la pantalla de inicio empieza vacía: inicia sesión con tu archivo de clave.</li>
+      <li><b>Enviar una prueba</b> (modo Tor) avisa a tu propio dispositivo como lo haría un contacto, y te dice si el servicio de notificaciones lo rechaza.</li>
+      <li><b>Mostrar quién es</b> pone el nombre del contacto en la notificación. Entonces también aparece en tu pantalla de bloqueo.</li>
+      <li>La notificación la entrega Google, Apple, Mozilla o Microsoft, según quién haga tu navegador. Esa empresa sabe que este dispositivo usa Ephem, su dirección IP y cuándo se le notifica, pero no quién lo hace, y nunca ve ningún mensaje.</li>
+      <li>Quitar un contacto también le quita la posibilidad de despertar este dispositivo. Si usas dos dispositivos, quítalo en ambos.</li>
+    </ul>
+    <p>Cuando llamas a alguien que lo ha permitido, Ephem le avisa una vez por su cuenta y lo indica en el chat. <b>Avisar</b> lo hace de nuevo, como máximo cada 10 minutos.</p>
+    <h3>Salir</h3>
+    <p><b>Salir</b>, o cerrar la pestaña, termina el chat para siempre. No se guarda nada en ninguna parte: ni en un servidor (no hay ninguno) ni en tu dispositivo. Puedes tener hasta 16 chats y salas abiertos a la vez.</p>
+    <p class="note">Los códigos caducan a los 5 minutos de forma predeterminada (5, 15 o 30 en <b>Ajustes</b>). Una invitación funciona una sola vez.</p>
+  </section>
+
+  <section id="rooms">
+    <h2>4 · Salas</h2>
+    <p>Una sala es un chat de grupo para hasta 16 personas, que se crea con <b>＋ Nuevo → Crear sala</b>. Cada persona se conecta directamente con todas las demás; no hay ningún servidor en medio.</p>
+    <ul>
+      <li>La sala que creas es tuya. Añade personas con <b>Invitar a un miembro</b> (puede escribir) o <b>Invitar a un observador</b> (solo puede leer). Cada invitación funciona una sola vez. En modo directo pegas su respuesta en <b>Añadir a la sala</b>; en modo Tor no hace falta respuesta.</li>
+      <li>Como propietario, puedes quitar miembros y eliminar el mensaje de cualquiera para todos.</li>
+      <li>Cuando el propietario sale, la sala desaparece para todos. Si solo pierde la conexión, la sala lo espera 10 minutos.</li>
+    </ul>
+  </section>
+
+  <section id="identity">
+    <h2>5 · Tu identidad y tus contactos</h2>
+    <h3>Identidad temporal o guardada</h3>
+    <p>De forma predeterminada, cada pestaña recibe una identidad nueva y temporal: nadie puede relacionar el chat de hoy con el de ayer. Para que se te pueda reconocer (contactos, tarjetas de contacto, canales, tablones), abre <b>Ajustes → Tu identidad → Guardar esta identidad…</b>, elige una etiqueta y una frase de contraseña de 12 caracteres o más, y toca <b>Cifrar y descargar</b>.</p>
+    <ul>
+      <li>El <strong>archivo de clave</strong> descargado contiene tus claves, tu apodo, tus contactos y tus líneas de puente, cifrados con tu frase de contraseña. La única otra copia es la cifrada de este dispositivo, si dejaste marcado <b>Recordar en este dispositivo</b>.</li>
+      <li><strong>Si pierdes el archivo o la frase de contraseña, no se pueden recuperar.</strong> Guarda el archivo en un lugar seguro. Cuando cambian tus contactos, Ephem muestra <b>Copia de seguridad desactualizada</b>: toca <b>Descargar de nuevo</b>.</li>
+      <li><b>Usar una identidad guardada…</b> inicia sesión con el archivo (o su texto) y la frase de contraseña. <b>Recordar en este dispositivo</b> conserva una copia cifrada para que la próxima vez solo escribas la frase de contraseña (su etiqueta y tu identificador se pueden leer en el dispositivo).</li>
+      <li><b>Recibir identidad de otro dispositivo</b> traslada una identidad entre tus dispositivos (modo directo). Ambos dispositivos muestran un código de seguridad: no te saltes nunca la comparación, porque está en juego toda la identidad.</li>
+    </ul>
+    <h3 id="devices">Deja que tu computadora responda por ti</h3>
+    <p>Un teléfono no puede recibir llamadas mientras está en reposo. Una computadora que se quede encendida puede hacerlo por ti, en modo Tor:</p>
+    <ol>
+      <li>Inicia sesión con la misma identidad en ambos: trasládala con <b>Recibir identidad de otro dispositivo</b> o usa tu archivo de clave.</li>
+      <li>En la computadora, abre Ephem en modo Tor, ve a <b>Ajustes → Tus otros dispositivos</b> y marca <b>Este dispositivo responde por mí</b>. Deja la pestaña abierta y no permitas que la computadora entre en reposo.</li>
+      <li>En el teléfono, abre Ephem en modo Tor como siempre. A los pocos segundos, los chats de la computadora están en tu lista, marcados con 💻. Lees, escribes, reaccionas, envías fotos y mensajes de voz y llamas a contactos desde el teléfono; las personas con las que hablas no notan ninguna diferencia.</li>
+    </ol>
+    <ul>
+      <li>Mientras el teléfono está en reposo, la computadora recibe los mensajes. Solo cuentan como leídos cuando los lees tú, en cualquiera de los dos dispositivos.</li>
+      <li>Si no se puede contactar con la computadora, el teléfono empieza a responder por sí mismo después de uno o dos minutos, y le devuelve la tarea cuando la computadora vuelve. Lo que escribas mientras tanto en un chat 💻 espera (🕓) hasta entonces.</li>
+      <li>Los contactos nuevos se pasan de un dispositivo al otro. Las salas, las invitaciones, los canales y los tablones se quedan en el dispositivo donde los iniciaste.</li>
+      <li>No se guarda nada: los chats solo existen en la memoria de tus dos pestañas abiertas. Recargar Ephem en la computadora termina sus chats.</li>
+      <li>Cualquiera que tenga tu archivo de clave <em>y</em> su frase de contraseña podría conectarse de la misma forma y leer esos chats, igual que ya podría hablar en tu nombre.</li>
+    </ul>
+    <h3>Contactos y tarjetas de contacto</h3>
+    <ul>
+      <li>Una <strong>tarjeta de contacto</strong> (un enlace con <code>#k=</code> o su código QR) permite que alguien te añada sin chatear antes. Comparte la tuya desde <b>Chats → ＋ Nuevo → Añadir un contacto</b>. Las tarjetas duran 30 días o no caducan nunca (<b>Validez de una tarjeta nueva</b>). Quien se conecta con tu tarjeta por primera vez espera hasta que tocas <b>Aceptar y añadir como contacto</b>; antes de eso no ves ninguno de sus mensajes.</li>
+      <li>En modo Tor, alguien también puede conectarse contigo una vez con tu tarjeta; Ephem te pregunta antes (<b>Aceptar y añadir como contacto</b> o <b>Rechazar</b>).</li>
+      <li>Abre un contacto y compara su número en persona o en una llamada; luego toca <b>Coincide: marcar como verificado</b>.</li>
+      <li><b>Restablecer mi tarjeta de contacto</b> hace que todas las tarjetas que compartiste dejen de servir para nuevos primeros contactos. Los contactos que ya tienes siguen funcionando.</li>
+    </ul>
+  </section>
+
+  <section id="channels">
+    <h2>6 · Canales</h2>
+    <p>Un canal es un espacio público de publicaciones: solo publica su propietario, y lee cualquiera que tenga el enlace. Se sirve desde la pestaña del navegador del propietario a través de Tor, y cada lector lo comprueba: nadie más puede escribir en él, y una vez que lo has leído, nadie puede mostrarte una versión más antigua.</p>
+    <h3>Seguir un canal</h3>
+    <ul>
+      <li>Abre su enlace (<code>#c=…</code>) o pégalo en <b>⌗ Código</b> o en <b>Siguiendo</b>. Toca <b>Seguir</b> para conservarlo en tu lista.</li>
+      <li>Un canal solo está en línea mientras está abierta la pestaña de su propietario o el espejo de un seguidor. Cuando está sin conexión, sigues viendo la última copia que verificaste.</li>
+      <li><b>Ser espejo de este canal</b> sirve una copia también desde tu pestaña, para que otras personas puedan leerlo mientras el propietario no está. Tu dirección IP queda oculta (Tor). <b>Dejar de ser espejo</b> lo termina.</li>
+      <li><b>Leer sin Tor…</b> lo obtiene de una pasarela pública de IPFS, que ve tu dirección IP. Solo funciona si alguien sirve un espejo del canal en el IPFS público.</li>
+      <li>Cualquiera puede leer también un canal en Tor Browser, en su dirección onion: una página sencilla, sin scripts.</li>
+    </ul>
+    <h3>Encontrar canales y tablones</h3>
+    <ul>
+      <li>Los canales y tablones que sigues pueden recomendar otros: <b>Siguiendo → ＋ Seguir un canal o tablón</b> los muestra en <b>Encontrados a través de lo que sigues</b> e indica quién recomienda cada uno. Empieza con un enlace de alguien en quien confíes.</li>
+      <li id="search">En la misma página, <b>Buscar</b> también mira en lo que los propietarios anunciaron en servidores públicos (relés de Nostr), leído a través de Tor. Tus palabras se quedan en tu dispositivo. Primero aparecen las recomendaciones de lo que sigues; el resto está detrás de un botón, porque <b>nadie lo ha comprobado</b>: cualquiera puede anunciar cualquier cosa, también para engañarte.</li>
+      <li id="sites"><b>El nombre de un sitio web también sirve:</b> escribe <code>ephem:example.com</code> en <b>⌗ Código</b> o en <b>Siguiendo</b> para ver los canales, los tablones y la tarjeta de contacto que ese sitio web incluye en su lista. Ephem le pregunta a través de Tor, así que el sitio no sabe quién eres. Comprueba el nombre: quien gestiona el sitio web decide qué hay en la lista.</li>
+      <li>Un enlace dentro de una publicación de un canal es un botón: tócalo para abrir el canal o tablón. <b>Copiar enlace</b>, en cualquier canal o tablón, te permite pasárselo a otras personas.</li>
+      <li><strong>Para publicar tu propia lista,</strong> crea un canal y usa <b>Recomendar un canal o tablón</b>, debajo de su cuadro de publicación. Quien lo siga ve tus entradas. Elimina una publicación para quitar una entrada.</li>
+    </ul>
+    <h3>Que te encuentren por el nombre de tu sitio web</h3>
+    <ol>
+      <li>Abre <b>Mis canales → Que te encuentren por el nombre de tu sitio web…</b> y marca lo que quieras incluir. Tu tarjeta de contacto no está marcada al principio: con ella, cualquiera que conozca el sitio web puede pedirte un chat, y sabe quién eres.</li>
+      <li>Toca <b>Descargar ephem.json</b> y pon el archivo en tu sitio web de modo que se abra en <code>https://your-site.com/.well-known/ephem.json</code>. En GitHub Pages, añade también un archivo vacío llamado <code>.nojekyll</code>; si no, se omiten las carpetas cuyo nombre empieza por un punto.</li>
+      <li>Escribe el nombre en <b>Comprobar</b>. Después, dile a la gente que escriba <code>ephem:your-site.com</code>.</li>
+    </ol>
+    <p>Crea un archivo nuevo cuando cambien tus enlaces o cuando caduque tu tarjeta de contacto (a los 30 días, salvo que hayas elegido otra cosa).</p>
+    <h3>Llevar tu propio canal</h3>
+    <ul>
+      <li><b>Mis canales → ＋ Nuevo canal</b>. Necesita una identidad guardada y un navegador de escritorio, porque la pestaña sirve el canal. Considera <b>Usar una identidad aparte para los canales…</b> para que el canal no quede relacionado con tus chats.</li>
+      <li>Las publicaciones son de texto, de hasta 4 KiB. <strong>Todo lo que publicas es público y permanente</strong>: los seguidores pueden guardar copias incluso de publicaciones que elimines. Tu estilo de escritura y las horas a las que publicas pueden identificarte.</li>
+      <li>Solo un dispositivo a la vez escribe tus canales. <b>Tomar el control aquí</b> pasa el servicio al dispositivo en el que estás; el otro se detiene en unos minutos y lo indica.</li>
+      <li><b>Exportar copia de seguridad</b> guarda el canal completo. <b>Espejos que avalas</b> es la lista, firmada por ti, de otras direcciones onion que lo sirven.</li>
+      <li><b>Permitir que cualquiera lo encuentre al buscar</b> anuncia el título, la descripción y el enlace de tu canal en servidores públicos, a través de Tor, y lo repite cada semana. Al principio está desactivado. Si lo desactivas, se pide a los servidores que eliminen el anuncio, pero pueden quedar copias. Los tablones tienen el mismo ajuste.</li>
+      <li id="lookup"><b>Permitir que los seguidores busquen sus direcciones en un directorio público</b> ayuda cuando un enlace es antiguo o cambian tus espejos: los seguidores encuentran entonces las direcciones actuales por sí solos. Al principio está desactivado, porque el directorio es público: quien lo observe puede ver que tu canal existe, aunque no quién eres. Los tablones tienen el mismo ajuste.</li>
+    </ul>
+  </section>
+
+  <section id="boards">
+    <h2>7 · Tablones</h2>
+    <p>Un tablón (marcado con <b>▦</b>) funciona como un imageboard clásico, pero sin imágenes: cualquiera que tenga su enlace publica de forma anónima, los hilos activos suben a lo más alto y los antiguos acaban desapareciendo. Solo texto.</p>
+    <h3>Leer y publicar</h3>
+    <ul>
+      <li>Abre su enlace (<code>#B=…</code>). Puedes elegir el orden del catálogo (<b>Por actividad reciente</b>, <b>Hilos más nuevos</b> o <b>Más respuestas</b>) y buscar en él.</li>
+      <li>Cada publicación cuesta un poco de trabajo de cálculo (una <strong>prueba de trabajo</strong>), que se resuelve en segundo plano mientras escribes. Ephem muestra cuánto debería tardar en tu dispositivo. Esto es lo que mantiene fuera a los bots de spam; el anfitrión del tablón lo comprueba, así que nadie puede saltárselo.</li>
+      <li><b>sage</b> responde sin hacer subir el hilo.</li>
+      <li>Escribe <code>&gt;&gt;123</code> para citar la publicación n.º 123: se convierte en un enlace, y esa publicación muestra quién la citó. Una línea que empieza por <code>&gt;</code> se muestra como cita.</li>
+      <li>Una <b>etiqueta de trip</b> (opcional) firma tus publicaciones con una clave derivada de tu identidad guardada, así otras personas pueden distinguir tus publicaciones sin saber quién eres. Sin ella, cada publicación recibe una clave anónima nueva.</li>
+      <li><b>⋯</b> junto a una publicación: <b>Denunciar</b> avisa al propietario del tablón (solo el propietario ve la denuncia, y no quién la envió), y <b>Eliminar mi publicación</b> la elimina si la escribiste en esta pestaña o con el trip que pusiste.</li>
+      <li>Si un tablón no responde, puede que esté sin conexión (la pestaña del propietario está cerrada). <b>Reintentar con una conexión nueva</b> ayuda cuando el tablón acaba de pasar a otro dispositivo.</li>
+      <li><b>Ser espejo de este tablón</b> permite seguir leyéndolo mientras su anfitrión está sin conexión. En ese caso sirves todo lo que hay en él: <b>Dejar de ser espejo</b>, o dejar de seguir el tablón, le pone fin.</li>
+      <li>Los títulos, los asuntos y las publicaciones que contienen caracteres invisibles o trucos con la dirección del texto se rechazan, para que nada pueda parecer otra cosa.</li>
+    </ul>
+    <h3>Llevar un tablón</h3>
+    <ul>
+      <li><b>Mis canales → ▦ Nuevo tablón</b>. Para servirlo se necesita <strong>Chrome o Firefox de escritorio</strong> con la pestaña siempre abierta: los teléfonos, Safari y la app instalada pausan las pestañas en segundo plano. El tablón solo acepta publicaciones mientras esa pestaña está abierta; los lectores pueden seguir leyéndolo desde los espejos.</li>
+      <li><strong>Tú publicas todo lo que tu tablón acepta</strong> y eres responsable de ello donde vives. Llegarán spam y contenido ilegal; solo tú puedes quitarlo, y solo mientras la pestaña está abierta.</li>
+      <li>Moderación: eliminar publicaciones (con <b>Deshacer</b>), <b>Eliminación masiva</b> a partir de un número de publicación, cerrar y fijar hilos, banear trips (<b>Desbanear</b> está en <b>Ajustes</b>), responder como <b>## Propietario</b> en un hilo que abriste, y las opciones de <b>Ajustes</b>: <b>Pausar las publicaciones</b>, <b>No admitir hilos nuevos</b>, <b>Solo trips</b>, <b>Solo trips aprobados</b>, <b>Moderación previa</b> (retener cada publicación hasta que la apruebes) y una respuesta automática ante una avalancha.</li>
+      <li><b>Ayudantes:</b> abre una publicación escrita con un trip y elige <b>Hacer ayudante</b>. Esa persona marca <b>Ayudo a moderar aquí</b> junto a su etiqueta de trip y entonces puede eliminar publicaciones, cerrar hilos y banear trips mientras tu pestaña está abierta. No puede tocar tus publicaciones, cambiar ajustes ni deshacer un baneo. Lo que hace queda en el registro público de moderación con su trip. Puedes quitar ayudantes en <b>Ajustes</b>.</li>
+      <li>Las <b>Publicaciones denunciadas</b> aparecen al principio de tu tablón con el motivo que dio el lector. <b>Palabras bloqueadas</b> (en <b>Ajustes</b>) rechaza las publicaciones que las contienen, o las retiene para que las apruebes.</li>
+      <li><b>Prueba de trabajo por publicación</b> hace que publicar cueste más trabajo cuando sufres una avalancha. <b>Espejos que avalas</b> y <b>Ver también</b> (enlaces a otros tablones) van firmados por el tablón.</li>
+      <li>Solo un dispositivo a la vez sirve un tablón; <b>Servir este tablón aquí</b> lo traslada, con sus publicaciones, baneos y opciones.</li>
+    </ul>
+  </section>
+
+  <section id="settings">
+    <h2>8 · Ajustes que conviene conocer</h2>
+    <dl>
+      <dt>Idioma</dt><dd>Inglés, alemán, español, francés o ruso. Ephem empieza en el idioma de tu navegador, si lo tiene. Cada persona ve el suyo; los mensajes no se traducen. Esta guía existe en los mismos idiomas.</dd>
+      <dt>Enviar confirmaciones de lectura / avisos de escritura</dt><dd>Desactivado significa que ni los envías ni los ves.</dd>
+      <dt>Avisarme de mensajes y publicaciones nuevos</dt><dd>Mientras Ephem está abierto en segundo plano. La notificación nunca muestra el texto. Para cuando Ephem está cerrado, consulta el siguiente ajuste.</dd>
+      <dt>Permitir que mis contactos despierten este dispositivo mientras Ephem está cerrado</dt><dd>Consulta <a href="#wake">más arriba</a>. Desactivado, salvo que lo actives.</dd>
+      <dt>Mis contactos y yo podemos llamarnos sin enviar códigos</dt><dd>Modo directo. Consulta <a href="#ring">más arriba</a>. Desactivado, salvo que lo actives.</dd>
+      <dt>Los mensajes pueden esperar en relés públicos mientras uno de los dos no está</dt><dd>Consulta <a href="#relays">más arriba</a>. Desactivado, salvo que lo actives. La línea de debajo dice cuántos relés respondieron en la última consulta.</dd>
+      <dt>Avisarme cuando un canal o tablón que sigo vuelva a estar en línea</dt><dd>Comprueba la dirección de su propietario a través de Tor cada 2 minutos mientras está sin conexión. En modo directo, esto empieza cuando abres <b>Siguiendo</b> o <b>Mis canales</b>.</dd>
+      <dt>Direcciones en mis códigos</dt><dd>Modo directo: lo que revelan tus códigos. <b>Solo LAN</b> para la misma red, <b>Omitir las direcciones IPv6</b> si tu VPN solo cubre IPv4.</dd>
+      <dt>Conexión a Tor</dt><dd><b>Automática</b> usa el Snowflake del Proyecto Tor. <b>Mis propios puentes</b> admite líneas de puente de Snowflake (de bridges.torproject.org, elige snowflake, o de quien administre el puente). En una página web solo funciona Snowflake. <b>Compartir mis puentes</b> da a tus amistades un enlace con ellos.</dd>
+      <dt>Mostrar qué contactos están en línea</dt><dd>Modo Tor. Al comprobar si tus contactos están en línea, su Ephem se entera de que hay alguien que conoce su dirección, no de quién es. Desactívalo si no quieres eso.</dd>
+      <dt>Cargar de inmediato las fotos y los mensajes de voz de personas que conozco</dt><dd>Contactos guardados y personas cuyo código de seguridad confirmaste. Desactivado: cada foto y cada mensaje de voz espera a que lo toques.</dd>
+      <dt>Tus otros dispositivos</dt><dd>Modo Tor, identidad guardada. Permite que <a href="#devices">una computadora responda por ti</a>.</dd>
+      <dt>Borrar Ephem de este dispositivo</dt><dd>Un solo botón termina todos los chats y elimina todo lo que Ephem guardó aquí: identidades recordadas, contactos, tus canales y tablones, ajustes. <strong>Sin un archivo de clave descargado, se pierden para siempre.</strong> Los archivos que descargaste y el historial de tu navegador se quedan: una página web no puede eliminarlos.</dd>
+      <dt>Duración de los códigos</dt><dd>5, 15 o 30 minutos.</dd>
+    </dl>
+  </section>
+
+  <section id="privacy">
+    <h2>9 · Qué está protegido y qué no</h2>
+    <div class="grid two">
+      <div>
+        <h3>Protegido</h3>
+        <ul class="yes">
+          <li>Todos los chats y salas están cifrados de extremo a extremo. Ephem no tiene ningún servidor que pueda leer o guardar nada.</li>
+          <li>Los chats y las salas usan cifrado <strong>poscuántico</strong> (ML-KEM-768 junto con X25519): quien grabe hoy tu tráfico no debería poder leerlo más adelante con una computadora cuántica. Las claves cambian cada 10 minutos.</li>
+          <li>En modo Tor, la otra persona nunca ve tu dirección IP, y nadie ve a la vez quién eres y con quién hablas.</li>
+          <li>Cierra la pestaña y el chat desaparece. Una identidad guardada y sus contactos solo perduran cifrados con tu frase de contraseña.</li>
+          <li>Las publicaciones de canales y tablones van firmadas y cada lector las comprueba: no se pueden falsificar. Los canales, los tablones, los contactos y los miembros de las salas se reconocen también por una firma <strong>poscuántica</strong> (ML-DSA-65 junto con Ed25519), así que una futura computadora cuántica no puede hacerse pasar por ellos.</li>
+          <li>Las actualizaciones nunca se instalan solas: una versión nueva espera hasta que tocas <b>Actualizar</b>.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>No protegido</h3>
+        <ul class="no">
+          <li>En modo directo, la otra persona y los servidores STUN (Google, Cloudflare) ven tu dirección IP. También la ven los relés públicos, si activas las <a href="#ring">llamadas sin códigos</a>. Una <a href="#calls">llamada</a> puede mostrar tu dirección real incluso detrás de algunas VPN.</li>
+          <li>La otra persona puede copiar cualquier cosa que envíes o hacerle una captura de pantalla. Las publicaciones de canales y tablones son públicas y pueden conservarse para siempre; las que publicas o sirves como espejo también se guardan sin cifrar en tu navegador.</li>
+          <li>Los mensajes solo viajan mientras ambas partes están en línea. Si la otra persona no está, esperan en tu pestaña abierta (consulta <a href="#away">más arriba</a>). Solo si ambas partes <a href="#relays">lo activan</a> esperan también, cifrados, en servidores públicos.</li>
+          <li>El proxy voluntario de Snowflake ve tu dirección IP y que usas Tor, no con quién hablas.</li>
+          <li>Un dispositivo, un navegador o una extensión comprometidos pueden verlo todo. Confías en el código de programa que sirve este sitio.</li>
+        </ul>
+      </div>
+    </div>
+    <p>Compara siempre el <b>Código de seguridad</b> con las personas a las que no viste en persona: si es distinto, puede haber alguien en medio. Los detalles técnicos están en la <a href="https://github.com/darkcite/ephem/blob/main/docs/P2P-CHAT.md">especificación</a>.</p>
+  </section>
+
+  <section id="trouble">
+    <h2>10 · Cuando algo sale mal</h2>
+    <dl>
+      <dt>“No hay un camino directo entre tú y la otra persona”</dt><dd>Algunas redes (una VPN, una red de empresa o móvil estricta) no pueden conectarse directamente, y Ephem nunca usa un servidor de retransmisión. Las dos personas tocan <b>Continuar a través de Tor</b>: el chat continúa sin un código nuevo. O prueba con otra red.</dd>
+      <dt>El modo Tor se queda en “Conectando a Tor a través de Snowflake…”</dt><dd>La primera conexión puede tardar uno o dos minutos. Si no termina nunca, puede que Tor esté bloqueado donde estás: añade tus propias líneas de puente de Snowflake en <b>Ajustes</b>.</dd>
+      <dt>“Ephem no pudo iniciarse” o aparece una barra con <b>Actualizar</b></dt><dd>Se publicó una versión nueva. Toca <b>Actualizar</b>. Si no aparece ninguna barra, recarga la página después de un minuto; si eso no ayuda, abre Ephem en una ventana privada. Borrar los datos de este sitio también funciona, pero <strong>elimina las identidades recordadas aquí, tus canales y tus tablones</strong>: hazlo solo si tienes tu archivo de clave y una copia de seguridad del canal.</dd>
+      <dt>¿De verdad es esta la app publicada?</dt><dd>El identificador de la compilación está al final de <b>Ajustes</b>. Cualquiera que tenga Python puede comparar el sitio en vivo con el código fuente público, archivo por archivo, y volver a compilarlo: los pasos están en el <a href="https://github.com/darkcite/ephem#check-the-live-app" rel="noreferrer">README del proyecto</a>. La comprobación cubre lo que el sitio sirve a la computadora que la ejecuta.</dd>
+      <dt>Un código no funciona</dt><dd>Puede que haya caducado (5 minutos de forma predeterminada) o que ya se haya usado: pide uno nuevo. Una respuesta o un código de reconexión se debe abrir en la pestaña que lo está esperando.</dd>
+      <dt>“No se ha podido demostrar que sea la persona que conoces”</dt><dd>El Ephem de tu contacto no mostró la firma poscuántica por la que lo conoces. Lo habitual es que haya abierto una versión antigua: pídele que recargue y toque <b>Actualizar</b>. Si ya tiene la última versión, puede que alguien se esté haciendo pasar por tu contacto, así que pregúntale por otro medio. No se envió nada.</dd>
+      <dt>“Este enlace nombra a un propietario distinto”</dt><dd>Ya conoces este canal o tablón con la clave de otro propietario. El enlace está dañado o es falso: pide uno nuevo.</dd>
+      <dt>Una llamada no se conecta</dt><dd>Las llamadas necesitan un camino directo entre los dispositivos de ambas partes, y algunas redes y VPN no lo permiten para el sonido y la imagen. Permite el micrófono para este sitio en tu navegador y vuelve a intentarlo.</dd>
+      <dt>Un canal o tablón no se carga</dt><dd>Probablemente la pestaña de su propietario está cerrada. Ves la última copia verificada, y Ephem busca otra dirección por su cuenta si el propietario <a href="#lookup">lo permite</a>. Activa <b>Avisarme cuando un canal o tablón que sigo vuelva a estar en línea</b>. Una primera lectura a través de Tor puede tardar hasta un minuto.</dd>
+      <dt>No se puede contactar con un contacto</dt><dd>Su Ephem tiene que estar abierto en modo Tor, con la sesión iniciada con la identidad que conoces, y tú también tienes que estar en sus contactos. Si solo tienes su tarjeta de contacto, sirve para la primera conexión hasta que caduque o la otra persona la restablezca.</dd>
+      <dt>Los enlaces se abren en Safari, no en la app instalada</dt><dd>iOS funciona así. Usa <b>⌗ Código</b> para escanear o pegar el código dentro de la app.</dd>
+      <dt>Olvidaste la frase de contraseña</dt><dd>No se puede recuperar; está diseñado así. Crea una identidad nueva y comparte tu nueva tarjeta de contacto.</dd>
+    </dl>
+  </section>
+
+  <section id="words">
+    <h2>11 · Palabras que se usan en Ephem</h2>
+    <dl>
+      <dt>Invitación / respuesta</dt><dd>Los dos códigos que inician un chat en modo directo; el modo Tor solo necesita la invitación.</dd>
+      <dt>Código de seguridad</dt><dd>Un número corto que muestran ambas pantallas. Si coinciden, no hay nadie en medio.</dd>
+      <dt>Archivo de clave</dt><dd>Tu identidad guardada y tus contactos, cifrados con tu frase de contraseña.</dd>
+      <dt>Tarjeta de contacto</dt><dd>Un enlace que permite que alguien te añada como contacto.</dd>
+      <dt>Dirección onion</dt><dd>Una dirección dentro de Tor (termina en <code>.onion</code>) que oculta dónde está la computadora.</dd>
+      <dt>Snowflake / puente</dt><dd>La forma en que Ephem llega a Tor desde una página web, a través de proxies voluntarios.</dd>
+      <dt>Espejo</dt><dd>Una copia de un canal o tablón servida por alguien que no es su propietario.</dd>
+      <dt>Prueba de trabajo</dt><dd>Un pequeño cálculo que cuesta cada publicación en un tablón, para mantener fuera el spam.</dd>
+      <dt>Trip</dt><dd>Una firma seudónima opcional en las publicaciones de los tablones.</dd>
+    </dl>
+  </section>
+
+  <p class="cta"><a class="start" href="app/">Abrir Ephem</a></p>
+</main>
+
+<footer>
+  <p><a href="./">Inicio</a> · <a href="https://github.com/darkcite/ephem">Código fuente en GitHub</a> · <a href="https://polyformproject.org/licenses/noncommercial/1.0.0">PolyForm Noncommercial 1.0.0</a> · Sin cookies, sin analíticas, sin solicitudes a terceros desde esta página.</p>
+</footer>
+</body>
+</html>

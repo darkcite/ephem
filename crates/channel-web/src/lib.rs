@@ -23,6 +23,7 @@
 mod boards;
 mod https;
 mod json;
+mod notice;
 mod pins;
 mod pkarr;
 mod relay;
@@ -37,7 +38,6 @@ use ephem_channel::gateway::{self, Hosted};
 use ephem_channel::page::Served;
 use ephem_channel::{Cid, ipns};
 use ephem_crypto::{Identity, keyfile};
-use ephem_mail as mail;
 use ephem_proto::wake;
 use ephem_tor::web::{Circuits, DataStream, Service, Snowflake, Tor, TorSlot, list, onion_address, sleep_ms, tor_log};
 use futures::{AsyncReadExt, AsyncWriteExt};
@@ -50,6 +50,9 @@ const PORT: u16 = 80;
 /// A request head or a whole reader fetch that takes longer fails.
 const REQUEST_TIMEOUT_MS: u32 = 30_000;
 const FETCH_TIMEOUT_MS: u32 = 90_000;
+/// So often the page is told that the vault's second copy cannot be reached, before that counts as
+/// "there is none".
+const COPY_TRIES: u8 = 3;
 /// How long a push service keeps a wake-up for a device that is off (§30).
 const WAKE_TTL_S: u32 = 3600;
 /// Rounds over the given addresses before a read fails.
@@ -113,6 +116,8 @@ struct State {
     /// A vault written by a newer app was seen (BW-3): this tab never publishes over it, even
     /// after a later 404 from the routing service.
     vault_newer: bool,
+    /// How often the vault's second copy could not be reached while the first one was missing.
+    copy_tries: u8,
     /// Boards hosted here (docs/BOARDS.md).
     boards: boards::Boards,
     /// pkarr relays (§33), the vault's last second copy there, and the owners' records seen.
@@ -538,17 +543,18 @@ impl ChannelApp {
 
     /// Tells the relays where channel or board `name` is: the owner's new record if it is hosted
     /// here; if it is mirrored here, the owner's own record again (seen by [`Self::find`] or [`Self::keep_where`]).
-    /// Resolves to that record (a mirror stores it), empty if there is none to send.
-    pub fn announce(&self, name: &str) -> Result<js_sys::Promise, JsValue> {
+    /// Resolves to that record (a mirror stores it), empty if there is none. `back`: the owner takes
+    /// it back. A mirror keeps such a record, but does not send it again: it is to expire.
+    pub fn announce(&self, name: &str, back: bool) -> Result<js_sys::Promise, JsValue> {
         let tor = self.tor()?;
         let name = Cid::parse(name).ok_or_else(|| err("not a channel name"))?;
         let (body, relays) = {
             let st = self.st.borrow();
-            (pkarr::announcement(&st, &name), st.relays.clone())
+            (pkarr::announcement(&st, &name, back), st.relays.clone())
         };
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let body = body.unwrap_or_default();
-            if !body.is_empty() {
+            if !body.is_empty() && (back || !pkarr::is_back(&name, &body)) {
                 pkarr::tell(&relays, &tor, &name, &body).await.map_err(err)?;
             }
             Ok(js_sys::Uint8Array::from(&body[..]).into())
@@ -560,6 +566,26 @@ impl ChannelApp {
         if let Some(name) = Cid::parse(name) {
             pkarr::keep(&mut self.st.borrow_mut(), &name, body);
         }
+    }
+
+    /// What makes channel or board `name`, hosted here, findable by searching (§36). `lines`: when
+    /// it was written (Unix seconds), its link, title and description. `undefined` if it is not hosted here.
+    pub fn notice(&self, name: &str, lines: &str, created_at: f64) -> Result<Option<notice::Notice>, JsValue> {
+        notice::write(&self.st.borrow(), name, lines, created_at as u64)
+    }
+
+    /// The events that take the announcement of `name` back.
+    pub fn notice_back(&self, name: &str, created_at: f64) -> Option<Vec<String>> {
+        let (mut seed, ..) = pkarr::owned(&self.st.borrow(), &Cid::parse(name)?)?;
+        let events = ephem_mail::notice::back(&seed, created_at as u64);
+        seed.fill(0);
+        Some(events?.map(|e| e.json).into())
+    }
+
+    /// Reads an announcement by Nostr key `author` (hex): `name`, when, link, title and description
+    /// on a line each; `undefined` unless channel or board `name` signed exactly this for `author`.
+    pub fn notice_read(&self, author: &str, content: &str) -> Option<String> {
+        notice::read(author, content)
     }
 
     /// Wakes a contact's device (§30): one POST to its push service through a Tor exit of its own.
@@ -579,48 +605,7 @@ impl ChannelApp {
         }))
     }
 
-    // ---- messages for a contact who is away, at Nostr relays (§34) ----
-
-    /// Seals `text` as the letter at chain key `k` (wiped): `[id, event, k of the next letter]`.
-    /// `replaces`: the number of the letter it replaces, or -1. `created_at`: what relays see.
-    pub fn mail_write(&self, k: &mut [u8], text: &str, at: u32, replaces: i32, created_at: f64) -> Result<js_sys::Array, JsValue> {
-        let k = mail::take(k, 0).ok_or_else(|| err("not a chain key"))?;
-        let mut nonce = [0u8; 12];
-        ephem_crypto::random(&mut nonce);
-        let letter = mail::Letter { at, replaces: u32::try_from(replaces).ok(), text: text.to_owned() };
-        let e = mail::write(&k, &letter, created_at as u64, &nonce).ok_or_else(|| err("too long for a letter"))?;
-        Ok(js_sys::Array::of3(&e.id.into(), &e.json.into(), &js_sys::Uint8Array::from(&mail::advance(&k, 1)[..]).into()))
-    }
-
-    /// The names (hex keys, comma-separated) under which the next `count` letters from chain key
-    /// `k` (wiped) are published.
-    pub fn mail_names(&self, k: &mut [u8], count: u32) -> Result<String, JsValue> {
-        let mut k = mail::take(k, 0).ok_or_else(|| err("not a chain key"))?;
-        let mut names = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            names.push(mail::name(&k).ok_or_else(|| err("not a chain key"))?);
-            k = mail::advance(&k, 1);
-        }
-        Ok(names.join(","))
-    }
-
-    /// Opens the letter `steps` after chain key `k` (wiped): `[at, replaces or -1, text]`, or
-    /// `undefined` if `content` is not that letter.
-    pub fn mail_open(&self, k: &mut [u8], steps: u32, content: &str) -> Option<js_sys::Array> {
-        let k = mail::take(k, steps)?;
-        let l = mail::open(&k, content)?;
-        Some(js_sys::Array::of3(&l.at.into(), &l.replaces.map_or(-1.0, f64::from).into(), &l.text.into()))
-    }
-
-    /// The chain key `steps` letters after `k` (wiped).
-    pub fn mail_advance(&self, k: &mut [u8], steps: u32) -> Option<Vec<u8>> {
-        Some(mail::take(k, steps)?.to_vec())
-    }
-
-    /// The event that has relays delete letter `id`, `steps` after chain key `k` (wiped).
-    pub fn mail_delete(&self, k: &mut [u8], steps: u32, id: &str, created_at: f64) -> Option<String> {
-        mail::delete(&*mail::take(k, steps)?, id, created_at as u64).map(|e| e.json)
-    }
+    // ---- Nostr relays (§34, §36) ----
 
     /// Says `messages` to the Nostr relay `host` through a Tor exit of its own and resolves to all
     /// it says until each has an answer. `extra_root`: the lab's stand-in.
@@ -713,8 +698,15 @@ impl ChannelApp {
             };
             if !enough {
                 match relays.get_vault(&tor, &sign, &key).await {
-                    Ok(Some(copy)) => read = Ok(Some(Ok(copy))),
-                    Err(e @ vault::VaultError::Newer(_)) => read = Ok(Some(Err(e))),
+                    Ok(copy) => read = Ok(Some(Ok(copy))),
+                    Err(pkarr::NoCopy::Newer(seq)) => read = Ok(Some(Err(vault::VaultError::Newer(seq)))),
+                    // "None" would let this tab publish its own over a list it could not read.
+                    Err(pkarr::NoCopy::Broken) if matches!(read, Ok(None)) => read = Err("only a part of the second copy could be read".into()),
+                    // Relays that are down for good must not keep a new identity from its first list.
+                    Err(pkarr::NoCopy::Unreachable) if matches!(read, Ok(None)) && st.borrow().copy_tries < COPY_TRIES => {
+                        st.borrow_mut().copy_tries += 1;
+                        read = Err("the second copy could not be reached".into());
+                    }
                     _ => {}
                 }
             }

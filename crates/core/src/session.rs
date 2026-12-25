@@ -1002,9 +1002,9 @@ impl Session {
     }
 
     /// A word from our page to the peer's: where our devices can be woken (WAKE, §30; empty: nowhere
-    /// any more), or how letters are left for us (MAIL, §34). To saved contacts only.
+    /// any more), how letters are left for us (MAIL, §34), or how we are called (RING, §35). To saved contacts only.
     pub fn send_note(&mut self, now_ms: u64, kind: u8, body: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
-        if !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_NOTE || !matches!(kind, rtype::WAKE | rtype::MAIL) {
+        if !self.connected() || !self.hello_rx || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_NOTE || !matches!(kind, rtype::WAKE | rtype::MAIL | rtype::RING) {
             return Err(ErrorCode::NotPermitted);
         }
         self.send_records(now_ms, sink, |b| frame::write_record(b, kind, rflags::IGNORABLE, body))
@@ -2095,7 +2095,7 @@ impl Session {
                     self.contact_onion = Some(rec.body.try_into().map_err(|_| Bad)?);
                     sink(Event::Onion);
                 }
-                rtype::WAKE | rtype::MAIL if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
+                rtype::WAKE | rtype::MAIL | rtype::RING if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
                     if rec.body.len() > MAX_NOTE {
                         return Err(Bad);
                     }

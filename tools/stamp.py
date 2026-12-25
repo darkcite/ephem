@@ -24,12 +24,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
 LANG_FILES = [f"lang/{f}" for f in sorted(os.listdir(os.path.join(APP, "lang")))]
-MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "call.js", "device.js", "wake.js", "mail.js", "sites.js", "where.js", "suggested.js", "links.js", "i18n.js", "ui.js", "perf.js", *LANG_FILES, "pkg/ephem.js", "pkg/ephem_tor.js"]
-TOR_MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "call.js", "device.js", "wake.js", "mail.js", "sites.js", "where.js", "suggested.js", "links.js", "i18n.js", "ui.js", "perf.js", *LANG_FILES, "pkg/ephem_tor.js"]
-HASHED = ["app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "call.js", "device.js", "wake.js", "mail.js", "sites.js", "where.js", "suggested.js", "links.js", "i18n.js", "pow-worker.js", "store-worker.js", "call-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest"]
+MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "call.js", "device.js", "wake.js", "chains.js", "mail.js", "ring.js", "sites.js", "where.js", "find.js", "suggested.js", "links.js", "i18n.js", "ui.js", "perf.js", *LANG_FILES, "pkg/ephem.js", "pkg/ephem_tor.js"]
+TOR_MODULES = ["app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "call.js", "device.js", "wake.js", "chains.js", "mail.js", "ring.js", "sites.js", "where.js", "find.js", "suggested.js", "links.js", "i18n.js", "ui.js", "perf.js", *LANG_FILES, "pkg/ephem_tor.js"]
+HASHED = ["app.css", "app.js", "slots.js", "bridges.js", "channels.js", "boards.js", "tunnel.js", "files.js", "voice.js", "call.js", "device.js", "wake.js", "chains.js", "mail.js", "ring.js", "sites.js", "where.js", "find.js", "suggested.js", "links.js", "i18n.js", "pow-worker.js", "store-worker.js", "call-worker.js", "ui.js", "perf.js", "pkg/ephem.js", "pkg/ephem_bg.wasm", "manifest.webmanifest"]
 TOR_FILES = ["tor.html", "pkg/ephem_tor.js", "pkg/ephem_tor_bg.wasm", "pkg/ephem_pow.wasm", "channel.html", "redirect.js"]
 # The Tor build's pages are precached with the direct app (security audit W-3: fetched on first
 # use, a tor.html of a later deploy pinned that deploy's app.js against this version's, and Tor
@@ -51,6 +53,9 @@ CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' '{importmap}'; 
 # is outside connect-src anyway; scripts stay hash-pinned). Channel readers without Tor reach
 # the public trustless gateway (§D.6.3) under the same rule.
 CONNECT = " https:"
+# The direct page also calls contacts through these relays (§35, app/ring.js), without Tor. The Tor
+# page must not be able to: a relay would see the address behind its identity.
+RELAYS = "".join(" " + r for r in re.findall(r"'(wss://[\w.-]+)'", open(os.path.join(APP, "ring.js"), encoding="utf-8").read()))
 # channel.html: a redirect, nothing else.
 REDIRECT = """<!doctype html>
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
@@ -141,7 +146,17 @@ def write(rel, text):
         f.write(text)
 
 
+def parse(rel):
+    """A script with a syntax error would leave the page at "starting" for ever, without a word."""
+    said = subprocess.run(["node", "--check", "--input-type=module"], input=read(rel), capture_output=True)
+    if said.returncode:
+        raise SystemExit(f"app/{rel}: " + said.stderr.decode()[:600])
+
+
 def main():
+    if shutil.which("node"):
+        for rel in sorted({f for f in HASHED + LANG_FILES + ["redirect.js", "wipe.js"] if f.endswith(".js")}):
+            parse(rel)
     tor_pkg = [f for f in TOR_FILES if f.startswith("pkg/")]
     hashes = {rel: sri(read(rel)) for rel in HASHED + LANG_FILES + tor_pkg + ["redirect.js", "wipe.js"]}
     with open(os.path.join(APP, "index.html"), encoding="utf-8") as f:
@@ -158,7 +173,7 @@ def main():
     cached = [f for f in PRECACHE if f not in ("./", "index.html", "tor.html", "channel.html")] + LANG_FILES + tor_pkg
     # index.html counts too (a change to it alone, e.g. a <meta>, must reach installed apps): its
     # stamped text with the build id still a placeholder, so stamping twice gives the same id.
-    direct = restamp(index, stamp_block(hashes, MODULES, "pkg/ephem_bg.wasm", CONNECT))
+    direct = restamp(index, stamp_block(hashes, MODULES, "pkg/ephem_bg.wasm", CONNECT + RELAYS))
     build = hashlib.sha256(("".join(sri(read(r)) for r in cached) + sri(direct.encode())).encode()).hexdigest()[:12]
     meta = f'<meta name="ephem-build" content="{build}">'
     write("index.html", direct.replace("{build}", meta, 1))

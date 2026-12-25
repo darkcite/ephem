@@ -11,6 +11,7 @@ import { check, finish, launch, openCode, PASS, problems, toChats, toHome, toSet
 import { T, connected, dumpLogs, nostrStandIn, record, serveTor, torContext, torReady, unexpected } from './tor_env.mjs';
 import { signInFile, signInSlot } from './ui_tor_lib.mjs';
 
+const EDITS = 17;
 const srv = await serveTor();
 const base = `http://127.0.0.1:${srv.address().port}/app`;
 const relay = await nostrStandIn({ awayMs: 3000, lookMs: 5000 });
@@ -114,14 +115,20 @@ try {
   await alice.fill('#t-msg', 'an edited one');
   await alice.click('#b-send');
   await posted(alice, 'an edited one');
-  await act(alice, 'an edited one', 'Edit');
-  await alice.fill('#t-msg', 'edited twice');
-  await alice.click('#b-send');
-  await posted(alice, 'edited twice');
+  // More in a row than are looked for past the last one read (WINDOW, app/mail.js).
+  for (let i = 2, was = 'an edited one'; i <= EDITS; i++) {
+    const text = i === EDITS ? 'edited twice' : `version ${i} of it`;
+    await act(alice, was, 'Edit');
+    await alice.fill('#t-msg', text);
+    await alice.click('#b-send');
+    await posted(alice, text);
+    was = text;
+  }
   await say(alice, 'a mistake');
   await posted(alice, 'a mistake');
   await act(alice, 'a mistake', 'Delete for everyone');
-  check('an edit and a deletion replace what was left', await until(() => letters().length === 7 && relay.kept.size === 4), `${letters().length} sent, ${relay.kept.size} kept`);
+  const sent = 2 + 1 + EDITS + 2;
+  check('every edit and the deletion are letters of their own; the earlier ones stay until he has read them, so he never looks into a gap', await until(() => letters().length === sent && relay.kept.size === sent), `${letters().length} sent, ${relay.kept.size} kept`);
   await alice.close();
 
   bob = await back(bctx, 'bob', 'Bob');

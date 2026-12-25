@@ -7,7 +7,7 @@ Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the brows
 - **Chats and rooms** (up to 16 people), up to 16 of them open at once in one tab: replies, edits, deletes, reactions, read receipts, self-destructing messages, photos (without their location and camera data), voice messages and files, straight from tab to tab.
 - **Direct mode** (`app/`): WebRTC DataChannel between the browsers, Noise KK with ML-KEM-768 (post-quantum hybrid); two codes, one each way, by QR or link; never a relay. Without a direct path the same chat goes on through Tor, if both people ask for it.
 - **Tor mode** (`app/tor.html`): the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats go onion service to onion service with Noise IK and ML-KEM-768, so nobody sees anyone's IP address. One code, no answer; saved contacts reconnect without a code. Optional Snowflake **bridge lines** for networks where the defaults are blocked.
-- **Contacts** can be called through Tor without a code, the list shows who is online, and messages to someone away wait in the open tab or, if both people turn it on, encrypted at public Nostr relays (reached through Tor, one-time keys).
+- **Contacts** can be called through Tor without a code, the list shows who is online, and messages to someone away wait in the open tab or, if both people turn it on, encrypted at public Nostr relays (reached through Tor, one-time keys). In direct mode, two contacts who both allow it call each other without sending codes.
 - **A second device of yours** (Tor mode) can take calls and messages while your phone sleeps, and the phone picks the chats up there. **Erase Ephem from this device** removes everything it stored, with one button.
 - **Five languages:** English, German, Spanish, French and Russian (`app/lang/`, checked by `tools/strings.py --check`).
 - **Contacts and contact cards** are kept only in an encrypted key file (Argon2id); several saved identities per device; identity transfer between devices (direct mode).
@@ -15,19 +15,19 @@ Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the brows
 - **Boards** (`docs/BOARDS.md`): 4chan-like, text only. Anyone with the link posts anonymously after a small proof of work (Equi-X, solved in Web Workers while typing); threads bump and fall off. The owner's tab hosts the board on its own onion and moderates (deletes with undo, mass delete, lock, sticky, bans of trips, trips-only, pre-moderation, blocked words, readers' reports), alone or with helpers it trusts; readers verify every post; mirrors keep it readable while the owner is away; Tor Browser reads plain pages. Marked ▦ in **Following** and **My channels**.
 
 - **Try it:** `https://darkcite.github.io/ephem/` (landing) → `/app/` (direct) or `/app/tor.html` (Tor)
-- **User guide:** [`guide.html`](guide.html) (`https://darkcite.github.io/ephem/guide.html`): how to use every part, and what each one protects
+- **User guide:** [`guide.html`](guide.html) (`https://darkcite.github.io/ephem/guide.html`), also in German, Spanish, French and Russian (`guide.<lang>.html`, checked by `tools/guides.py`): how to use every part, and what each one protects
 - **Design, spec, plan and checkpoint results:** [`docs/P2P-CHAT.md`](docs/P2P-CHAT.md)
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `index.html`, `guide.html`, `site.css` | Landing page and user guide |
+| `index.html`, `guide*.html`, `site.css` | Landing page and user guide |
 | `app/` | The web app: `index.html` (direct) and `tor.html` (Tor, generated), `app.js` (chats, shell), `channels.js` (Following, My channels), `boards.js` with `pow-worker.js` and `store-worker.js` (boards), `sites.js` (names from websites), `suggested.js` (what a newcomer is shown; empty until the owner picks), `where.js` (addresses in the public directory), `mail.js` (messages left at relays), `wake.js` (Web Push), `call.js` with `call-worker.js` (calls), `bridges.js`, `slots.js`, `ui.js`; `app/pkg/` is the built WASM (committed so GitHub Pages can serve it) |
 | `crates/proto` | `no_std`, allocation-free wire formats: codes, cards, SDP template, frames |
 | `crates/crypto` | Identity, Noise KK/IK with ML-KEM-768, ratchet, in-place transport cipher, SAS, key file, contacts |
 | `crates/pqsig` | ML-DSA-65 beside every Ed25519 signing key (`no_std`) |
-| `crates/mail` | Messages left at Nostr relays: the key chain, sealed letters, events |
+| `crates/mail` | What goes through Nostr relays: the key chain, sealed letters and calls, announcements with proof of work |
 | `crates/core` | Sans-IO session and room state machines (natively tested) |
 | `crates/snowflake` | Snowflake client (Turbotunnel, KCP, smux), sans-IO |
 | `crates/tor` | arti in the page over Snowflake, onion services, bridge lines |

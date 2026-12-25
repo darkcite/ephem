@@ -115,7 +115,7 @@ const MAX_ONIONS: usize = 1 + crate::channel::MAX_MIRRORS;
 /// Where a channel or board can be read now, signed by its owner with the key of its name:
 /// `1 ‖ onion key(32)…`, the owner's address first (what is not an address is left out). It
 /// vouches for no content: what is read there is verified like everything else, the post-quantum
-/// signature included (§31).
+/// signature included (§31). No address: the owner took the record back.
 pub fn sign_where(key: &SigningKey, timestamp_us: u64, onions: &[String]) -> Option<Vec<u8>> {
     let mut data = Vec::with_capacity(1 + 32 * MAX_ONIONS);
     data.push(WHERE);
@@ -125,11 +125,12 @@ pub fn sign_where(key: &SigningKey, timestamp_us: u64, onions: &[String]) -> Opt
     sign(key, timestamp_us, &data)
 }
 
-/// The addresses in a relay's body for the name with key `pk`, and when they were signed (µs).
+/// The addresses in a relay's body for the name with key `pk` (none: taken back), and when they
+/// were signed (µs).
 pub fn open_where(pk: &[u8; 32], body: &[u8]) -> Option<(u64, Vec<String>)> {
     let (ts, data) = open(pk, body)?;
     let (keys, []) = data.strip_prefix(&[WHERE])?.as_chunks::<32>() else { return None };
-    (!keys.is_empty() && keys.len() <= MAX_ONIONS).then(|| (ts, keys.iter().map(crate::onion::address).collect()))
+    (keys.len() <= MAX_ONIONS).then(|| (ts, keys.iter().map(crate::onion::address).collect()))
 }
 
 #[cfg(test)]
@@ -189,7 +190,7 @@ mod tests {
         let read = |onions: &[String]| open_where(&pk, &sign_where(&key(), NOW_US, onions).unwrap());
         assert_eq!(read(&all), Some((NOW_US, all.clone())));
         assert_eq!(read(&["example.com".into(), all[3].clone()]), Some((NOW_US, vec![all[3].clone()])));
-        assert_eq!(read(&[]), None, "no address");
+        assert_eq!(read(&[]), Some((NOW_US, vec![])), "taken back");
         for data in [&[1u8; 33 + 5][..], &[1; 1 + 32 * 10], &[2; 33]] {
             assert_eq!(open_where(&pk, &sign(&key(), NOW_US, data).unwrap()), None, "cut short, too many, a later format");
         }

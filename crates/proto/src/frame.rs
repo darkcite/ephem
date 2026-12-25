@@ -111,6 +111,8 @@ pub mod rtype {
     /// Letters for someone who is away (§34): opaque bytes of the page, at most `MAX_NOTE`. Only
     /// between saved contacts, 1:1. IGNORABLE.
     pub const MAIL: u8 = 0x17;
+    /// The key for calls without a code (§35): JSON, see `app/chains.js`.
+    pub const RING: u8 = 0x18;
     /// In-band ICE restart (§13 T1): `n_cand u8` + IceParams body.
     pub const SIGNAL_OFFER: u8 = 0x10;
     pub const SIGNAL_ANSWER: u8 = 0x11;

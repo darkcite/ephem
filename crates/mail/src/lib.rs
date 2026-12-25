@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-//! Messages left at Nostr relays for a contact who is away (docs/P2P-CHAT.md §34).
+//! What two contacts leave for each other at Nostr relays: messages for the one who is away
+//! (docs/P2P-CHAT.md §34), and calls without a code (§35).
 //!
 //! In a chat, each side hands the other a random 32-byte key: the start of a **chain** that only
 //! the two of them know. Letter `n` of a chain has a key of its own, and the chain moves on by a
@@ -23,8 +24,13 @@ use k256::schnorr::SigningKey;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
+pub mod notice;
+
 /// The event kind of a letter: a regular event (NIP-01: relays keep it), not used by any NIP.
 pub const KIND: u32 = 8437;
+/// The event kind of a call and its answer: ephemeral (NIP-01: relays pass it on and do not keep
+/// it), not used by any NIP.
+pub const KIND_RING: u32 = 28437;
 /// NIP-09: asks relays to delete an event.
 const KIND_DELETE: u32 = 5;
 /// How long relays are asked to keep a letter (NIP-40).
@@ -32,7 +38,7 @@ pub const KEEP_S: u64 = 14 * 24 * 3600;
 /// `version ‖ at u32 ‖ replaces u32 ‖ len u16`.
 const HEAD: usize = 11;
 const VERSION: u8 = 1;
-const NONCE: usize = 12;
+pub const NONCE: usize = 12;
 const TAG: usize = 16;
 /// A letter's size before sealing: relays see one of three sizes only.
 const SIZES: [usize; 3] = [512, 2048, HEAD + MAX_TEXT];
@@ -86,6 +92,21 @@ pub struct Event {
 /// Seals `letter` for the place at `k`. `created_at` and `random` come from the caller; the event
 /// expires [`KEEP_S`] later.
 pub fn write(k: &Chain, letter: &Letter, created_at: u64, random: &[u8; NONCE]) -> Option<Event> {
+    sealed(k, letter, KIND, &format!("[[\"expiration\",\"{}\"]]", created_at + KEEP_S), created_at, random)
+}
+
+/// A call at `k`, or the answer to one at its [`reply`] key: `text` for somebody who listens now.
+pub fn ring(k: &Chain, text: &str, created_at: u64, random: &[u8; NONCE]) -> Option<Event> {
+    let letter = Letter { at: created_at as u32, replaces: None, text: text.to_owned() };
+    sealed(k, &letter, KIND_RING, "[]", created_at, random)
+}
+
+/// The key for the answer to the call at `k`: used once, so it starts no chain.
+pub fn reply(k: &Chain) -> Zeroizing<Chain> {
+    derive(b"repl", k)
+}
+
+fn sealed(k: &Chain, letter: &Letter, kind: u32, tags: &str, created_at: u64, random: &[u8; NONCE]) -> Option<Event> {
     let need = HEAD + letter.text.len();
     let size = *SIZES.iter().find(|s| **s >= need)?;
     let sk = signer(k)?;
@@ -104,19 +125,19 @@ pub fn write(k: &Chain, letter: &Letter, created_at: u64, random: &[u8; NONCE]) 
     sealed.extend_from_slice(&tag);
     let mut text = [0u8; MAX_CONTENT];
     let n = b64url::encode(&sealed, &mut text).ok()?;
-    let tags = format!("[[\"expiration\",\"{}\"]]", created_at + KEEP_S);
-    Some(event(&sk, &author, KIND, created_at, &tags, core::str::from_utf8(&text[..n]).ok()?))
+    Some(event(&sk, &author, kind, created_at, tags, core::str::from_utf8(&text[..n]).ok()?))
 }
 
 /// Opens what an event of the letter at `k` carries; `None` if it is not that letter.
 pub fn open(k: &Chain, content: &str) -> Option<Letter> {
-    let author: [u8; 32] = signer(k)?.verifying_key().to_bytes().into();
     let mut buf = Zeroizing::new([0u8; MAX_CONTENT]);
     let n = b64url::decode(content.as_bytes(), &mut buf[..]).ok()?;
     let size = n.checked_sub(NONCE + TAG)?;
     if !SIZES.contains(&size) {
         return None;
     }
+    // The costly step, so only now: whoever sent this may have sent thousands.
+    let author: [u8; 32] = signer(k)?.verifying_key().to_bytes().into();
     // Opened in place.
     let (nonce, rest) = buf[..n].split_at_mut(NONCE);
     let (body, tag) = rest.split_at_mut(size);
@@ -145,7 +166,12 @@ pub fn delete(k: &Chain, id: &str, created_at: u64) -> Option<Event> {
 /// A signed NIP-01 event. `tags` is JSON, `content` needs no escapes.
 fn event(sk: &SigningKey, author: &[u8; 32], kind: u32, created_at: u64, tags: &str, content: &str) -> Event {
     let author = hex(author);
-    let id: [u8; 32] = Sha256::digest(format!("[0,\"{author}\",{created_at},{kind},{tags},\"{content}\"]")).into();
+    let id = Sha256::digest(format!("[0,\"{author}\",{created_at},{kind},{tags},\"{content}\"]")).into();
+    finish(sk, &author, id, kind, created_at, tags, content)
+}
+
+/// The event with `id`, signed. `author` is `sk`'s public key in hex.
+fn finish(sk: &SigningKey, author: &str, id: [u8; 32], kind: u32, created_at: u64, tags: &str, content: &str) -> Event {
     // No randomness of ours in the nonce (BIP 340 allows it): the key signs one letter and, at
     // most, its deletion.
     let sig = sk.sign_raw(&id, &[0; 32]).expect("signing with a valid key").to_bytes();
@@ -241,5 +267,17 @@ mod tests {
             signer(&K).unwrap().verifying_key().verify_raw(&id, &sig.as_slice().try_into().unwrap()).unwrap();
         }
         assert!(delete(&K, "\"]]", NOW).is_none());
+    }
+
+    #[test]
+    fn a_call_and_its_answer_have_names_and_keys_of_their_own() {
+        let call = ring(&K, "invite", NOW, &[1; NONCE]).unwrap();
+        assert!(call.json.contains("\"kind\":28437,\"tags\":[]"));
+        assert_eq!(open(&K, content(&call)), Some(letter("invite", None)));
+        let r = reply(&K);
+        assert!(name(&r) != name(&K) && name(&r) != name(&advance(&K, 1)));
+        let answer = ring(&r, "answer", NOW, &[2; NONCE]).unwrap();
+        assert_eq!(open(&r, content(&answer)), Some(letter("answer", None)));
+        assert_eq!(open(&K, content(&answer)), None);
     }
 }

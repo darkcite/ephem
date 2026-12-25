@@ -20,6 +20,18 @@ const GRACE_MS: u32 = 3_000;
 const COPY_EVERY_S: u64 = 20 * 60;
 const COPY_LEASE_S: u64 = COPY_EVERY_S + 5 * 60;
 
+/// Why there is no second copy of the vault to read.
+pub enum NoCopy {
+    /// The relays know none, or none is in use.
+    None,
+    /// No relay said whether there is one.
+    Unreachable,
+    /// There is one, but not all of it could be read.
+    Broken,
+    /// A newer app wrote it ([`vault::VaultError::Newer`]).
+    Newer(u64),
+}
+
 /// The relays in use: hosts, and the lab's root.
 #[derive(Clone, Default)]
 pub struct Relays {
@@ -90,23 +102,29 @@ impl Relays {
         futures::future::try_join_all(parts.iter().map(|(pk, body)| self.put(tor, pk, body))).await.map(|_| ())
     }
 
-    /// The vault from its second copy, its leases as they are by now; `None`: there is none.
-    pub async fn get_vault(&self, tor: &Tor, sign_seed: &[u8; 32], key: &[u8; 32]) -> Result<Option<(Vault, u64)>, vault::VaultError> {
+    /// The vault from its second copy, its leases as they are by now.
+    pub async fn get_vault(&self, tor: &Tor, sign_seed: &[u8; 32], key: &[u8; 32]) -> Result<(Vault, u64), NoCopy> {
+        if self.hosts.is_empty() {
+            return Err(NoCopy::None);
+        }
         let part = |i: usize| async move { self.get(tor, &vault::part_name(sign_seed, i), |b| vault::part(sign_seed, i, b).map(|p| (p.timestamp_us, p))).await };
-        let fail = |e: String| {
+        let fail = |e: String, why: NoCopy| {
             tracing::info!("vault copy: {e}");
-            vault::VaultError::Invalid
+            why
         };
-        let Some((ts, first, _)) = part(0).await.map_err(fail)? else { return Ok(None) };
-        let rest = futures::future::try_join_all((1..first.count).map(part)).await.map_err(fail)?;
+        let (ts, first, _) = part(0).await.map_err(|e| fail(e, NoCopy::Unreachable))?.ok_or(NoCopy::None)?;
+        let rest = futures::future::try_join_all((1..first.count).map(part)).await.map_err(|e| fail(e, NoCopy::Broken))?;
         let mut parts: Vec<Part> = Vec::with_capacity(first.count);
         parts.push(first);
         parts.extend(rest.into_iter().flatten().map(|(_, p, _)| p));
-        let (mut v, seq) = vault::join(key, &parts)?;
+        let (mut v, seq) = vault::join(key, &parts).map_err(|e| match e {
+            vault::VaultError::Newer(seq) => NoCopy::Newer(seq),
+            e => fail(format!("{e:?}"), NoCopy::Broken),
+        })?;
         let until = ts / 1_000_000 + COPY_LEASE_S;
         v.lease.until = v.lease.until.max(until);
         v.boards.iter_mut().for_each(|b| b.lease.until = b.lease.until.max(until));
-        Ok(Some((v, seq)))
+        Ok((v, seq))
     }
 }
 
@@ -141,27 +159,20 @@ fn timeless(v: &Vault) -> Vault {
 /// hours, and only the owner can sign one.
 pub type Seen = Vec<(Cid, Vec<u8>)>;
 
-/// The record that says where `name` is: a new one if it is hosted here, the owner's last if it is
-/// mirrored here.
-pub fn announcement(st: &State, name: &Cid) -> Option<Vec<u8>> {
+/// The record that says where `name` is: a new one if it is hosted here (`back`: one that takes the
+/// earlier ones back), the owner's last if it is mirrored here.
+pub fn announcement(st: &State, name: &Cid, back: bool) -> Option<Vec<u8>> {
     let sign = |mut seed: [u8; 32], host: String, mirrors: &[String]| {
         let key = ed25519_dalek::SigningKey::from_bytes(&seed);
         seed.fill(0);
         let mut onions = Vec::with_capacity(1 + mirrors.len());
-        onions.push(host);
-        onions.extend_from_slice(mirrors);
+        if !back {
+            onions.push(host);
+            onions.extend_from_slice(mirrors);
+        }
         pkarr::sign_where(&key, now_s() * 1_000_000, &onions)
     };
-    if let (Some(o), Some(id)) = (st.own.iter().find(|o| o.hosted.borrow().name == *name), st.id.as_ref()) {
-        let (seed, mut host) = id.channel_seeds(o.index);
-        let address = onion::address(&ephem_crypto::Identity::onion_pk_of(&host));
-        host.fill(0);
-        return sign(seed, address, &o.ch.manifest.mirrors);
-    }
-    if let (Some((index, host, mirrors)), Some(id)) = (st.boards.whereabouts(name), st.id.as_ref()) {
-        let mut seeds = id.board_seeds(index);
-        let seed = seeds[0];
-        seeds.iter_mut().for_each(|s| s.fill(0));
+    if let Some((seed, host, mirrors)) = owned(st, name) {
         return sign(seed, host, &mirrors);
     }
     st.seen.iter().find(|(n, _)| n == name).map(|(_, b)| b.clone())
@@ -178,6 +189,27 @@ pub fn keep(st: &mut State, name: &Cid, body: &[u8]) -> Option<(u64, Vec<String>
         None => st.seen.push((name.clone(), body.to_vec())),
     }
     Some((ts / 1000, onions))
+}
+
+/// The signing seed, address and mirrors of channel or board `name`, if it is hosted here.
+pub fn owned(st: &State, name: &Cid) -> Option<([u8; 32], String, Vec<String>)> {
+    let id = st.id.as_ref()?;
+    if let Some(o) = st.own.iter().find(|o| o.hosted.borrow().name == *name) {
+        let (seed, mut host) = id.channel_seeds(o.index);
+        let address = onion::address(&ephem_crypto::Identity::onion_pk_of(&host));
+        host.fill(0);
+        return Some((seed, address, o.ch.manifest.mirrors.clone()));
+    }
+    let (index, host, mirrors) = st.boards.whereabouts(name)?;
+    let mut seeds = id.board_seeds(index);
+    let seed = seeds[0];
+    seeds.iter_mut().for_each(|s| s.fill(0));
+    Some((seed, host, mirrors))
+}
+
+/// Whether record `body` of `name` takes the earlier ones back: nobody sends that one again.
+pub fn is_back(name: &Cid, body: &[u8]) -> bool {
+    name.ed25519_key().and_then(|pk| pkarr::open_where(&pk, body)).is_some_and(|(_, o)| o.is_empty())
 }
 
 /// Asks the relays where `name` is.

@@ -17,6 +17,7 @@ import { L, Ln } from './i18n.js';
 import { linkTo } from './links.js';
 import * as channels from './channels.js';
 import * as where from './where.js';
+import * as find from './find.js';
 import { avatar, rowButton, metaOf, workerUrl } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -46,7 +47,9 @@ let newOpen = false;                 // the catalog's "New thread" box is open
 let refreshTimer = 0;
 let ownTimer = 0;
 let ownHover = false;                // the pointer is over the owner view: no re-render under it
-let ramPrefs = { m: [], i: [], h: [], w: [] }; // a temporary identity's mirrors and opt-ins (IPFS, addresses)
+/** The board settings `p` with every list there (what they hold: rememberMirror, find.js, where.js). */
+const lists = (p) => Object.fromEntries(['m', 'i', 'h', 'w', 'f'].map((k) => [k, Array.isArray(p[k]) ? p[k] : []]));
+let ramPrefs = lists({}); // a temporary identity's mirrors and opt-ins (IPFS, addresses)
 const ramSeeds = new Map();          // board name → mirror seed (temporary identity, this tab)
 const tripWarned = new Set();        // boards where the trip warning was accepted (this tab)
 
@@ -73,6 +76,13 @@ export function init(c) {
     mirrored: () => [...channels.mirroredChannels(), ...prefs().m.map((m) => m.n)],
     stored: channels.whereKept,
     store: channels.keepWhere,
+  });
+  find.init({
+    ch: channels.engineNow,
+    ready: channels.torIsUpNow,
+    list: () => prefs().f,
+    save: (f) => savePrefs({ ...prefs(), f }),
+    mine: () => [...channels.ownLinks(), ...ownLinks()].map((l) => ({ ...l, link: linkTo(l) })),
   });
   // Earlier versions kept board data in localStorage (catalogs, mirror keys, lists): gone.
   try {
@@ -133,7 +143,7 @@ const linkFor = (n, onion, mirrors, q) => linkTo({ board: true, n, o: [onion, ..
 /** The boards hosted here as links, for their owner's website (sites.js). */
 export const ownLinks = () => owned.filter((o) => o.onion && !o.away).map((o) => {
   const v = JSON.parse(boards.owner_view(o.i, []));
-  return { board: true, n: v.name, o: [o.onion, ...v.mirrors], q: v.q, t: v.title };
+  return { board: true, n: v.name, o: [o.onion, ...v.mirrors], q: v.q, t: v.title, a: v.about };
 });
 
 /** A board link (`#B=<name>&o=<onion>[&m=<mirror>,…][&q=<key>]`): the reader, in the Following tab. */
@@ -500,6 +510,7 @@ function renderOwn() {
   if (document.activeElement !== $('bo-see')) $('bo-see').value = v.see_also.join(', ');
   $('bo-ipfs').checked = ipfsOn(v.name);
   $('bo-where').checked = where.on(v.name);
+  $('bo-find').checked = find.on(v.name);
   const bans = JSON.parse(boards.bans(i));
   $('bo-bans-box').hidden = !bans.length;
   $('bo-bans').replaceChildren(...bans.map((b) => {
@@ -1064,7 +1075,7 @@ function prefs() {
   if (!kept()) return ramPrefs;
   let p = {};
   try { p = JSON.parse(ctx.app.section(TLV_BOARDS) || '{}'); } catch { /* unreadable: start over */ }
-  return { m: Array.isArray(p.m) ? p.m : [], i: Array.isArray(p.i) ? p.i : [], h: Array.isArray(p.h) ? p.h : [], w: Array.isArray(p.w) ? p.w : [] };
+  return lists(p);
 }
 
 async function savePrefs(p) {
@@ -1362,6 +1373,7 @@ function wire() {
   $('b-bo-filters').onclick = () => act(() => boards.set_filters(current.own, $('bo-filters').value, $('bo-filters-hold').checked));
   $('bd-help').onchange = setHelping;
   $('bo-where').onchange = () => where.set(boards.name(current.own), $('bo-where').checked);
+  $('bo-find').onchange = () => find.set(boards.name(current.own), $('bo-find').checked);
   $('bo-ipfs').onchange = () => setIpfs(owned.find((o) => o.i === current?.own)?.name, $('bo-ipfs').checked);
   $('bd-mirror-ipfs').onchange = () => setIpfs(current?.read, $('bd-mirror-ipfs').checked);
   $('bd-sort').onchange = () => { const v = views.get(current?.read); if (v) renderBoard(v); };

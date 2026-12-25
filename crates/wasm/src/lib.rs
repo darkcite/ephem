@@ -19,6 +19,7 @@
 //! **Re-entrancy rule for JS:** an `ephemEvent` handler must not call back into `App`
 //! synchronously (it may update the DOM; anything else goes through `queueMicrotask`).
 
+mod mail;
 mod qr;
 mod room;
 mod rtc;
@@ -159,6 +160,8 @@ pub mod ev {
     /// About letters for someone who is away (§34); bytes = what the peer's page wrote. Not checked
     /// for being a contact.
     pub const MAIL: u32 = 39;
+    /// About calls without a code (§35), like MAIL.
+    pub const RING: u32 = 40;
 }
 
 /// Byte offsets inside the meta block.
@@ -229,11 +232,12 @@ struct Saved {
 }
 
 impl Saved {
-    /// The other sections of a key file that leaves this device: without the keys of letters
-    /// (§34), which two devices must not both use, and which a lost file must not give away.
+    /// The other sections of a key file that leaves this device: without the keys of letters and
+    /// calls (§34, §35), which two devices must not both use, and which a lost file must not give away.
     fn portable(&self) -> Zeroizing<Vec<u8>> {
         let mut o = self.others.clone();
         contacts::set_section(&mut o, contacts::TLV_MAIL, &[]);
+        contacts::set_section(&mut o, contacts::TLV_RING, &[]);
         o
     }
 }
@@ -694,7 +698,15 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
         Event::SlowPath => emit(ev::NO_PATH, 0.0, &[]),
         // Handled once the borrow ends (`swap_onions`).
         Event::Device(_) => {}
-        Event::Note(kind, b) => emit(if kind == rtype::MAIL { ev::MAIL } else { ev::WAKE }, 0.0, b),
+        Event::Note(kind, b) => emit(
+            match kind {
+                rtype::MAIL => ev::MAIL,
+                rtype::RING => ev::RING,
+                _ => ev::WAKE,
+            },
+            0.0,
+            b,
+        ),
         // Never over Tor: a call shows both addresses.
         Event::Call(b) => {
             if o.rtc.is_some() {
@@ -770,7 +782,7 @@ fn contact_err(e: ContactError) -> ErrorCode {
 
 /// The key-file sections the page may read and write (`App::section`).
 fn settings_section(t: u8) -> bool {
-    matches!(t, contacts::TLV_TOR_BRIDGES | contacts::TLV_FOLLOWS | contacts::TLV_BOARDS | contacts::TLV_WAKE | contacts::TLV_MAIL)
+    matches!(t, contacts::TLV_TOR_BRIDGES | contacts::TLV_FOLLOWS | contacts::TLV_BOARDS | contacts::TLV_WAKE | contacts::TLV_MAIL | contacts::TLV_RING)
 }
 
 #[inline]

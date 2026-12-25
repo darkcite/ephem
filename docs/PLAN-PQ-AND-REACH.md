@@ -93,7 +93,7 @@ What stops people from reaching each other today, in order of how often it bites
 |---|---|---|
 | D-1 | **Directory channels**: a channel whose posts are links to channels and boards, shown as a list with Follow buttons. Anyone can run one; Ephem opens with a few suggested ones | ✅ **Built** (§27.1, §27.2). Uses only what exists. No central list: users choose whose directory they trust. The suggestions are empty until the owner picks them |
 | D-2 | **Names from your own website**: `ephem:example.com` reads `https://example.com/.well-known/ephem.json` through Tor | ✅ **Built** (§27.3). A static file, no server code. The website's owner vouches for the link |
-| D-3 | **Announcements on Nostr relays**, opt-in per channel or board | Search across relays. Brings spam: show only entries that a followed directory vouches for, or that carry proof of work |
+| D-3 | **Announcements on Nostr relays**, opt-in per channel or board | ✅ **Built** (P2P-CHAT §36). What a followed channel recommends comes first; the rest needs proof of work and is behind a button |
 
 ## 4. Decisions needed
 

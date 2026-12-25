@@ -1387,6 +1387,7 @@ dependencies = [
  "ephem-channel-web",
  "ephem-core",
  "ephem-crypto",
+ "ephem-mail",
  "ephem-proto",
  "ephem-tor",
  "futures",

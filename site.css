@@ -53,7 +53,8 @@ footer { color: var(--dim); font-size: 12px; text-align: center; padding-top: 12
 .guide section li { margin: 4px 0; }
 .guide b { color: var(--fg); font-weight: 600; }
 .guide code { color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
-.toc ol { columns: 2 260px; margin: 0; padding-left: 22px; }
+.toc { margin-bottom: 16px; }
+.toc ol { columns: 2 260px; margin: 0; padding-left: 28px; }
 .toc li { margin: 2px 0; break-inside: avoid; }
 .toc li::marker { color: var(--acc); }
 .note { border-left: 2px solid var(--acc); padding-left: 10px; }
@@ -76,4 +77,9 @@ footer { color: var(--dim); font-size: 12px; text-align: center; padding-top: 12
   .guide td { display: block; border-top: 0; padding: 2px 8px; }
   .guide td:nth-child(2)::before { content: "Direct: "; color: var(--fg); }
   .guide td:nth-child(3)::before { content: "Tor: "; color: var(--fg); }
+  .guide:lang(de) td:nth-child(2)::before { content: "Direkt: "; }
+  .guide:lang(es) td:nth-child(2)::before { content: "Directo: "; }
+  .guide:lang(fr) td:nth-child(2)::before { content: "Direct : "; }
+  .guide:lang(fr) td:nth-child(3)::before { content: "Tor : "; }
+  .guide:lang(ru) td:nth-child(2)::before { content: "Прямой: "; }
 }

@@ -167,6 +167,9 @@ def check(code, keys):
             bad.append(f"values or elements: {k}")
         elif k[:1].isspace() != t[:1].isspace() or k[-1:].isspace() != t[-1:].isspace():
             bad.append(f"space at the ends: {k!r}")
+        # A question whose translation asks nothing is most likely another text's translation.
+        if k.split("|")[-1].count("?") != (t[-1] if isinstance(t, list) else t).count("?"):
+            bad.append(f"question: {k}")
     return bad
 
 

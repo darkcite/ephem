@@ -688,6 +688,7 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x15 | PROOF | ML-DSA-65 public key [1952], signature [3309], with `rflags` IGNORABLE: in the first frame, right after HELLO (§31.2) |
 | 0x16 | CALL | JSON, at most 12 KiB: sets up a call. Direct 1:1 chats, to peers with `caps` bit 11 only (§32) |
 | 0x17 | MAIL | JSON, at most 4096 bytes, with `rflags` IGNORABLE: the key for letters to the sender's device, or the letters that are also in this chat. 1:1 chats, to a saved contact only (§34) |
+| 0x18 | RING | JSON like MAIL's `{d, k}`: the key for calls to the sender's device (§35). 1:1 chats in direct mode, to a saved contact only |
 | 0x50 | FILE_GET | `chat_seq u64`, `off u32`, `len u32` (≤ 512 KiB): receiver → sender, send this part of the file. `len` 0 = I have all of it (§11.8) | Files |
 | 0x51 | FILE_DATA | `chat_seq u64`, `off u32`, then up to 16 000 B of content | Files |
 | 0x52 | FILE_GONE | `chat_seq u64`: the sender does not have it any more | Files |
@@ -1025,7 +1026,7 @@ img-src 'self' data: blob:; connect-src 'self' https:; worker-src 'self';
 manifest-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'
 ```
 
-- `connect-src 'self' https:` (v1.2, decision D5): a page fetches only a Snowflake broker (Tor mode, and the direct page's channel tabs, which load the Tor build) and, on request, a public IPFS gateway; the broker may be the user's own (bridge lines, Appendix F.2). WebRTC, which carries chats and Snowflake proxies, is outside `connect-src` anyway (below), so a stricter list protected little; `script-src` stays hash-pinned with no inline scripts, which is the real barrier.
+- `connect-src 'self' https:` (v1.2, decision D5; the direct page also names the four `wss://` relays of §35): a page fetches only a Snowflake broker (Tor mode, and the direct page's channel tabs, which load the Tor build) and, on request, a public IPFS gateway; the broker may be the user's own (bridge lines, Appendix F.2). WebRTC, which carries chats and Snowflake proxies, is outside `connect-src` anyway (below), so a stricter list protected little; `script-src` stays hash-pinned with no inline scripts, which is the real barrier.
 - **Limit:** browsers do not reliably enforce the CSP `webrtc` directive, so peer connections cannot be restricted by CSP.
 
 ### 17.4 Mobile lifecycle
@@ -1076,9 +1077,10 @@ English, German, Spanish, French and Russian. The app starts in the first of the
 
 - **The English text is the key.** `app/i18n.js` gives `L('text')`, ``L`text ${value}` `` and `Ln(n, 'one', 'many')`; the page itself (`index.html`) is translated once, at the start. A text with elements in it is one key with numbered places (`Tap <0>Update</0>`), so each language orders its words freely while the elements keep their ids and state. No HTML is ever parsed from a translation.
 - `app/lang/<code>.js` holds one language. It is pinned by hash like every module, downloaded only by those who use it, and then kept by the service worker, offline too. If it is missing, the app starts in English: a language is never a reason not to start.
-- `python3 tools/strings.py --check` fails on a text that a language lacks or no longer needs, on lost values or elements, on a wrong number of plural forms, and on a new text in the scripts that is not wrapped. `--keys <code>` lists what is missing. `checks/e2e_lang.mjs` runs the app in each language.
+- `python3 tools/strings.py --check` fails on a text that a language lacks or no longer needs, on lost values or elements, on a question that is none in the other language, on a wrong number of plural forms, and on a new text in the scripts that is not wrapped. `--keys <code>` lists what is missing. `checks/e2e_lang.mjs` runs the app in each language.
 - **To add a language:** `LANGS` in `i18n.js`, `FORMS` in `strings.py`, one file in `app/lang/`.
-- **Stays English:** the user guide, this spec, the landing page, `wipe.html` (it runs nothing but `wipe.js`), the technical details for bug reports, and the reasons that Tor or the browser give for an error. Messages, names, posts and titles are never translated.
+- **The user guide** is one page per language (`guide.html`, `guide.<code>.html`), and the app links to its own. `python3 tools/guides.py` fails if a translation lacks an element, a link or an anchor of the English one, or names a button otherwise than the app does.
+- **Stays English:** this spec, the landing page, `wipe.html` (it runs nothing but `wipe.js`), the technical details for bug reports, and the reasons that Tor or the browser give for an error. Messages, names, posts and titles are never translated.
 - The translations were made by an AI model and have not been reviewed by native speakers. In case of doubt the English text counts.
 
 ## 18. Diagnostics UI
@@ -1812,7 +1814,7 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 ### 33.2 Where a channel or board is (the owner's choice, off by default)
 
 - **Owner:** **Let followers look up its addresses in a public directory** in the channel's or board's settings. Data: `1 ‖ onion keys`, the owner's address first, then the mirrors the owner signed. It is signed with the channel's or board's own key, so the name in the link is the name of the record. Sent hourly, and at once when the mirror list changes. The choice is kept with the board settings in the key file (section 0x07, list `w`).
-- **Off by default, because the directory is public:** whoever watches it can see that this name exists and which addresses it has. Nothing in it names the owner. Turned off, nothing more is sent, and the last record expires.
+- **Off by default, because the directory is public:** whoever watches it can see that this name exists and which addresses it has. Nothing in it names the owner. Turned off, the owner sends one newer record without any address: mirrors keep that one and send nothing any more, and it expires. Until a mirror has seen it, it may still send the earlier one.
 - **Reader, by itself:** when the known addresses have not answered for 30 s, or a link names none, it looks the name up (at most every 10 minutes) and reads at the addresses found too. The first answer counts. What is read is verified as always (§D.6, §31), so a wrong address can only fail.
 - **Mirrors keep the record alive.** They cannot sign one, so they send the owner's own again, unchanged, every hour, and keep it for their next visit. So a link still works after its owner has gone offline, as long as a mirror the owner signed is there.
 
@@ -1841,14 +1843,15 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 - In each chat, each side sends the other a **random 32-byte key** in record MAIL (0x17), inside the chat's encryption, so it is post-quantum (§10.1). It starts a **chain** for one direction, from one device to one device.
 - `K(n+1) = H("next", K(n))`, seal key `H("seal", K(n))`, signing key `H("sign", K(n))`, with `H(label, k) = SHA-256("ephem/mail/1" ‖ label ‖ k)`.
 - The writer drops `K(n)` when letter `n` is written, before it is sent. The reader drops it when the letter is shown. **A device taken later opens no earlier letter.** A key taken *before* a letter is read opens that letter and the later ones of its chain; the next chat starts a new chain.
-- A chain takes letters for 45 days after its chat and is read for 14 days more, or for 14 days after a newer one replaced it. At most 4 devices per contact and 8 KiB in all; the oldest go first.
+- A chain takes letters for 45 days after its chat and is read for 14 days more, or for 14 days after a newer one replaced it. A new one is given in every chat, and again in the same chat once the last one was used. At most 4 devices per contact, 8 replaced chains and 12 KiB in all. When that is full, unused and replaced ones go first; a working chain never makes room, the new contact gets no key instead.
+- **No key is used or given away before the change is on the disk.** If it cannot be saved, no letter is written: after a reload the same key would seal a second text.
 
 ### 34.2 A letter
 
 - One Nostr event (NIP-01): kind **8437** (a regular event, in no public list of kinds), signed with the letter's own secp256k1 key (BIP 340), one tag `expiration` 14 days later (NIP-40). To anyone else each letter comes from a different stranger.
 - `content` = base64url of `nonce 12 ‖ ChaCha20-Poly1305 ‖ tag`, authenticated with the event's public key. Inside: `version 1 ‖ time u32 ‖ replaces u32 ‖ length u16 ‖ text`, filled up to 512, 2048 or 4107 bytes.
 - `created_at` is up to an hour early, at random.
-- `replaces` names the first letter of the same message: this one is an edit, or without text a deletion. The one before it is deleted at the relays.
+- `replaces` names the first letter of the same message: this one is an edit, or without text a deletion. The earlier ones stay at the relays until the reader has them all: with more than 16 gone in a row the reader would look into a gap and miss what follows.
 - The seal proves the writer, since nobody else has the chain. So the reader does not check the event's signature: a relay that alters anything makes the letter fail to open.
 
 ### 34.3 Leaving, finding, deleting
@@ -1857,14 +1860,16 @@ A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody 
 - **Leaving:** after 20 s without the contact. If the contact closed Ephem, the chat ended with a goodbye: one taps **Connect** and writes in the new one. The message is marked 📮 once a relay has it (one's other device, §7.7, still shows 🕓).
 - **Finding:** at sign-in and every 5 minutes, one question for the next 16 names of every chain, filled up with random names to a multiple of 64. The letters show as "2 messages left for you" at the contact; **Read now** opens the chat. They stay at the relays until then, so closing the tab before reading loses nothing.
 - **Deleting:** once shown, or once the message arrived in the chat itself, whoever noticed asks the relays to delete it (NIP-09; both sides have the key to sign that).
-- **Not twice:** when the chat comes up after all, the writer names the letters whose messages it also sends there (`l` in MAIL), and the reader drops them.
-- MAIL is JSON, at most 4096 bytes: `{d: device, k: key}` (without `k`: no letters, please) or `{l: [starts of event ids]}`.
+- **Not twice:** when the chat comes up after all, the writer names the letters whose messages it also sends there (`{l, s: 1}`), and the reader hides them while that chat lasts. Once the messages have arrived it says so (`{l}`), and the reader passes over them for good. Only letters of the contact who names them are affected.
+- **A deletion a relay did not confirm** is asked for again until it does, for each relay by itself.
+- MAIL is JSON, at most 4096 bytes: `{d: device, k: key}` (without `k`: no letters, please) or `{l: [starts of event ids]}`, with `s: 1` for messages still on their way.
 
 ### 34.4 What the relays see, and what can go wrong
 
 | They see | They do not see |
 |---|---|
 | That a Tor user left something of one of three sizes, and when | Who, for whom, or what |
+| That letters left over one connection come from one writer |  |
 | That a Tor user asked for a set of names, and which letters matched. **Asked again, the same names show that it is the same reader**, until the chain moves on | Whose names they are, or how many contacts there are (only a rough upper limit) |
 
 - They can lose, refuse or keep letters longer than asked. The reader is told when a letter of a chain is missing. Several relays make loss less likely; nothing makes it impossible.
@@ -1882,6 +1887,71 @@ Section 0x0A of the key file **as stored on this device**. The file one download
 - `cargo test -p ephem-mail`: letters open only in their place, sizes, the chain, ids and signatures.
 - `checks/tor-lab/e2e_tor_mail.mjs`, with a stand-in relay that checks ids and BIP 340 signatures with code of its own, and a second relay that is down.
 - **Not tested:** whether the four relays take connections from Tor exits. On 2026-12-25 `nos.lol`, `relay.primal.net` and `nostr.mom` took a random letter of ours from the build container (directly, not over Tor), gave it back and took its deletion; `relay.damus.io` answered 503. **Settings** shows how many answered at the last look.
+
+## 35. Calling a contact without codes in direct mode (built 2026-12-25, off by default)
+
+A direct chat needs an invite and an answer (§7), carried by hand. Two saved contacts who both turn this on let public Nostr relays carry them. It opens an ordinary direct chat (§8–§12): only the way of the two codes is new.
+
+### 35.1 Keys
+
+As for letters (§34.1, the same code: `app/chains.js`, `crates/mail`), but of their own: swapped in record RING (0x18), kept in section 0x0B of this device's copy of the key file, never in the file one downloads. They are swapped **only in chats in direct mode** and used only there. The two have then seen each other's address anyway, and no relay can tie an identity used through Tor to an address.
+
+### 35.2 A call
+
+- **Listening:** while Ephem is open in direct mode and some contact has a key of ours, it stays connected to `nos.lol`, `relay.primal.net`, `nostr.mom` and `offchain.pub` with the browser's own WebSocket. It asks for **every** event of kind **28437** (ephemeral: relays pass it on and keep nothing) and picks out its own by comparing names, up to 32 ahead on each chain. It asks each relay again every minute: one that does not answer, or says CLOSED, is connected to anew, later each time. The setting shows how many relays confirmed the request.
+- **Calling:** `{c: invite}`, sealed like a letter with the next key of each chain the contact's devices gave, to the first two relays. It rings there for 45 s.
+- **Answering:** `{c: answer}`, or `{no: 1}` for Decline, sealed with `H("repl", K(n))`, a key of its own used once, to the other two relays. Then the chat connects as always.
+- `{x: 1}` ends the ringing: the caller hung up, or another device answered or declined.
+- **A device that never answers** is no longer called after 30 events, because it would not find the next one. The contact's page says so; a chat with that device brings a new key.
+- **While a chat with the caller is open** it rings all the same: theirs may be gone, or they call from another device.
+- **Nobody answers, or no relay is reached:** the caller sees the code and can send it by hand. A late answer still counts.
+- **Both call at once:** the call with the code that sorts first goes on; the other side drops its own and answers by itself.
+- **Who it is:** the invite can only come from somebody with the contact's chain, and once connected the peer's whole key must be the contact's. Otherwise the chat is closed at once. The safety code and the post-quantum pin (§31) work as in every chat.
+
+### 35.3 What the relays see
+
+| They see | They do not see |
+|---|---|
+| The IP address of everyone who has this on, while Ephem is open, and that they use it (nobody else asks for this kind) | Who their contacts are: nobody asks for a name |
+| That an address sent a call, or an answer, of about 700 bytes to 2.8 KB, and when | For whom. **Calls and answers go to different relays**, so one relay sees one end of a call only. All of them together, or somebody who watches the network, could match the times |
+
+- They can lose or delay a call. A call sent again by a relay does not ring: its key is gone.
+- Whoever floods the kind costs each listener traffic: a relay that sends more than 4 MiB in 10 minutes is left alone for half an hour. **7 KB/s at all four relays is enough to stop calls for everyone** for as long as it goes on, unless the relays themselves limit it. The setting then shows fewer relays, and the caller gets the code to send by hand.
+- The page's CSP names the four relays on the direct page only: the Tor page cannot reach them.
+
+### 35.4 Tests
+
+`checks/e2e_ring.mjs`, with stand-ins for the four relays that check ids and signatures: calls both ways, decline, hanging up (also before a relay confirmed the call), no answer, both at once, relays down or refusing, a call after the caller's tab was lost, a contact removed and put back, events sent again, a reload, what each relay is told. On 2026-12-25 the four real relays passed random events of this kind on to listeners, asked from the build container. **Not tested:** a call through the real relays between two people.
+
+---
+
+## 36. Searching channels and boards (built 2026-12-25)
+
+What a channel recommends (§27.1) is found by whoever follows it. Search also finds what nobody recommended to you yet, if its owner wants that.
+
+### 36.1 The announcement (the owner's choice, off by default)
+
+- **Let anyone find it by searching** in the channel's or board's settings. Through Tor, Ephem sends one Nostr event of kind **18437** to the relays of §34.3. The kind is replaceable: a relay keeps only the newest. It is sent again every week and when title, description or link change; relays are asked to keep it for 30 days. Only the device that hosts the channel or board does this. The choice is kept in the key file (section 0x07, list `f`).
+- `content` = base64url of `signature 64 ‖ the channel's Ed25519 key 32 ‖ text`. The text is four lines: Unix time, link, title, the first 200 characters of the description. The signature covers `"ephem/notice/1" ‖ the event's public key ‖ text`: nobody can announce somebody else's channel in other words, or publish a copy under another key.
+- The event's own key is `SHA-256("ephem/notice/key/1" ‖ the channel's seed)`, so every device of the owner can replace it, and different channels of one owner have different keys. The owner's choice of times could still link them, as could a relay that sees two sent at once.
+- **Proof of work** (NIP-13): the event's id starts with 20 zero bits, some seconds of computing.
+- **Turned off:** an empty event replaces it, and a request to delete it (NIP-09) goes out, to every relay until it took it (tried for 31 days while the channel is hosted). Copies may remain, but no reader shows one older than 31 days.
+
+### 36.2 Searching
+
+- **Follow a channel or board → Search.** Through Tor, Ephem asks each relay for the newest 500 announcements and looks through them itself: **no relay learns the words**. If most of them were worth nothing, it asks for older ones, four times at most. Asked again after 10 minutes at the earliest.
+- Dropped: too little work, a wrong signature, a link to another channel than the one that signed, invisible or direction-changing characters, older than 31 days. Each channel shows once, with its newest announcement.
+- **What the followed channels and boards recommend comes first**, whether announced or not. The rest is behind a button, under a warning that nobody has checked it. Text only, and nothing opens by itself. What one opens is verified as always (§D.6, §31).
+
+### 36.3 What can go wrong
+
+- **Spam and unlawful announcements.** Proof of work makes thousands of them costly, not impossible, and nobody removes them. Hence the button and the warning, and the order.
+- Somebody can fill the newest places at a relay and so hide others there: with some 1000 events that took no work, if the relay takes that many, or with about 250 real ones. Recommendations are not affected.
+- The signature is Ed25519 only, to keep the event small: a quantum computer could one day forge an announcement, but not the channel, whose post-quantum key is in the link (§31).
+
+### 36.4 Tests
+
+`cargo test -p ephem-mail` (work, id, taking back) and `checks/tor-lab/e2e_tor_find.mjs`: announcing a channel and a board, forged and broken announcements, words in title and description, recommendations first, turning it off. On 2026-12-25 `nos.lol`, `relay.primal.net` and `nostr.mom` kept a random event of this kind and gave it back when asked for the kind (directly, not over Tor); `relay.damus.io` did not take the connection.
 
 ---
 

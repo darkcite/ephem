@@ -11,6 +11,11 @@
 <meta name="description" content="How to use Ephem: chats, rooms, contacts, Tor mode, channels and boards, and what each one protects.">
 <title>Ephem — user guide</title>
 <link rel="stylesheet" href="site.css">
+<link rel="alternate" hreflang="en" href="guide.html">
+<link rel="alternate" hreflang="de" href="guide.de.html">
+<link rel="alternate" hreflang="es" href="guide.es.html">
+<link rel="alternate" hreflang="fr" href="guide.fr.html">
+<link rel="alternate" hreflang="ru" href="guide.ru.html">
 <link rel="icon" href="app/icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="app/icons/apple-touch-icon.png">
 </head>
@@ -20,6 +25,7 @@
   <h1>User guide</h1>
   <p class="sub">Everything you need to chat, follow channels and run a board, and what Ephem can and cannot protect. Words in <b>bold</b> are what you see on screen.</p>
   <a class="start" href="app/">Open Ephem</a>
+  <p class="small langs">English · <a href="guide.de.html" lang="de">Deutsch</a> · <a href="guide.es.html" lang="es">Español</a> · <a href="guide.fr.html" lang="fr">Français</a> · <a href="guide.ru.html" lang="ru">Русский</a></p>
 </header>
 
 <main class="guide">
@@ -62,7 +68,7 @@
         <tr><th>Starting a chat</th><td>Two codes: an invite and an answer</td><td>One code, no answer</td></tr>
         <tr><th>Speed</th><td>Fast: browser to browser</td><td>About 0.5–2 s per message; the first connection can take a minute</td></tr>
         <tr><th>Voice and video calls</th><td>Yes, in chats of two</td><td>No: too slow</td></tr>
-        <tr><th>Saved contacts</th><td>Need a new invite each time</td><td><b>Connect</b> without any code, if you are in each other's contacts</td></tr>
+        <tr><th>Saved contacts</th><td>Need a new invite each time, unless you both allow <a href="#ring">calls without codes</a></td><td><b>Connect</b> without any code, if you are in each other's contacts</td></tr>
         <tr><th>Both sides</th><td>Your peer uses direct mode too. If no direct path exists, the chat can go on through Tor</td><td>Your peer uses Tor mode too</td></tr>
       </tbody>
     </table>
@@ -78,7 +84,7 @@
       <li><b>⏱</b> sets self-destructing messages: off, 5 s, 30 s, 1 min, 5 min, 1 h or 1 day. It changes the timer for everyone in the chat, for messages sent from then on. A voice message starts counting once it was heard to the end.</li>
       <li>Ticks show delivery and, if both of you allow it, that the message was read.</li>
       <li><b>ⓘ</b> shows how you are connected and, in direct mode, what your peer can see of you (<b>Show addresses</b>).</li>
-      <li><b>＋ Add to contacts</b> keeps their key and name (it needs a saved identity, see <a href="#identity">identity</a>). To call each other later without a code, you both have to do this, and use Tor mode. It does not matter in which mode you met.</li>
+      <li><b>＋ Add to contacts</b> keeps their key and name (it needs a saved identity, see <a href="#identity">identity</a>). To call each other later without a code, you both have to do this. It then works in Tor mode, wherever you met; for direct mode, see <a href="#ring">calling without codes</a>.</li>
     </ul>
     <h3>If the connection drops</h3>
     <p>In direct mode a network change (Wi-Fi to mobile data, for example) can break the path. Ephem shows <b>Direct path lost</b>. The easy way: both of you tap <b>Continue through Tor</b>; no code is needed, but the chat gets slower. To stay direct, one of you taps <b>Create reconnect code</b>, the other scans or pastes it and sends back the code it shows. Your messages, including unsent ones, are kept for 10 minutes. In Tor mode Ephem reconnects by itself; <b>Reconnect now</b> skips the wait.</p>
@@ -96,7 +102,7 @@
     <h3 id="calls">Voice and video calls</h3>
     <ul>
       <li>In a direct chat with one person, tap <b>📞</b> for a voice call or <b>🎥</b> for a video call. They tap <b>Answer</b>, <b>Answer with camera</b> or <b>Decline</b>. It rings for 45 seconds, and only while their Ephem is open.</li>
-      <li>During a call: <b>Mute</b>, <b>Camera on</b> or <b>off</b>, <b>Larger</b> to fill the window, <b>Hang up</b>. You can go on writing in the chat. The microphone and camera are on only while the call bar shows.</li>
+      <li>During a call: <b>Mute</b>, <b>Camera on</b> or <b>Camera off</b>, <b>Larger</b> to fill the window, <b>Hang up</b>. You can go on writing in the chat. The microphone and camera are on only while the call bar shows.</li>
       <li>Calls are encrypted end to end with keys from your chat, and never go through a server. Nothing is recorded.</li>
       <li><b>Calls show your IP address</b> to the other person, like direct mode itself. With some VPNs a call can show your real address even when chats do not. Ephem asks you once before your first call.</li>
       <li>There are no calls in Tor mode, which is too slow for them, and none in rooms. Both of you need a current Chrome, Edge, Firefox or Safari. If the connection drops, the call ends: call again.</li>
@@ -110,7 +116,15 @@
       <li>A message waits for up to 14 days and is deleted once it is read. Nobody can force a server to delete it or to keep it, and 📮 only means that it waits, not that it was read. Do not rely on it for anything urgent.</li>
       <li>The keys stay on the device that had the chat, and are not in the key file you download. The identity must be remembered on that device.</li>
     </ul>
-    <p>The contact list shows who is <b>Online</b>. Ephem looks every 3 minutes while it is on your screen.</p>
+    <p>In Tor mode the contact list shows who is <b>Online</b>. Ephem looks every 3 minutes while it is on your screen.</p>
+    <h3 id="ring">Calling contacts without codes in direct mode</h3>
+    <p>In direct mode a chat needs an invite and an answer, sent by hand. Two saved contacts can skip that: both of you turn on <b>Settings → Contacts and I can call each other without sending codes</b>, then have one more direct chat so that your devices swap keys. From then on the button next to the contact says <b>Chat</b> instead of <b>Invite</b>. Tap it; they see “… wants to chat” and tap <b>Answer</b> or <b>Decline</b>.</p>
+    <ul>
+      <li>Their Ephem has to be open in direct mode, and signed in. It rings for 45 seconds. If nobody answers, you get the code to send by hand, as before.</li>
+      <li>The codes travel encrypted through four public servers (Nostr relays), without Tor. While Ephem is open in direct mode, those servers see your IP address and that you use Ephem. They do not learn who calls whom. If that is too much, leave it off or use Tor mode.</li>
+      <li>You see each other's IP address, as in every direct chat: your contact can see yours as soon as it rings, and you see theirs only after they tap <b>Answer</b>.</li>
+      <li>The keys stay on the device that had the chat, and are not in the key file you download. The identity must be remembered on that device.</li>
+    </ul>
     <h3 id="wake">Being notified while Ephem is closed</h3>
     <p>Turn on <b>Settings → Let my contacts wake this device while Ephem is closed</b>. When a saved contact then calls you through Tor and you are away, their Ephem has a notification shown on your device: “A contact wants to talk”. Tap it, sign in, and the call gets through while their tab is still open.</p>
     <ul>
@@ -183,7 +197,8 @@
     </ul>
     <h3>Finding channels and boards</h3>
     <ul>
-      <li>Ephem has no directory. Channels and boards you follow can recommend others: <b>Following → ＋ Follow a channel or board</b> lists them under <b>Found through what you follow</b>, with who recommends each. Start with a link from someone you trust.</li>
+      <li>Channels and boards you follow can recommend others: <b>Following → ＋ Follow a channel or board</b> lists them under <b>Found through what you follow</b>, with who recommends each. Start with a link from someone you trust.</li>
+      <li id="search">On the same page, <b>Search</b> also looks through what owners announced at public servers (Nostr relays), read through Tor. Your words stay on your device. What you follow recommends comes first; the rest is behind a button, because <b>nobody has checked it</b>: anyone can announce anything, also to deceive you.</li>
       <li id="sites"><b>A website's name works too:</b> enter <code>ephem:example.com</code> in <b>⌗ Code</b> or <b>Following</b> to see the channels, boards and contact card that website lists. Ephem asks it through Tor, so it does not learn who you are. Check the name: whoever runs the website decides what is listed.</li>
       <li>A link inside a channel post is a button: tap it to open the channel or board. <b>Copy link</b> on any channel or board lets you pass it on.</li>
       <li><strong>To publish a list yourself,</strong> create a channel and use <b>Recommend a channel or board</b> under its post box. Whoever follows it sees your entries. Delete a post to take an entry off.</li>
@@ -201,6 +216,7 @@
       <li>Posts are up to 4 KiB of text. <strong>Everything you post is public and permanent</strong>: followers may keep copies even of posts you delete. Your writing style and posting times can identify you.</li>
       <li>One device writes your channels at a time. <b>Take over here</b> moves hosting to the device you are on; the other one stops within minutes and says so.</li>
       <li><b>Export backup</b> saves the whole channel. <b>Mirrors you vouch for</b> lists other onions that serve it, signed by you.</li>
+      <li><b>Let anyone find it by searching</b> announces the title, description and link of your channel at public servers, through Tor, and again every week. Off at first. If you turn it off, the servers are asked to delete the announcement, but copies may remain. Boards have the same setting.</li>
       <li id="lookup"><b>Let followers look up its addresses in a public directory</b> helps when a link is old or your mirrors change: followers then find the current addresses by themselves. Off at first, because the directory is public: people who watch it can see that your channel exists, though not who you are. Boards have the same setting.</li>
     </ul>
   </section>
@@ -235,10 +251,11 @@
   <section id="settings">
     <h2>8 · Settings worth knowing</h2>
     <dl>
-      <dt>Language</dt><dd>English, German, Spanish, French or Russian. Ephem starts in your browser's language if it has it. Each person sees their own; messages are not translated. This guide exists only in English.</dd>
+      <dt>Language</dt><dd>English, German, Spanish, French or Russian. Ephem starts in your browser's language if it has it. Each person sees their own; messages are not translated. This guide exists in the same languages.</dd>
       <dt>Send read receipts / typing notifications</dt><dd>Off means you neither send nor see them.</dd>
       <dt>Notify me of new messages and posts</dt><dd>While Ephem is open in the background. The notification never shows the text. For when Ephem is closed, see the next setting.</dd>
-      <dt>Let my contacts wake this device while Ephem is closed</dt><dd>See <a href="#wake">below</a>. Off unless you turn it on.</dd>
+      <dt>Let my contacts wake this device while Ephem is closed</dt><dd>See <a href="#wake">above</a>. Off unless you turn it on.</dd>
+      <dt>Contacts and I can call each other without sending codes</dt><dd>Direct mode. See <a href="#ring">above</a>. Off unless you turn it on.</dd>
       <dt>Messages may wait at public relays while one of us is away</dt><dd>See <a href="#relays">above</a>. Off unless you turn it on. The line below it says how many relays answered at the last look.</dd>
       <dt>Tell me when a channel or board I follow comes back online</dt><dd>Checks its owner's address through Tor every 2 minutes while it is offline. In direct mode this starts once you open <b>Following</b> or <b>My channels</b>.</dd>
       <dt>Addresses in my codes</dt><dd>Direct mode: what your codes reveal. <b>LAN only</b> for the same network, <b>Drop IPv6 addresses</b> if your VPN covers only IPv4.</dd>
@@ -268,7 +285,7 @@
       <div>
         <h3>Not protected</h3>
         <ul class="no">
-          <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address. A <a href="#calls">call</a> can show your real one even behind some VPNs.</li>
+          <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address. So do the public relays, if you turn on <a href="#ring">calls without codes</a>. A <a href="#calls">call</a> can show your real one even behind some VPNs.</li>
           <li>A peer can copy or screenshot anything you send. Channel and board posts are public and may be kept forever; the ones you publish or mirror are also stored unencrypted in your browser.</li>
           <li>Messages travel only while both of you are online. For someone who is away they wait in your open tab (see <a href="#away">above</a>). Only if both of you <a href="#relays">turn it on</a> do they also wait, encrypted, on public servers.</li>
           <li>The Snowflake volunteer proxy sees your IP address and that you use Tor, not whom you talk to.</li>

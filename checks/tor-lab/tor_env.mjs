@@ -306,6 +306,12 @@ function schnorr(pub, msg, sig) {
   return !!R && !(R[1] & 1n) && R[0] === r;
 }
 
+/** Whether event `e` has the id and the signature it must have (NIP-01). */
+export function nostrValid(e) {
+  const id = sha(JSON.stringify([0, e.pubkey, e.created_at, e.kind, e.tags, e.content]));
+  return id.toString('hex') === e.id && schnorr(Buffer.from(e.pubkey, 'hex'), id, Buffer.from(e.sig, 'hex'));
+}
+
 /** A stand-in Nostr relay over WebSocket and TLS: NIP-01 (id and signature checked), NIP-09,
  *  NIP-40. `kept` (id → event), `got` (all it took), `asked` (filters), `bad` (refused), `hosts`
  *  for `ephemTorLab.relays`: this one and one that is down. */
@@ -318,15 +324,18 @@ export async function nostrStandIn(extra = {}) {
     s.write(Buffer.concat([Buffer.from(head), b]));
   };
   const event = (s, e) => {
-    const id = sha(JSON.stringify([0, e.pubkey, e.created_at, e.kind, e.tags, e.content]));
-    if (id.toString('hex') !== e.id || !schnorr(Buffer.from(e.pubkey, 'hex'), id, Buffer.from(e.sig, 'hex'))) {
+    if (!nostrValid(e)) {
       bad.push(e);
       return say(s, ['OK', e.id, false, 'invalid: bad event id or signature']);
     }
     got.push(e);
     if (e.kind === 5) {
       for (const [t, x] of e.tags) if (t === 'e' && kept.get(x)?.pubkey === e.pubkey) kept.delete(x);
-    } else kept.set(e.id, e);
+    } else {
+      // Replaceable kinds: one event of each author.
+      if (e.kind >= 10_000 && e.kind < 20_000) for (const [id, x] of kept) if (x.kind === e.kind && x.pubkey === e.pubkey) kept.delete(id);
+      kept.set(e.id, e);
+    }
     say(s, ['OK', e.id, true, '']);
   };
   server.on('upgrade', (q, s) => {
@@ -351,7 +360,10 @@ export async function nostrStandIn(extra = {}) {
         if (m[0] === 'EVENT') event(s, m[1]);
         else if (m[0] === 'REQ') {
           asked.push(m[2]);
-          for (const e of kept.values()) if (m[2].kinds.includes(e.kind) && m[2].authors.includes(e.pubkey)) say(s, ['EVENT', m[1], e]);
+          const { kinds, authors, until = Infinity, limit = Infinity } = m[2];
+          const fit = [...kept.values()].filter((e) => kinds.includes(e.kind) && (!authors || authors.includes(e.pubkey)) && e.created_at <= until);
+          // The newest first, as relays do.
+          for (const e of fit.sort((a, b) => b.created_at - a.created_at).slice(0, limit)) say(s, ['EVENT', m[1], e]);
           say(s, ['EOSE', m[1]]);
         }
       }

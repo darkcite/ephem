@@ -77,6 +77,18 @@ try {
     await look('settings');
     await p.screenshot({ path: `out/lang-${code}-settings.png`, fullPage: true });
     check(`${code}: fits a phone screen`, !over.length, over.slice(0, 6).join(' | '));
+    // The guide in the same language: it opens, and fits a phone screen with every link leading somewhere.
+    const [g] = await Promise.all([p.context().waitForEvent('page'), p.click('#about a[href*="guide"]')]);
+    watch(g, `${code} guide`);
+    await g.waitForLoadState();
+    const guide = await g.evaluate(() => ({
+      lang: document.documentElement.lang,
+      out: [...(document.documentElement.scrollWidth > innerWidth ? [`${document.documentElement.scrollWidth}px wide`] : []),
+        ...[...document.querySelectorAll('a[href^="#"]')].filter((a) => !document.getElementById(a.hash.slice(1))).map((a) => a.hash)],
+    }));
+    check(`${code}: the user guide in the same language`, g.url().endsWith(`/guide.${code}.html`) && guide.lang === code && !guide.out.length, `${g.url()} ${guide.lang} ${guide.out}`);
+    await g.screenshot({ path: `out/guide-${code}.png`, fullPage: true });
+    await g.close();
     await p.setViewportSize({ width: 1000, height: 700 });
     const [tabs, side] = await p.evaluate(() => ['#tab-settings', '#side'].map((s) => document.querySelector(s).getBoundingClientRect().right));
     check(`${code}: the tabs fit the side panel`, tabs <= side && !(await wide(p)).length, `${tabs} of ${side}`);

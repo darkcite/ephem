@@ -12,6 +12,7 @@ import { L, Ln } from './i18n.js';
 import * as slots from './slots.js';
 import * as bridges from './bridges.js';
 import * as where from './where.js';
+import * as find from './find.js';
 import { linksIn, linkTo, textWithLinks } from './links.js';
 import { SUGGESTED } from './suggested.js';
 import { avatar, rowButton } from './ui.js';
@@ -77,6 +78,8 @@ export function channelApp() {
 /** The follow list, boards included (`k: 'board'`; their rows are boards.js's). */
 /** Resolves once the channels' Tor client is up (boards read and post over it). */
 export const torIsUp = () => torUp;
+/** The ChannelApp, once it is loaded. */
+export const engineNow = () => ch;
 /** Whether it is up now. */
 export const torIsUpNow = () => !!ch && !torResolve;
 /** The label of the identity that owns channels and boards here ('' when none is signed in): the
@@ -814,6 +817,7 @@ function renderOwn(o) {
   if (document.activeElement !== $('i-mirrors')) $('i-mirrors').value = v.mirrors.join(', ');
   $('o-link').value = o.onion ? linkFor(o, v) : '';
   $('o-where').checked = where.on(o.n);
+  $('o-find').checked = find.on(o.n);
   $('o-plain').hidden = !o.onion;
   $('o-plain-url').textContent = o.onion ? `http://${o.onion}/` : '';
   $('o-missing').hidden = !v.missing;
@@ -1315,7 +1319,10 @@ function found() {
 }
 
 /** The owner's channels as links, for their website (sites.js). */
-export const ownLinks = () => owned.filter((o) => o.onion && !o.away).map((o) => ({ ...linksIn(linkFor(o, JSON.parse(ch.view(o.i))))[0], t: o.t || L`Channel ${o.i}` }));
+export const ownLinks = () => owned.filter((o) => o.onion && !o.away).map((o) => {
+  const v = JSON.parse(ch.view(o.i));
+  return { ...linksIn(linkFor(o, v))[0], t: o.t || L`Channel ${o.i}`, a: v.about };
+});
 
 const HIDE_KEY = 'ephem-suggested-hidden';
 
@@ -1335,19 +1342,62 @@ export function renderSuggested() {
   }));
 }
 
+let asked = null;                    // the search on screen: { words, all: what is announced }
+
+/** What the followed channels recommend; with a search, what of it matches, then the rest. */
 function renderFound() {
-  const list = found();
-  $('found-none').hidden = !!list.length;
-  $('found').replaceChildren(...list.map((l) => {
-    const li = document.createElement('li');
-    li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
-    const title = l.what || `${l.board ? L('Board') : L('Channel')} …${l.n.slice(-6)}`;
-    avatar(li, title);
-    li.querySelector('b').textContent = `${l.board ? '▦ ' : ''}${title}`;
-    li.querySelector('.sub').textContent = L`${l.board ? L('board') : L('channel')} · recommended by ${[...l.by].slice(0, 3).join(', ')}${l.by.size > 3 ? L` and ${l.by.size - 3} more` : ''}`;
-    rowButton(li, () => openFound(l));
-    return li;
-  }));
+  const news = new Map(asked?.all.map((x) => [x.n, x]));
+  const hit = (l) => !asked || find.matches(asked.words, l.what, news.get(l.n)?.about || '', news.get(l.n)?.what || '');
+  const list = found().filter(hit);
+  $('found-none').hidden = !!asked || !!list.length;
+  $('found-title').hidden = !!asked && !list.length;
+  $('found').replaceChildren(...list.map((l) => foundRow(l, L`${l.board ? L('board') : L('channel')} · recommended by ${[...l.by].slice(0, 3).join(', ')}${l.by.size > 3 ? L` and ${l.by.size - 3} more` : ''}`)));
+  const known = new Set([...follows, ...owned, ...list].map((x) => x.n));
+  const rest = asked ? asked.all.filter((x) => !known.has(x.n) && hit(x)).slice(0, 100) : [];
+  $('find-rest').hidden = !rest.length;
+  $('b-find-rest').textContent = Ln(rest.length, 'Show {0} that nobody you follow recommends', 'Show {0} that nobody you follow recommends');
+  $('find-more').replaceChildren(...rest.map((l) => foundRow(l, `${l.board ? L('board') : L('channel')} · ${l.about || `…${l.n.slice(-6)}`}`)));
+  return list.length + rest.length;
+}
+
+function foundRow(l, sub) {
+  const li = document.createElement('li');
+  li.innerHTML = '<span class="dot"></span><span class="grow"><b></b><span class="sub"></span></span>';
+  const title = l.what || `${l.board ? L('Board') : L('Channel')} …${l.n.slice(-6)}`;
+  avatar(li, title);
+  li.querySelector('b').textContent = `${l.board ? '▦ ' : ''}${title}`;
+  li.querySelector('.sub').textContent = sub;
+  rowButton(li, () => openFound(l));
+  return li;
+}
+
+/** Searches what is recommended and what is announced (find.js). */
+async function search() {
+  const words = $('i-find').value.trim(), say = (t) => { $('find-state').textContent = t; };
+  if (!words) return clearSearch();
+  clearSearch();
+  say(L('Asking the relays through Tor…'));
+  $('b-find').disabled = true;
+  try {
+    if (!await ready()) return say('');
+    await torIsUp();
+    const { all, relays } = await find.fetchAll();
+    asked = { words, all };
+    const n = renderFound();
+    say(n ? '' : L`Nothing found. Relays that answered: ${relays}, announcements: ${all.length}.`);
+  } catch (e) {
+    say(e?.message || String(e));
+  } finally {
+    $('b-find').disabled = false;
+  }
+}
+
+function clearSearch() {
+  asked = null;
+  $('find-state').textContent = '';
+  $('find-more').hidden = true;
+  $('b-find-rest').hidden = false;
+  renderFound();
 }
 
 /** What the owner can recommend without pasting a link: what they follow, and their other channels. */
@@ -1448,6 +1498,10 @@ function wire() {
     await change(o, () => ch.set_mirrors(o.i, $('i-mirrors').value));
     where.renew(o.n);
   };
+  $('o-find').onchange = () => { const o = own(); if (o) find.set(o.n, $('o-find').checked); };
+  $('f-find').onsubmit = (e) => { e.preventDefault(); search(); };
+  $('i-find').oninput = () => { if (!$('i-find').value.trim()) clearSearch(); };
+  $('b-find-rest').onclick = () => { $('find-more').hidden = false; $('b-find-rest').hidden = true; };
   $('o-where').onchange = () => { const o = own(); if (o) where.set(o.n, $('o-where').checked); };
   $('b-publish').onclick = async () => {
     const o = own();

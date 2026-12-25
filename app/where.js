@@ -16,6 +16,7 @@ let h = null;              // from boards.js: ready, names() to announce, save(n
 let engine = null;         // ChannelApp
 const sent = new Map();    // name → when its record was last sent
 const asked = new Map();   // name → { at, found }
+const back = new Set();    // names whose record is to be taken back
 
 /** The engine is loaded: it learns the relays. */
 export function use(ch) {
@@ -34,7 +35,9 @@ export const on = (name) => h.names().includes(name);
 
 export function set(name, want) {
   h.save(h.names().filter((n) => n !== name).concat(want ? [name] : []));
-  if (want) renew(name);
+  if (want) back.delete(name);
+  else back.add(name);
+  renew(name);
 }
 
 /** The addresses changed, or this was just turned on: tell the relays now. */
@@ -47,13 +50,15 @@ function tick() {
   if (!engine || !h.ready()) return;
   const due = (n) => Date.now() - (sent.get(n) || 0) >= EVERY_MS;
   for (const n of h.names().filter(due)) announce(n);
+  // Once is enough: mirrors stop sending the one before it.
+  for (const n of [...back].filter(due)) announce(n, true).then((done) => { if (done) back.delete(n); });
   for (const n of h.mirrored().filter(due)) again(n);
 }
 
-async function announce(n) {
+async function announce(n, over = false) {
   sent.set(n, Date.now());
   try {
-    return await engine.announce(n);
+    return await engine.announce(n, over);
   } catch (e) {
     // In five minutes once more.
     sent.set(n, Date.now() - EVERY_MS + Math.min(EVERY_MS, 5 * 60_000));

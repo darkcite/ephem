@@ -28,6 +28,8 @@ pub const TLV_PINS: u8 = 0x09;
 /// The keys of letters for people who are away (§34). Each opens or signs one letter, on one device:
 /// never in a file or on a link that leaves it.
 pub const TLV_MAIL: u8 = 0x0a;
+/// Keys for calls without a code (§35), on this device only, like [`TLV_MAIL`].
+pub const TLV_RING: u8 = 0x0b;
 
 /// The value of section `t` in a TLV area (`others` of [`Contacts::from_tlv`]).
 pub fn section(tlv: &[u8], t: u8) -> Option<&[u8]> {
