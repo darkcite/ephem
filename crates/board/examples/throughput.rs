@@ -49,7 +49,7 @@ fn main() {
                 let mut c = Challenge::new(&name.to_bytes(), &info.seed, kind::REPLY, thread, &k, &nn, info.effort_reply).unwrap();
                 let sol = pow::solve(&mut c, &mut nn, info.effort_reply, &mut mem, 10_000).unwrap();
                 let s = Signed { b: name.to_text(), t: thread, k, n: nn, sub: String::new(), body: format!("reply {i} {}", "x".repeat(200)), sage: false, e: info.epoch, trip: false };
-                submission(&s, &key, info.effort_reply, sol).unwrap()
+                submission(&s, &key, None, info.effort_reply, sol).unwrap()
             })
             .collect();
         let t = Instant::now();

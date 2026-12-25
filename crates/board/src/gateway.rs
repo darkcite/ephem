@@ -263,7 +263,7 @@ impl Served {
         let blocks: HashMap<Cid, Vec<u8>> = ephem_channel::gateway::reachable(&root, blocks).into_iter().collect();
         let (cids, whole) = index_cids(&root, &blocks)?;
         let index = index_response(&record, &root, &cids, &blocks)?;
-        let seq = ephem_channel::ipns::verify(&name, &record, 0).map_or(0, |r| r.sequence);
+        let seq = ephem_channel::ipns::verify(&name, &record, 0, None).map_or(0, |r| r.sequence);
         Some(Self { name_text: name.to_text(), name, root, record, blocks, whole, index, served, seq, pages: Default::default() })
     }
 
@@ -280,7 +280,7 @@ impl Served {
         }
         let (cids, whole) = index_cids(&root, &self.blocks)?;
         self.index = index_response(&record, &root, &cids, &self.blocks)?;
-        self.seq = ephem_channel::ipns::verify(&self.name, &record, 0).map_or(0, |r| r.sequence);
+        self.seq = ephem_channel::ipns::verify(&self.name, &record, 0, None).map_or(0, |r| r.sequence);
         self.pages.borrow_mut().clear();
         (self.root, self.record, self.whole) = (root, record, whole);
         Some(gone)

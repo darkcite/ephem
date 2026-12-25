@@ -67,6 +67,7 @@ struct Seen {
     slow: u32,
     onion: bool,
     wake: Vec<u8>,
+    call: Vec<u8>,
     kinds: Vec<(FileKind, u16)>,
     files: Vec<(u64, String, u32, u32)>,
     gets: Vec<(u64, u32, u32)>,
@@ -119,6 +120,7 @@ fn sink<'w>(wire: &'w mut Wire, seen: &'w mut Seen) -> impl FnMut(Event<'_>) + '
         Event::SlowPath => seen.slow += 1,
         Event::Onion => seen.onion = true,
         Event::Wake(b) => seen.wake = b.to_vec(),
+        Event::Call(b) => seen.call = b.to_vec(),
         Event::Degraded | Event::Alive => {}
     }
 }
@@ -645,13 +647,13 @@ fn room_state_intro_roles_and_moderation() {
     assert_ne!(ob.b.s.code_flags() & flags::OBSERVER, 0, "role requested in the invite");
     let owner = Identity::from_seed(&[1; 32]);
     let mut st = RoomState::new(ROOM, &owner);
-    let a_idx = st.admit(oa.b.id.peer_id(), oa.b.id.sign_pk(), Member).unwrap();
-    let b_idx = st.admit(ob.b.id.peer_id(), ob.b.id.sign_pk(), Observer).unwrap();
+    let a_idx = st.admit(oa.b.id.peer_id(), oa.b.id.sign_pk(), oa.a.s.peer_pq(), Member).unwrap();
+    let b_idx = st.admit(ob.b.id.peer_id(), ob.b.id.sign_pk(), ob.a.s.peer_pq(), Observer).unwrap();
     set_link(&mut oa.a, 0, a_idx, Owner, Member);
     set_link(&mut ob.a, 0, b_idx, Owner, Observer);
 
     // The signed state reaches both; each verifies it against the owner's key from HELLO.
-    let blob = st.sign(&owner);
+    let blob = st.sign(&owner).body(true).to_vec();
     act!(oa.a, send_room(NOW_MS, rtype::ROOM_STATE, &blob)).unwrap();
     act!(ob.a, send_room(NOW_MS, rtype::ROOM_STATE, &blob)).unwrap();
     oa.settle();
@@ -659,8 +661,9 @@ fn room_state_intro_roles_and_moderation() {
     for (link, idx, role) in [(&mut oa, a_idx, Member), (&mut ob, b_idx, Observer)] {
         let (rt, body) = link.b.seen.room.pop().unwrap();
         assert_eq!(rt, rtype::ROOM_STATE);
-        let got = RoomState::verify(&body, &owner.peer_id(), &link.b.s.peer_sign_pk()).unwrap();
+        let got = RoomState::verify(&body, &owner.peer_id(), &link.b.s.peer_sign_pk(), link.b.s.peer_pq().as_ref()).unwrap();
         assert_eq!(got, st);
+        assert!(got.members.iter().all(|m| m.pq.is_some()), "the members' keys are in it");
         set_link(&mut link.b, idx, 0, role, Owner);
     }
 
@@ -1582,4 +1585,83 @@ fn device_link() {
         act!(p.a, path_lost(NOW_MS, ErrorCode::IceFailed));
         act!(p.b, path_lost(NOW_MS, ErrorCode::IceFailed));
     }
+}
+
+/// §31: both sides prove their post-quantum key in the first frame, also to someone who knows it.
+#[test]
+fn identities_are_proved() {
+    let p = connect();
+    assert_eq!((p.a.s.peer_pq(), p.b.s.peer_pq()), (Some(p.b.id.pq().pin()), Some(p.a.id.pq().pin())));
+    let mut p = armed(Settings::default(), Settings::default(), false, false);
+    p.a.s.expect(p.b.id.pq().pin());
+    p.b.s.expect(p.a.id.pq().pin());
+    act!(p.b, on_open(NOW_MS));
+    act!(p.a, on_open(NOW_MS));
+    p.settle();
+    act!(p.a, send_chat(NOW_MS, None, b"hello", None)).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.chats.len(), 1);
+}
+
+/// §31: Bob's X25519 and Ed25519 keys are not enough to be Bob for Alice, who knows his
+/// post-quantum key: with another one, or without any (an "older version"), the chat ends and
+/// nothing she wrote has left.
+#[test]
+fn a_stolen_classical_key_is_not_enough() {
+    for old_version in [false, true] {
+        let mut p = connect();
+        p.cut();
+        act!(p.a, send_chat(NOW_MS, None, b"for Bob only", None)).unwrap();
+        if old_version {
+            p.b.s.device = true; // sends no proof
+        } else {
+            p.b.s.pq = ephem_pqsig::Key::beside(&[66; 32]);
+        }
+        p.resume(false);
+        assert_eq!(p.a.seen.closed, Some(ErrorCode::NotProved), "older version: {old_version}");
+        assert!(p.b.seen.chats.is_empty());
+
+        // The same on the first connection, with the key from the contact list.
+        let mut p = armed(Settings::default(), Settings::default(), false, false);
+        p.a.s.expect(p.b.id.pq().pin());
+        if old_version {
+            p.b.s.device = true;
+        } else {
+            p.b.s.pq = ephem_pqsig::Key::beside(&[66; 32]);
+        }
+        act!(p.b, on_open(NOW_MS));
+        act!(p.a, on_open(NOW_MS));
+        p.settle();
+        assert_eq!(p.a.seen.closed, Some(ErrorCode::NotProved));
+        assert!(p.a.s.peer_pq().is_none());
+    }
+}
+
+/// §31: a proof made for one connection, or by the other side, proves nothing on another.
+#[test]
+fn a_proof_is_for_one_connection_and_one_side() {
+    let (mut p, q) = (connect(), connect());
+    let message = proof_message(&q.a.s.hh, &q.b.s.local);
+    let replayed = q.b.s.pq.sign(PROOF, &message);
+    let mut body = q.b.s.pq.public().to_vec();
+    body.extend_from_slice(&replayed);
+    let rec = |body| Some(frame::Record { rtype: rtype::PROOF, rflags: 0, body });
+    assert_eq!(q.a.s.proved(rec(&body)), Ok(Some(q.b.id.pq().pin())));
+    assert_eq!(p.a.s.proved(rec(&body)), Err(ErrorCode::NotProved), "another handshake");
+    assert_eq!(q.b.s.proved(rec(&body)), Err(ErrorCode::NotProved), "sent back to its maker");
+    assert_eq!(q.a.s.proved(rec(&body[1..])), Err(ErrorCode::NotProved));
+    p.settle();
+}
+
+/// §32: what the pages say about a call goes through a 1:1 chat with a peer that knows calls.
+#[test]
+fn calls_are_set_up_inside_the_chat() {
+    let mut p = connect();
+    act!(p.a, send_call(NOW_MS, &vec![7; MAX_CALL])).unwrap();
+    p.settle();
+    assert_eq!(p.b.seen.call, vec![7; MAX_CALL]);
+    assert_eq!(act!(p.a, send_call(NOW_MS, &vec![7; MAX_CALL + 1])), Err(ErrorCode::NotPermitted));
+    p.a.s.peer_caps &= !caps::CALLS;
+    assert!(!p.a.s.takes_calls());
+    assert_eq!(act!(p.a, send_call(NOW_MS, b"x")), Err(ErrorCode::NotPermitted));
 }

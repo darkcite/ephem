@@ -5,6 +5,7 @@
 //! here happen on sign-in, on edits and on save, never while chatting.
 
 use crate::identity::PeerId;
+use ephem_pqsig::Pin;
 use ephem_proto::buf::Rd;
 
 pub const MAX_CONTACTS: usize = 256;
@@ -20,6 +21,9 @@ pub const TLV_FOLLOWS: u8 = 0x06;
 pub const TLV_BOARDS: u8 = 0x07;
 /// Where this person's devices and their contacts' can be woken (§30).
 pub const TLV_WAKE: u8 = 0x08;
+/// The contacts' post-quantum keys (§31): `PeerId ‖ pin` each. A section of its own, which older
+/// versions keep as they find it.
+pub const TLV_PINS: u8 = 0x09;
 
 /// The value of section `t` in a TLV area (`others` of [`Contacts::from_tlv`]).
 pub fn section(tlv: &[u8], t: u8) -> Option<&[u8]> {
@@ -82,6 +86,8 @@ pub struct Contact {
     /// The secret of the card this contact was added from (flag `FROM_CARD`).
     pub card_secret: [u8; 16],
     pub added_at: u32,
+    /// The post-quantum key this contact has proved: from then on, no chat without it.
+    pub pq: Option<Pin>,
     nick_len: u8,
     nick: [u8; MAX_NICK],
 }
@@ -135,7 +141,7 @@ impl Contact {
         let card_secret = if flags & cflags::FROM_CARD != 0 { r.arr::<16>()? } else { [0; 16] };
         let added_at = r.u32()?;
         let n = r.u8()? as usize;
-        let mut c = Contact { peer_id, flags, onion_pk, sign_pk, card_secret, added_at, nick_len: 0, nick: [0; MAX_NICK] };
+        let mut c = Contact { peer_id, flags, onion_pk, sign_pk, card_secret, added_at, pq: None, nick_len: 0, nick: [0; MAX_NICK] };
         let nick = r.take(n)?;
         // A name saved by an older version may break today's rules (F-04): keep the contact and
         // drop the name (the handle is shown instead) rather than refuse the whole key file.
@@ -206,6 +212,7 @@ impl Contacts {
             sign_pk: [0; 32],
             card_secret: secret,
             added_at: now_s,
+            pq: None,
             nick_len: 0,
             nick: [0; MAX_NICK],
         };
@@ -268,6 +275,7 @@ impl Contacts {
             sign_pk: [0; 32],
             card_secret: [0; 16],
             added_at: now_s,
+            pq: None,
             nick_len: 0,
             nick: [0; MAX_NICK],
         };
@@ -288,6 +296,17 @@ impl Contacts {
         c.onion_pk = onion_pk;
         c.flags |= cflags::HAS_ONION;
         Ok(())
+    }
+
+    /// Remembers the post-quantum key a contact proved, the first time. True if that is news.
+    pub fn set_pin(&mut self, peer: &PeerId, pin: Pin) -> bool {
+        match self.list.iter_mut().find(|c| c.peer_id == *peer) {
+            Some(c) if c.pq.is_none() => {
+                c.pq = Some(pin);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn set_verified(&mut self, peer: &PeerId) -> Result<(), ContactError> {
@@ -335,6 +354,7 @@ impl Contacts {
                 c.sign_pk = o.sign_pk;
                 c.flags |= cflags::HAS_SIGN;
             }
+            c.pq = c.pq.or(o.pq);
             // Connected from there: they know us, and the card's secret is used up.
             if c.flags & cflags::FROM_CARD != 0 && o.flags & cflags::FROM_CARD == 0 {
                 c.flags &= !cflags::FROM_CARD;
@@ -372,6 +392,17 @@ impl Contacts {
             out.extend_from_slice(&(v.len() as u16).to_le_bytes());
             out.extend_from_slice(&v);
         }
+        let pins = self.list.iter().filter(|c| c.pq.is_some()).count();
+        if pins > 0 {
+            out.push(TLV_PINS);
+            out.extend_from_slice(&((pins * 64) as u16).to_le_bytes());
+            for c in &self.list {
+                if let Some(q) = &c.pq {
+                    out.extend_from_slice(&c.peer_id.0);
+                    out.extend_from_slice(q);
+                }
+            }
+        }
         out.extend_from_slice(others);
         out
     }
@@ -381,6 +412,7 @@ impl Contacts {
     pub fn from_tlv(tlv: &[u8]) -> Option<(Self, Vec<u8>)> {
         let mut contacts = Self::new();
         let mut others = Vec::new();
+        let mut pins: &[u8] = &[];
         let mut r = Rd::new(tlv);
         while r.remaining() > 0 {
             let t = r.u8()?;
@@ -393,6 +425,13 @@ impl Contacts {
                     return None;
                 }
                 contacts.card = Some(card);
+                continue;
+            }
+            if t == TLV_PINS {
+                if !len.is_multiple_of(64) || !pins.is_empty() {
+                    return None;
+                }
+                pins = value;
                 continue;
             }
             if t != TLV_CONTACTS {
@@ -416,6 +455,11 @@ impl Contacts {
             if v.remaining() != 0 {
                 return None;
             }
+        }
+        // One of somebody no longer in the list (removed by an older version) is dropped.
+        for p in pins.chunks_exact(64) {
+            let (peer, pin) = p.split_first_chunk::<32>()?;
+            contacts.set_pin(&PeerId(*peer), pin.try_into().ok()?);
         }
         Some((contacts, others))
     }
@@ -562,5 +606,30 @@ mod tests {
         let tlv = c.to_tlv(&[]);
         assert!(tlv.len() <= u16::MAX as usize + 3, "fits one TLV");
         assert_eq!(Contacts::from_tlv(&tlv).unwrap().0.list().len(), MAX_CONTACTS);
+    }
+
+    /// §31: a proved key is kept across saves, stays the first one, and goes with its contact.
+    #[test]
+    fn pins() {
+        let mut c = Contacts::new();
+        let (a, b) = (PeerId([1; 32]), PeerId([2; 32]));
+        for p in [a, b] {
+            c.save(p, None, false, b"x", 1).unwrap();
+        }
+        assert!(c.set_pin(&a, [7; 32]) && !c.set_pin(&a, [8; 32]) && !c.set_pin(&PeerId([3; 32]), [7; 32]));
+        let tlv = c.to_tlv(&[0x7f, 1, 0, 9]);
+        let (back, others) = Contacts::from_tlv(&tlv).unwrap();
+        assert_eq!((back.get(&a).unwrap().pq, back.get(&b).unwrap().pq), (Some([7; 32]), None));
+        assert_eq!(others, [0x7f, 1, 0, 9]);
+        c.remove(&a).unwrap();
+        c.set_pin(&b, [9; 32]);
+        let mut old = c.to_tlv(&[]);
+        let n = old.len();
+        old[n - 64] ^= 1; // a contact an older version removed
+        assert_eq!(Contacts::from_tlv(&old).unwrap().0.get(&b).unwrap().pq, None);
+        let mut mine = Contacts::new();
+        mine.save(b, None, false, b"x", 1).unwrap();
+        assert!(mine.merge(&c, 0), "from our other device");
+        assert_eq!(mine.get(&b).unwrap().pq, Some([9; 32]));
     }
 }

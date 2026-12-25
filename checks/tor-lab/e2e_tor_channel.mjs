@@ -110,7 +110,7 @@ try {
   const t0 = Date.now();
   await o.waitForFunction(() => /Online through Tor/.test(document.querySelector('#o-serving')?.textContent), null, { timeout: T });
   const link = await o.inputValue('#o-link');
-  check('channel created, 3 posts, 1 deleted, online on its own onion', /\/tor\.html#c=k51.*&o=[a-z2-7]{56}\.onion$/.test(link), `${Date.now() - t0} ms to online`);
+  check('channel created, 3 posts, 1 deleted, online on its own onion', /\/tor\.html#c=k51.*&o=[a-z2-7]{56}\.onion&q=[a-z2-7]{52}$/.test(link), `${Date.now() - t0} ms to online`);
 
   // Without Ephem: the onion's root is a plain page for Tor Browser (no scripts), fetched here
   // through the lab's C Tor client.

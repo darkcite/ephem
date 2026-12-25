@@ -14,6 +14,7 @@ use ephem_crypto::identity::verify;
 use ephem_crypto::{Identity, PeerId};
 use ephem_proto::ErrorCode;
 use ephem_proto::buf::Rd;
+use ephem_pqsig::{PK_LEN, Pin};
 
 /// Members at once.
 pub const MAX_MEMBERS: usize = 16;
@@ -24,6 +25,8 @@ pub const NO_INDEX: u8 = 0xFF;
 /// The owner is always member 0.
 pub const OWNER_IDX: u8 = 0;
 const DOMAIN: &[u8] = b"ephem-room-state/1";
+const PQ_CONTEXT: &[u8] = b"ephem-room-state-pq/1";
+const NO_PIN: Pin = [0; 32];
 const SIG_LEN: usize = 64;
 const MEMBER_LEN: usize = 1 + 1 + 32 + 32;
 
@@ -53,6 +56,8 @@ pub struct Member {
     pub role: RoomRole,
     pub peer: PeerId,
     pub sign_pk: [u8; 32],
+    /// The post-quantum key it proved to the owner (§31): the others meet it by this one.
+    pub pq: Option<Pin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,10 +71,24 @@ pub struct RoomState {
     next_idx: u8,
 }
 
+/// A signed state, for members of this version and of older ones ([`RoomState::sign`]).
+pub struct SignedState {
+    body: Vec<u8>,
+    /// How much of it an older version takes.
+    classic: usize,
+}
+
+impl SignedState {
+    /// The record body for a member that proved a post-quantum key (`hybrid`), or did not.
+    pub fn body(&self, hybrid: bool) -> &[u8] {
+        if hybrid { &self.body } else { &self.body[..self.classic] }
+    }
+}
+
 impl RoomState {
     /// A new room owned by `owner`.
     pub fn new(room_id: [u8; 16], owner: &Identity) -> Self {
-        Self { room_id, version: 1, members: vec![Member { idx: OWNER_IDX, role: RoomRole::Owner, peer: owner.peer_id(), sign_pk: owner.sign_pk() }], next_idx: OWNER_IDX + 1 }
+        Self { room_id, version: 1, members: vec![Member { idx: OWNER_IDX, role: RoomRole::Owner, peer: owner.peer_id(), sign_pk: owner.sign_pk(), pq: Some(owner.pq().pin()) }], next_idx: OWNER_IDX + 1 }
     }
 
     pub fn member(&self, idx: u8) -> Option<&Member> {
@@ -89,9 +108,9 @@ impl RoomState {
     /// An index is used once in a room's life (C-7), also for someone who comes back: messages are
     /// named by (index, number), so a second owner of an index could edit and delete the messages
     /// of the first. After 254 admissions the room takes nobody new.
-    pub fn admit(&mut self, peer: PeerId, sign_pk: [u8; 32], role: RoomRole) -> Result<u8, ErrorCode> {
+    pub fn admit(&mut self, peer: PeerId, sign_pk: [u8; 32], pq: Option<Pin>, role: RoomRole) -> Result<u8, ErrorCode> {
         if let Some(m) = self.by_peer(&peer) {
-            return Ok(m.idx);
+            return if m.pq.is_none() || m.pq == pq { Ok(m.idx) } else { Err(ErrorCode::NotProved) };
         }
         if role == RoomRole::Owner {
             return Err(ErrorCode::NotPermitted);
@@ -101,7 +120,7 @@ impl RoomState {
         }
         let idx = self.next_idx;
         self.next_idx += 1;
-        self.members.push(Member { idx, role, peer, sign_pk }); // still sorted: the greatest index
+        self.members.push(Member { idx, role, peer, sign_pk, pq }); // still sorted: the greatest index
         self.version += 1;
         Ok(idx)
     }
@@ -143,20 +162,47 @@ impl RoomState {
         msg
     }
 
-    /// Owner: the ROOM_STATE record body, `state ‖ Ed25519(owner, DOMAIN ‖ state)`.
-    pub fn sign(&self, owner: &Identity) -> Vec<u8> {
+    /// Owner: the ROOM_STATE record body, `state ‖ Ed25519(owner, DOMAIN ‖ state)`. For a member
+    /// that proved a post-quantum key (and so requires it) follow every member's pin (zeros:
+    /// none), the owner's ML-DSA-65 key and its signature over all before that key (§31).
+    pub fn sign(&self, owner: &Identity) -> SignedState {
         debug_assert_eq!(self.owner().peer, owner.peer_id());
         let mut body = self.encode_unsigned();
         let sig = owner.sign(&Self::signed_message(&body));
         body.extend_from_slice(&sig);
-        body
+        let classic = body.len();
+        for m in &self.members {
+            body.extend_from_slice(&m.pq.unwrap_or(NO_PIN));
+        }
+        let sig = owner.pq().sign(PQ_CONTEXT, &body);
+        body.extend_from_slice(owner.pq().public());
+        body.extend_from_slice(&sig);
+        SignedState { body, classic }
+    }
+
+    /// Splits a hybrid body into the older one and the members' pins, its ML-DSA signature checked.
+    fn split_hybrid<'a>(blob: &'a [u8], owner_pq: &Pin) -> Result<(&'a [u8], &'a [u8]), ErrorCode> {
+        use ErrorCode::InvalidRoom as Bad;
+        let at = blob.len().checked_sub(PK_LEN + ephem_pqsig::SIG_LEN).ok_or(Bad)?;
+        let (body, tail) = blob.split_at(at);
+        let (pk, sig) = tail.split_first_chunk::<PK_LEN>().ok_or(Bad)?;
+        if ephem_pqsig::pin(pk) != *owner_pq || !ephem_pqsig::verify(pk, PQ_CONTEXT, body, sig.try_into().map_err(|_| Bad)?) {
+            return Err(ErrorCode::AuthFailed);
+        }
+        let n = *body.get(16 + 4).ok_or(Bad)? as usize;
+        body.split_at_checked(body.len().checked_sub(n * NO_PIN.len()).ok_or(Bad)?).ok_or(Bad)
     }
 
     /// Member: decodes and checks a ROOM_STATE received on the link to `owner` (whose signing key
     /// came in that link's HELLO). Strict: unique indices below [`NO_INDEX`], exactly one owner at index 0
-    /// matching the link, known roles, no trailing bytes, valid signature.
-    pub fn verify(blob: &[u8], owner: &PeerId, owner_sign_pk: &[u8; 32]) -> Result<Self, ErrorCode> {
+    /// matching the link, known roles, no trailing bytes, valid signature. `owner_pq`: the owner
+    /// proved this key, so its state is signed with it too ([`Self::sign`]).
+    pub fn verify(blob: &[u8], owner: &PeerId, owner_sign_pk: &[u8; 32], owner_pq: Option<&Pin>) -> Result<Self, ErrorCode> {
         use ErrorCode::InvalidRoom as Bad;
+        let (blob, pins) = match owner_pq {
+            Some(pq) => Self::split_hybrid(blob, pq)?,
+            None => (blob, &[][..]),
+        };
         if blob.len() < SIG_LEN {
             return Err(Bad);
         }
@@ -183,7 +229,8 @@ impl RoomState {
             if idx == NO_INDEX || owner_slot != (role == RoomRole::Owner) || members.last().is_some_and(|m| m.idx >= idx) || members.iter().any(|m| m.peer == peer) {
                 return Err(Bad);
             }
-            members.push(Member { idx, role, peer, sign_pk });
+            let pq = pins.chunks_exact(NO_PIN.len()).nth(members.len()).and_then(|p| p.try_into().ok()).filter(|p| *p != NO_PIN);
+            members.push(Member { idx, role, peer, sign_pk, pq });
         }
         if r.remaining() != 0 || members[0].idx != OWNER_IDX || members[0].peer != *owner || members[0].sign_pk != *owner_sign_pk {
             return Err(Bad);
@@ -228,31 +275,39 @@ mod tests {
         let owner = Identity::from_seed(&[1; 32]);
         let (a, b) = (Identity::from_seed(&[2; 32]), Identity::from_seed(&[3; 32]));
         let mut st = RoomState::new([9; 16], &owner);
-        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), RoomRole::Member), Ok(1));
-        assert_eq!(st.admit(b.peer_id(), b.sign_pk(), RoomRole::Observer), Ok(2));
-        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), RoomRole::Member), Ok(1), "idempotent");
+        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), Some(a.pq().pin()), RoomRole::Member), Ok(1));
+        assert_eq!(st.admit(b.peer_id(), b.sign_pk(), None, RoomRole::Observer), Ok(2));
+        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), Some(a.pq().pin()), RoomRole::Member), Ok(1), "idempotent");
         assert_eq!(st.version, 3);
-        let blob = st.sign(&owner);
-        assert_eq!(RoomState::verify(&blob, &owner.peer_id(), &owner.sign_pk()).unwrap(), st);
+        let signed = st.sign(&owner);
+        let blob = signed.body(true).to_vec();
+        assert_eq!(RoomState::verify(&blob, &owner.peer_id(), &owner.sign_pk(), Some(&owner.pq().pin())).unwrap(), st);
 
         // Signed by someone else, or claimed for another owner.
         let body = st.encode_unsigned();
         let mut forged = body.clone();
         forged.extend_from_slice(&a.sign(&RoomState::signed_message(&body)));
-        assert_eq!(RoomState::verify(&forged, &owner.peer_id(), &owner.sign_pk()), Err(ErrorCode::AuthFailed));
-        assert!(RoomState::verify(&blob, &a.peer_id(), &owner.sign_pk()).is_err());
+        assert_eq!(RoomState::verify(&forged, &owner.peer_id(), &owner.sign_pk(), None), Err(ErrorCode::AuthFailed));
+        assert!(RoomState::verify(&blob, &a.peer_id(), &owner.sign_pk(), Some(&owner.pq().pin())).is_err());
         let mut t = blob.clone();
         t[20] ^= 1;
-        assert!(RoomState::verify(&t, &owner.peer_id(), &owner.sign_pk()).is_err(), "tampered");
+        assert!(RoomState::verify(&t, &owner.peer_id(), &owner.sign_pk(), Some(&owner.pq().pin())).is_err(), "tampered");
+        // To and from an older version: the Ed25519 signature alone, without pins.
+        let old = signed.body(false).to_vec();
+        assert_eq!(RoomState::verify(&old, &owner.peer_id(), &owner.sign_pk(), None).unwrap().members[1].pq, None);
+        // Who proved the key gets nothing past a member without it: not an Ed25519 forger's state.
+        assert!(RoomState::verify(&old, &owner.peer_id(), &owner.sign_pk(), Some(&owner.pq().pin())).is_err());
+        assert_eq!(RoomState::verify(&blob, &owner.peer_id(), &owner.sign_pk(), Some(&a.pq().pin())), Err(ErrorCode::AuthFailed));
+        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), None, RoomRole::Member), Err(ErrorCode::NotProved), "a member that comes back without its key");
 
         st.remove(1).unwrap();
         assert_eq!(st.remove(0), Err(ErrorCode::NotPermitted));
-        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), RoomRole::Member), Ok(3), "a used index never comes back, not even to the same person");
+        assert_eq!(st.admit(a.peer_id(), a.sign_pk(), Some(a.pq().pin()), RoomRole::Member), Ok(3), "a used index never comes back, not even to the same person");
         for i in 0..13u8 {
-            st.admit(PeerId([100 + i; 32]), [0; 32], RoomRole::Member).unwrap();
+            st.admit(PeerId([100 + i; 32]), [0; 32], None, RoomRole::Member).unwrap();
         }
         assert_eq!(st.members.len(), 16);
-        assert_eq!(st.admit(PeerId([200; 32]), [0; 32], RoomRole::Member), Err(ErrorCode::RoomFull));
+        assert_eq!(st.admit(PeerId([200; 32]), [0; 32], None, RoomRole::Member), Err(ErrorCode::RoomFull));
     }
 
     /// C-7: indices are unique over the room's life, the signed state carries the high ones, and
@@ -267,13 +322,13 @@ mod tests {
             PeerId(k)
         };
         for i in 1..NO_INDEX {
-            assert_eq!(st.admit(guest(i as u32), [0; 32], RoomRole::Member), Ok(i));
-            let blob = st.sign(&owner);
-            assert_eq!(RoomState::verify(&blob, &owner.peer_id(), &owner.sign_pk()).unwrap(), st);
+            assert_eq!(st.admit(guest(i as u32), [0; 32], None, RoomRole::Member), Ok(i));
+            let blob = st.sign(&owner).body(true).to_vec();
+            assert_eq!(RoomState::verify(&blob, &owner.peer_id(), &owner.sign_pk(), Some(&owner.pq().pin())).unwrap(), st);
             st.remove(i).unwrap();
         }
         assert!(st.full() && st.members.len() == 1);
-        assert_eq!(st.admit(guest(1000), [0; 32], RoomRole::Member), Err(ErrorCode::RoomFull));
+        assert_eq!(st.admit(guest(1000), [0; 32], None, RoomRole::Member), Err(ErrorCode::RoomFull));
     }
 
     #[test]

@@ -110,8 +110,9 @@ impl App {
             // The one copy in (see the module comment): `frame` views the other module's memory.
             frame.copy_to(&mut g.rx[..len]);
             let known = g.links[0].tor.as_ref().is_some_and(|t| t.sid == sid);
-            let crate::Inner { id, links, meta, inbox, rx, .. } = &mut *g;
+            let crate::Inner { id, links, meta, inbox, rx, room, saved, .. } = &mut *g;
             let crate::Link { sess, rtc, tor, id: lid, member, peer, .. } = &mut links[0];
+            crate::expect_pin(sess, room.as_ref(), saved.as_ref());
             let to = if known { tor.as_ref() } else { Some(&wire) };
             let mut out = crate::Out { rtc: rtc.as_ref(), tor: to, meta, inbox, peer, link: *lid, member: *member };
             let mut sink = |e: ephem_core::Event<'_>| crate::on_event(&mut out, e);

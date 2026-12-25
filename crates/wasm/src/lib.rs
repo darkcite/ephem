@@ -154,6 +154,8 @@ pub mod ev {
     /// The peer told where its devices can be woken (§30); bytes as its page wrote them, empty:
     /// nowhere any more. Not checked for being a contact.
     pub const WAKE: u32 = 37;
+    /// About a call (§32); bytes = what the peer's page wrote.
+    pub const CALL: u32 = 38;
 }
 
 /// Byte offsets inside the meta block.
@@ -678,20 +680,42 @@ pub(crate) fn on_event(o: &mut Out<'_>, e: Event<'_>) {
         // Handled once the borrow ends (`swap_onions`).
         Event::Device(_) => {}
         Event::Wake(b) => emit(ev::WAKE, 0.0, b),
+        // Never over Tor: a call shows both addresses.
+        Event::Call(b) => {
+            if o.rtc.is_some() {
+                emit(ev::CALL, 0.0, b);
+            }
+        }
         Event::Onion => o.inbox.push((o.link, rtype::ONION, Vec::new())),
         Event::Closed(e) => emit_err(ev::CLOSED, e),
     }
 }
 
-/// Direct 1:1 chat with a saved contact (§7.5): its HELLO is in, so it is told our onion key; or it
-/// told us its own, which goes to the contact. True if the contacts changed.
+/// Tells link session `s`, before a frame of a path that has not had its HELLO, by which
+/// post-quantum key its peer is known here (§31): as a member of the room, or as a contact.
+#[inline]
+pub(crate) fn expect_pin(s: &mut Session, room: Option<&room::Room>, saved: Option<&Saved>) {
+    if s.greeted() {
+        return;
+    }
+    let peer = s.remote();
+    let pin = room.and_then(|r| r.pin_of(&peer)).or_else(|| saved?.contacts.get(&peer)?.pq);
+    if let Some(pin) = pin {
+        s.expect(pin);
+    }
+}
+
+/// 1:1 chat with a saved contact (§7.5): its HELLO is in, so its post-quantum key is remembered
+/// (§31) and it is told our onion key; or it told us its own, which goes to the contact. True if
+/// the contacts changed.
 pub(crate) fn swap_onions(g: &mut Inner, id: u32, rt: u8) -> bool {
     let Some(i) = g.find(id) else { return false };
     let peer = g.links[i].sess.remote();
     let Some(c) = g.saved.as_ref().and_then(|s| s.contacts.get(&peer)).copied() else { return false };
     if rt == room::HELLO {
         tell_onion(g, i);
-        return false;
+        let pq = g.links[i].sess.peer_pq();
+        return pq.is_some_and(|pq| g.saved.as_mut().is_some_and(|s| s.contacts.set_pin(&peer, pq)));
     }
     let Some(o) = g.links[i].sess.contact_onion() else { return false };
     let news = c.flags & contacts::cflags::HAS_ONION == 0 || c.onion_pk != o;
@@ -1108,6 +1132,9 @@ impl App {
             (Some(l), Some(sv)) if room.is_none() && l.sess.ever_connected() && !l.sess.transfer() => {
                 let c = &mut sv.contacts;
                 let r = c.save(l.sess.remote(), Some(l.sess.peer_sign_pk()), l.sess.sas_confirmed(), nick.trim().as_bytes(), (now_ms() / 1000) as u32);
+                if let Some(pq) = l.sess.peer_pq() {
+                    c.set_pin(&l.sess.remote(), pq);
+                }
                 // The contact's onion, from a Tor chat or told in a direct one: "Connect" without a
                 // code (§28.7).
                 r.and_then(|()| l.sess.contact_onion().map_or(Ok(()), |o| c.set_onion(&l.sess.remote(), o)))
@@ -1754,6 +1781,35 @@ impl App {
         };
         drop(g);
         status(r)
+    }
+
+    /// Whether the selected chat can have a call now (§32): 1 yes, 0 no (not a connected direct 1:1
+    /// chat), 2 the peer's version knows none.
+    pub fn can_call(&self) -> u32 {
+        let g = self.inner.borrow();
+        match g.primary().filter(|_| g.room.is_none()).map(|i| &g.links[i]) {
+            Some(l) if l.rtc.is_some() && l.sess.state() == State::Connected => 2 - u32::from(l.sess.takes_calls()),
+            _ => 0,
+        }
+    }
+
+    /// Sends the page's bytes about a call to the peer of the selected chat (§32).
+    pub fn send_call(&self, body: &[u8]) -> u32 {
+        let mut g = self.inner.borrow_mut();
+        let r = match g.primary().filter(|i| g.room.is_none() && g.links[*i].rtc.is_some()) {
+            Some(i) => {
+                let now = now_ms();
+                on_link!(g, i, |s, k, _t| s.send_call(now, body, &mut k))
+            }
+            None => Err(ErrorCode::NotPermitted),
+        };
+        drop(g);
+        status(r)
+    }
+
+    /// The STUN servers in use, one per line.
+    pub fn stun(&self) -> String {
+        self.inner.borrow().stun.join("\n")
     }
 
     /// Who runs the push service at `host`: empty if it is none we know (§30).

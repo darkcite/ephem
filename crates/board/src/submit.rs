@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
 //! The submit format (G.6.1): a fixed 188-byte header, then `s` (dag-cbor). Boards are
-//! text only, for good (G.7). Everything needed to refuse a submission is in the header, so the host checks the
+//! text only, for good (G.7). A post under a trip and a helper's action end with a post-quantum
+//! proof (§31). Everything needed to refuse a submission is in the header, so the host checks the
 //! proof of work before reading a single body byte. Little-endian, parsed in place.
 //!
 //! | Off | Size | Field |
 //! |---|---|---|
 //! | 0 | 4 | `magic` `EPB2` |
 //! | 4 | 1 | `kind` |
-//! | 5 | 1 | `flags` (bit0 sage; others 0 in v1) |
+//! | 5 | 1 | `flags` (bit 0 sage, bit 1 a proof follows the body) |
 //! | 6 | 2 | `text_len` |
 //! | 8 | 4 | `img_len` (always 0: text only) |
 //! | 12 | 4 | `epoch` |
@@ -23,12 +24,19 @@
 use crate::pow::SOLUTION_LEN;
 use blake2::Blake2b;
 use blake2::digest::{Digest, consts::U32};
+use ephem_pqsig::{Key, PK_LEN, Pin, SIG_LEN};
 
 pub const MAGIC: &[u8; 4] = b"EPB2";
 pub const HEADER_LEN: usize = 188;
 /// `s` (the action map for owner actions), dag-cbor.
 pub const MAX_TEXT: usize = 2_400;
-pub const MAX_SUBMIT: usize = HEADER_LEN + MAX_TEXT;
+pub const MAX_SUBMIT: usize = HEADER_LEN + MAX_TEXT + PROOF_LEN;
+/// A post-quantum proof after the body: ML-DSA-65 public key ‖ signature over the header's fields
+/// ([`flag::PROOF`], §31).
+pub const PROOF_LEN: usize = PK_LEN + SIG_LEN;
+/// The header without its `sig`: what the proof signs (`h` stands for the body).
+const FIELDS: usize = 124;
+const PROOF: &[u8] = b"ephem-board-proof-v1";
 
 /// Submission kinds (`kind`).
 pub mod kind {
@@ -37,12 +45,13 @@ pub mod kind {
     pub const SELF_DELETE: u8 = 3;
     pub const REPORT: u8 = 4;
     pub const ACTION: u8 = 5;
-    pub const CAPCODE: u8 = 6;
 }
 
 pub mod flag {
     pub const SAGE: u8 = 1 << 0;
-    pub const KNOWN: u8 = SAGE;
+    /// The body is followed by a proof ([`super::PROOF_LEN`]).
+    pub const PROOF: u8 = 1 << 1;
+    pub const KNOWN: u8 = SAGE | PROOF;
 }
 
 /// A parsed header: plain values, copied out of the 188 bytes (no allocation).
@@ -89,7 +98,7 @@ impl Header {
             solution: arr(b, 108),
             sig: arr(b, 124),
         };
-        let ok = (kind::THREAD..=kind::CAPCODE).contains(&h.kind)
+        let ok = (kind::THREAD..=kind::ACTION).contains(&h.kind)
             && h.flags & !flag::KNOWN == 0
             && (1..=MAX_TEXT as u16).contains(&h.text_len)
             && h.img_len == 0 // boards never carry images (G.7)
@@ -97,10 +106,30 @@ impl Header {
         ok.then_some(h)
     }
 
-    /// The whole request's length (header + body), what `Content-Length` must say.
+    /// The whole request's length (header, body, proof), what `Content-Length` must say.
     #[inline]
     pub fn total_len(&self) -> usize {
-        HEADER_LEN + self.text_len as usize + self.img_len as usize
+        HEADER_LEN + self.text_len as usize + self.img_len as usize + if self.flags & flag::PROOF != 0 { PROOF_LEN } else { 0 }
+    }
+
+    /// The text of `body` (what follows the header), if its length and hash are the header's.
+    pub fn text<'a>(&self, body: &'a [u8]) -> Option<&'a [u8]> {
+        let text = body.get(..self.text_len as usize)?;
+        (body.len() + HEADER_LEN == self.total_len() && body_hash(text) == self.h).then_some(text)
+    }
+
+    /// The post-quantum key that proved it sent this: `Ok(None)` without a proof, `Err` for a bad
+    /// one. `body` is what follows the header, its length checked ([`Self::text`]).
+    #[allow(clippy::result_unit_err, reason = "one way to fail: the proof is wrong")]
+    pub fn proved(&self, body: &[u8]) -> Result<Option<Pin>, ()> {
+        if self.flags & flag::PROOF == 0 {
+            return Ok(None);
+        }
+        let mut head = [0; HEADER_LEN];
+        self.write(&mut head);
+        let (pk, sig) = body.get(self.text_len as usize..).and_then(|p| p.split_first_chunk::<PK_LEN>()).ok_or(())?;
+        let sig: &[u8; SIG_LEN] = sig.try_into().map_err(|_| ())?;
+        if ephem_pqsig::verify(pk, PROOF, &head[..FIELDS], sig) { Ok(Some(ephem_pqsig::pin(pk))) } else { Err(()) }
     }
 
     pub fn write(&self, out: &mut [u8; HEADER_LEN]) {
@@ -118,6 +147,13 @@ impl Header {
         out[108..124].copy_from_slice(&self.solution);
         out[124..188].copy_from_slice(&self.sig);
     }
+}
+
+/// The proof that the holder of `key` sends the request with header `head`: `out` is what follows
+/// its body.
+pub fn prove(key: &Key, head: &[u8; HEADER_LEN], out: &mut [u8; PROOF_LEN]) {
+    out[..PK_LEN].copy_from_slice(key.public());
+    out[PK_LEN..].copy_from_slice(&key.sign(PROOF, &head[..FIELDS]));
 }
 
 /// `h` of a body (`s`).

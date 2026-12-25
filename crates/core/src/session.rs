@@ -22,9 +22,10 @@ use ephem_proto::buf::{Buf, Rd};
 use ephem_proto::candidate::CandidateBin;
 use ephem_proto::code::{Code, IceParams, Kind, MAX_CODE_LEN, flags};
 use ephem_proto::file::{FILE_CHUNK, FileKind, FileMeta, MAX_FILE};
-use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_FRAME, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
+use ephem_proto::frame::{self, FrameType, HEADER_LEN, Header, MAX_CALL, MAX_FRAME, MAX_TEXT, Records, TAG_LEN, rflags, rtype};
 use ephem_proto::sdp::{self, MAX_SDP_LEN};
 use ephem_proto::wake::MAX_WAKE;
+use ephem_pqsig::{PK_LEN, Pin, SIG_LEN};
 
 /// Idle interval after which a PING is sent (§12).
 pub const PING_IDLE_MS: u64 = 15_000;
@@ -98,6 +99,8 @@ pub mod caps {
     pub const FILES: u32 = 1 << 9;
     /// The sender knows voice messages; another peer that takes files gets a plain file.
     pub const VOICE: u32 = 1 << 10;
+    /// The sender knows calls (§32).
+    pub const CALLS: u32 = 1 << 11;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -306,6 +309,8 @@ pub enum Event<'a> {
     Onion,
     /// The peer told where its devices can be woken (§30).
     Wake(&'a [u8]),
+    /// What the peer's page says about a call (§32).
+    Call(&'a [u8]),
     /// Our other device sent these bytes (§7.7).
     Device(&'a [u8]),
     /// Chat closed: by the peer (GOODBYE), by an error, or by expiry.
@@ -379,6 +384,12 @@ pub struct Session {
     // ---- chat ----
     local: PeerId,
     sign_pk: [u8; 32],
+    /// Our post-quantum key, and the one the peer is known by: it proved it here before, or the
+    /// page says so ([`Self::expect`]). Then nothing goes out before it has proved it again (§31).
+    pq: ephem_pqsig::Key,
+    peer_pq: Option<Pin>,
+    /// The handshake hash of this path: what both sides' proofs sign.
+    hh: [u8; 32],
     remote: PeerId,
     room_id: [u8; 16],
     /// PeerIdx of this side and of the peer: 0/1 by the first path's roles in a 1:1 chat, the
@@ -500,6 +511,17 @@ fn too_large(_: ()) -> ErrorCode {
     ErrorCode::MessageTooLarge
 }
 
+/// What a peer signs to prove its post-quantum key (§31): this connection's handshake and who it
+/// is in it, so a proof serves nowhere else and not in the other direction.
+const PROOF: &[u8] = b"ephem-identity-proof-v1";
+
+fn proof_message(hh: &[u8; 32], who: &PeerId) -> [u8; 64] {
+    let mut m = [0; 64];
+    m[..32].copy_from_slice(hh);
+    m[32..].copy_from_slice(&who.0);
+    m
+}
+
 impl Session {
     fn blank(role: Role, id: &Identity, privacy: Privacy, drop_ipv6: bool, settings: Settings) -> Self {
         let mut session_id = [0u8; 8];
@@ -540,6 +562,9 @@ impl Session {
             first_tries: 0,
             local: id.peer_id(),
             sign_pk: id.sign_pk(),
+            pq: id.pq().clone(),
+            peer_pq: None,
+            hh: [0; 32],
             remote: PeerId([0; 32]),
             room_id: [0; 16],
             me_idx: 0,
@@ -986,6 +1011,19 @@ impl Session {
         self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::WAKE, rflags::IGNORABLE, body))
     }
 
+    /// Whether the peer's version knows calls.
+    pub fn takes_calls(&self) -> bool {
+        self.peer_caps & caps::CALLS != 0
+    }
+
+    /// Sends what our page says about a call (§32). The adapter allows it on a direct path only.
+    pub fn send_call(&mut self, now_ms: u64, body: &[u8], sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
+        if !self.connected() || !self.takes_calls() || self.transfer || self.device || self.code_flags & flags::GROUP != 0 || body.len() > MAX_CALL {
+            return Err(ErrorCode::NotPermitted);
+        }
+        self.send_records(now_ms, sink, |b| frame::write_record(b, rtype::CALL, rflags::IGNORABLE, body))
+    }
+
     /// Whether this chat may go on through Tor (§13.5): a direct 1:1 chat that lost its path, or
     /// never found one after both codes were exchanged.
     pub fn can_continue(&self) -> bool {
@@ -1236,6 +1274,7 @@ impl Session {
         }
         let (tr, hh) = hs.finish()?;
         self.tr = Some(tr);
+        self.hh = hh;
         if !self.ever_connected {
             self.first_hh.get_or_insert(hh);
             self.m1.get_mut(..m1.len()).ok_or(ErrorCode::CryptoFailed)?.copy_from_slice(m1);
@@ -1645,6 +1684,7 @@ impl Session {
         }
         let (tr, hh) = self.hs.take().ok_or(ErrorCode::CryptoFailed)?.finish()?;
         self.tr = Some(tr);
+        self.hh = hh;
         let sas = match &self.nonce {
             Some(r) => Sas::from_committed(&hh, r),
             None => Sas::from_handshake_hash(&hh),
@@ -1688,7 +1728,7 @@ impl Session {
     /// The first frames of a connected path: HELLO, then everything still waiting.
     fn greet(&mut self, now_ms: u64, sink: &mut impl FnMut(Event<'_>)) -> Result<(), ErrorCode> {
         self.send_hello(now_ms, sink)?;
-        self.flush(now_ms, sink)
+        if self.connected() { self.flush(now_ms, sink) } else { Ok(()) }
     }
 
     /// Resends every unacknowledged CHAT (the receiver drops duplicates), then every unconfirmed
@@ -1797,6 +1837,7 @@ impl Session {
         let mut pong = None;
         let mut send_identity = false;
         let mut greet = false;
+        let mut unproved = false;
         let mut restarted = false;
         let mut load = false;
         for rec in Records::new(plain) {
@@ -1837,6 +1878,13 @@ impl Session {
                     } else {
                         return Err(Bad);
                     };
+                    // The peer proves the key we know it by, before anything it says counts.
+                    let proved = self.proved(Records::new(plain).nth(1).transpose()?)?;
+                    if self.peer_pq.is_some() && proved != self.peer_pq {
+                        return Err(ErrorCode::NotProved);
+                    }
+                    unproved = self.peer_pq.is_some();
+                    self.peer_pq = proved;
                     self.hello_rx = true;
                     self.peer_caps = peer_caps;
                     self.peer_sign_pk = sign_pk;
@@ -2054,6 +2102,12 @@ impl Session {
                     }
                     sink(Event::Wake(rec.body));
                 }
+                rtype::CALL if !self.transfer && !self.device && self.code_flags & flags::GROUP == 0 => {
+                    if rec.body.len() > MAX_CALL {
+                        return Err(Bad);
+                    }
+                    sink(Event::Call(rec.body));
+                }
                 rtype::SIGNAL_OFFER | rtype::SIGNAL_ANSWER => {
                     let n = r.u8().ok_or(Bad)?;
                     let ice = IceParams::decode_body(&mut r, n).ok_or(Bad)?;
@@ -2150,7 +2204,7 @@ impl Session {
         }
         if greet {
             self.greet(now_ms, sink)?;
-        } else if self.held_back && self.peer_caps != 0 {
+        } else if unproved || (self.held_back && self.peer_caps != 0) {
             self.flush(now_ms, sink)?;
         }
         if restarted && self.chat_ttl_s != 0 && self.room.is_none() && !self.pending.is_full() {
@@ -2230,6 +2284,7 @@ impl Session {
         caps::RESUME
             | caps::FILES
             | caps::VOICE
+            | caps::CALLS
             | if self.settings.read_receipts { caps::READ } else { 0 }
             | if self.settings.typing { caps::TYPING } else { 0 }
             | if self.scanned { caps::SCANNED } else { 0 }
@@ -2243,6 +2298,8 @@ impl Session {
         let session = self.session_id;
         // Contact dialer: reveals the nonce message 1 committed to (C-1).
         let nonce = self.nonce.clone();
+        let pk = *self.pq.public();
+        let proof = self.proves().then(|| self.pq.sign(PROOF, &proof_message(&self.hh, &self.local)));
         self.send_records(now_ms, sink, |b| {
             // Straight into the TX buffer, which is encrypted in place: no other copy of the nonce.
             let len = 2 + 4 + 2 + 32 + 1 + nick_len + session.len() + nonce.as_ref().map_or(0, |r| r.bytes().len());
@@ -2260,7 +2317,12 @@ impl Session {
             if let Some(r) = &nonce {
                 b.put(r.bytes())?;
             }
-            Ok(())
+            let Some(sig) = &proof else { return Ok(()) };
+            b.u8(rtype::PROOF)?;
+            b.u8(rflags::IGNORABLE)?;
+            b.u16((PK_LEN + SIG_LEN) as u16)?;
+            b.put(&pk)?;
+            b.put(sig)
         })
     }
 
@@ -2277,9 +2339,45 @@ impl Session {
         Ok(())
     }
 
+    /// Whether records may go out: a peer we know by its post-quantum key has to prove it first.
     #[inline(always)]
     fn connected(&self) -> bool {
-        self.state == State::Connected
+        self.state == State::Connected && (self.hello_rx || self.peer_pq.is_none())
+    }
+
+    /// Whether chats of this kind carry the proof (§31): not between our own devices, whose secret
+    /// is stronger, nor an identity transfer, whose identities live for minutes.
+    #[inline(always)]
+    fn proves(&self) -> bool {
+        !self.transfer && !self.device
+    }
+
+    /// The post-quantum key the peer proved with the record after its HELLO: `Ok(None)` without one
+    /// (an older version), an error for a bad one.
+    fn proved(&self, rec: Option<frame::Record<'_>>) -> Result<Option<Pin>, ErrorCode> {
+        let Some(rec) = rec.filter(|r| r.rtype == rtype::PROOF && self.proves()) else { return Ok(None) };
+        let (pk, sig) = rec.body.split_first_chunk::<PK_LEN>().ok_or(ErrorCode::NotProved)?;
+        let sig: &[u8; SIG_LEN] = sig.try_into().map_err(|_| ErrorCode::NotProved)?;
+        if ephem_pqsig::verify(pk, PROOF, &proof_message(&self.hh, &self.remote), sig) { Ok(Some(ephem_pqsig::pin(pk))) } else { Err(ErrorCode::NotProved) }
+    }
+
+    /// The page knows the peer by post-quantum key `pin` (a contact, a room member): the chat goes
+    /// on only if it proves it. Counts until the path's HELLO.
+    pub fn expect(&mut self, pin: Pin) {
+        if !self.hello_rx && self.proves() && self.peer_pq.is_none() {
+            self.peer_pq = Some(pin);
+        }
+    }
+
+    /// Whether this path has had the peer's HELLO.
+    #[inline(always)]
+    pub fn greeted(&self) -> bool {
+        self.hello_rx
+    }
+
+    /// The post-quantum key the peer proved on this path.
+    pub fn peer_pq(&self) -> Option<Pin> {
+        self.peer_pq.filter(|_| self.hello_rx)
     }
 
     // ---- user actions ----

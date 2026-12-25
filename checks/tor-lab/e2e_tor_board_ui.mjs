@@ -81,7 +81,7 @@ try {
   const link = await o.inputValue('#bo-link');
   const onion = link.match(/&o=([a-z2-7]{56}\.onion)/)?.[1];
   check('the owner creates a board in My channels: a #B= link, listed with ▦',
-    /\/tor\.html#B=k51[a-z0-9]+&o=[a-z2-7]{56}\.onion$/.test(link) && /▦ Lab \/b\//.test(await o.textContent('#board-owns')), link.slice(-90));
+    /\/tor\.html#B=k51[a-z0-9]+&o=[a-z2-7]{56}\.onion&q=[a-z2-7]{52}$/.test(link) && /▦ Lab \/b\//.test(await o.textContent('#board-owns')), link.slice(-90));
 
   // ---- reader A: the link, the catalog, a thread from the reply box ----
   const a = await page('reader A');

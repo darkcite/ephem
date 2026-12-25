@@ -15,7 +15,6 @@
 //! qualified go first, then qualified ones younger than a day, and regulars (a day or older)
 //! last.
 
-use crate::board::cap;
 use crate::limits;
 use crate::note;
 use crate::pipeline::Efforts;
@@ -23,6 +22,7 @@ use crate::post::Signed;
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{Tag, XChaCha20Poly1305, XNonce};
 use ephem_channel::cbor::{self, Value};
+use ephem_pqsig::Pin;
 
 pub const NONCE: usize = 24;
 const TAG: usize = 16;
@@ -65,7 +65,6 @@ pub struct Helper {
 pub struct Held {
     pub s: Signed,
     pub sig: [u8; 64],
-    pub cap: u8,
     /// When it arrived (Unix seconds).
     pub at: u64,
     /// The effort it paid (a full queue keeps the highest, BC-6).
@@ -79,6 +78,9 @@ pub struct Known {
     pub first: u32,
     pub last: u32,
     pub hours: u8,
+    /// The post-quantum key that first proved it holds this trip (§31): from then on no other may
+    /// use it.
+    pub q: Option<Pin>,
 }
 
 impl Known {
@@ -147,10 +149,17 @@ impl Own {
         self.known.iter().any(|x| x.k == *k)
     }
 
-    /// Remembers a trip key that posted at `now_s`.
-    pub fn saw_trip(&mut self, k: &[u8; 32], now_s: u64) {
+    /// Whether a request signed by trip `k`, and proved by `q`, is its owner's: the first proof
+    /// binds the trip to that key.
+    pub fn is_owner(&self, k: &[u8; 32], q: Option<&Pin>) -> bool {
+        self.known.iter().find(|x| x.k == *k).and_then(|x| x.q.as_ref()).is_none_or(|bound| q == Some(bound))
+    }
+
+    /// Remembers a trip key that posted at `now_s`, and the post-quantum key that proved it.
+    pub fn saw_trip(&mut self, k: &[u8; 32], q: Option<Pin>, now_s: u64) {
         let hour = (now_s / 3600) as u32;
         if let Some(x) = self.known.iter_mut().find(|x| x.k == *k) {
+            x.q = x.q.or(q);
             if x.last != hour {
                 (x.last, x.hours) = (hour, x.hours.saturating_add(1));
             }
@@ -158,12 +167,14 @@ impl Own {
         }
         if self.known.len() == KNOWN {
             // Never qualified, then young, then regulars; the least recently seen of the first
-            // group that has one.
-            let rank = |x: &Known| (u8::from(x.qualified()) + u8::from(x.qualified() && hour.saturating_sub(x.first) >= REGULAR_H), x.last);
+            // group that has one. A helper's or approved trip goes last of all: with it would go
+            // the key it is bound to.
+            let trusted = |x: &Known| self.is_helper(&x.k) || self.approved.contains(&x.k);
+            let rank = |x: &Known| (trusted(x), u8::from(x.qualified()) + u8::from(x.qualified() && hour.saturating_sub(x.first) >= REGULAR_H), x.last);
             let (i, _) = self.known.iter().enumerate().min_by_key(|(_, x)| rank(x)).expect("a full list");
             self.known.swap_remove(i);
         }
-        self.known.push(Known { k: *k, first: hour, last: hour, hours: 1 });
+        self.known.push(Known { k: *k, first: hour, last: hour, hours: 1, q });
     }
 
     /// Notes a report of post `no`. A full list drops the post reported least, then longest ago.
@@ -197,13 +208,13 @@ impl Own {
             ("v", Value::Uint(1)),
             ("bans", keys(&self.bans)),
             ("approved", keys(&self.approved)),
-            ("known", Value::Array(self.known.iter().map(|x| Value::Array(vec![Value::Bytes(x.k.to_vec()), Value::Uint(u64::from(x.first)), Value::Uint(u64::from(x.last)), Value::Uint(u64::from(x.hours))])).collect())),
+            ("known", Value::Array(self.known.iter().map(|x| Value::Array(vec![Value::Bytes(x.k.to_vec()), Value::Uint(u64::from(x.first)), Value::Uint(u64::from(x.last)), Value::Uint(u64::from(x.hours)), x.q.map_or(Value::Null, |q| Value::Bytes(q.to_vec()))])).collect())),
             (
                 "held",
                 Value::Array(
                     self.held
                         .iter()
-                        .map(|h| cbor::map(vec![("s", h.s.to_value()), ("sig", Value::Bytes(h.sig.to_vec())), ("cap", Value::Uint(u64::from(h.cap))), ("at", Value::Uint(h.at)), ("effort", Value::Uint(u64::from(h.effort)))]))
+                        .map(|h| cbor::map(vec![("s", h.s.to_value()), ("sig", Value::Bytes(h.sig.to_vec())), ("at", Value::Uint(h.at)), ("effort", Value::Uint(u64::from(h.effort)))]))
                         .collect(),
                 ),
             ),
@@ -246,8 +257,15 @@ impl Own {
             .iter()
             .map(|x| match x {
                 // Before BC-5: a bare key, kept as a qualified regular.
-                Value::Bytes(b) => Some(Known { k: b.as_slice().try_into().ok()?, first: 0, last: 0, hours: QUALIFY_HOURS }),
-                Value::Array(a) if a.len() == 4 => Some(Known { k: a[0].bytes()?.try_into().ok()?, first: u32_of(&a[1])?, last: u32_of(&a[2])?, hours: u8::try_from(a[3].uint()?).ok()? }),
+                Value::Bytes(b) => Some(Known { k: b.as_slice().try_into().ok()?, first: 0, last: 0, hours: QUALIFY_HOURS, q: None }),
+                // Four fields before §31.
+                Value::Array(a) if a.len() == 4 || a.len() == 5 => {
+                    let q = match a.get(4) {
+                        None | Some(Value::Null) => None,
+                        Some(q) => Some(q.bytes()?.try_into().ok()?),
+                    };
+                    Some(Known { k: a[0].bytes()?.try_into().ok()?, first: u32_of(&a[1])?, last: u32_of(&a[2])?, hours: u8::try_from(a[3].uint()?).ok()?, q })
+                }
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
@@ -259,9 +277,8 @@ impl Own {
             .iter()
             .map(|h| {
                 let s = Signed::from_value(h.get("s")?).ok()?;
-                let c = u8::try_from(h.get("cap")?.uint()?).ok().filter(|c| *c <= cap::OWNER)?;
                 let effort = h.get("effort").map_or(Some(0), |e| e.uint().and_then(|e| u32::try_from(e).ok()))?;
-                Some(Held { s, sig: h.get("sig")?.bytes()?.try_into().ok()?, cap: c, at: h.get("at")?.uint()?, effort })
+                Some(Held { s, sig: h.get("sig")?.bytes()?.try_into().ok()?, at: h.get("at")?.uint()?, effort })
             })
             .collect::<Option<Vec<_>>>()?;
         let sw = v.get("sw")?;
@@ -353,29 +370,50 @@ mod tests {
         let mut o = Own::default();
         let t0 = 1_790_000_000;
         let regular = [7u8; 32];
-        o.saw_trip(&regular, t0);
+        o.saw_trip(&regular, None, t0);
         assert!(!o.trip_ok(&regular), "one hour is not enough");
-        o.saw_trip(&regular, t0 + 3600);
+        o.saw_trip(&regular, None, t0 + 3600);
         assert!(o.trip_ok(&regular));
         let later = t0 + 2 * 24 * 3600;
         for i in 0..KNOWN as u32 + 100 {
             let mut k = [0u8; 32];
             k[..4].copy_from_slice(&i.to_le_bytes());
-            o.saw_trip(&k, later);
+            o.saw_trip(&k, None, later);
             assert!(!o.trip_ok(&k), "a burst of new trips");
         }
         assert!(o.trip_ok(&regular), "the regular is still known");
+    }
+
+    /// The first proof binds a trip; a helper's binding survives a flood of new trips.
+    #[test]
+    fn a_trip_belongs_to_the_first_key_that_proves_it() {
+        let mut o = Own::default();
+        let (k, t0) = ([7u8; 32], 1_790_000_000);
+        assert!(o.is_owner(&k, None) && o.is_owner(&k, Some(&[1; 32])), "unknown");
+        o.saw_trip(&k, None, t0);
+        assert!(o.is_owner(&k, None), "never proved: an app before the proofs");
+        o.saw_trip(&k, Some([1; 32]), t0);
+        o.saw_trip(&k, Some([2; 32]), t0);
+        assert!(o.is_owner(&k, Some(&[1; 32])));
+        assert!(!o.is_owner(&k, Some(&[2; 32])) && !o.is_owner(&k, None));
+        o.helpers.push(Helper { k, name: String::new() });
+        for i in 0..KNOWN as u32 + 100 {
+            let mut x = [0u8; 32];
+            x[..4].copy_from_slice(&i.to_le_bytes());
+            o.saw_trip(&x, None, t0 + 48 * 3600);
+        }
+        assert!(!o.is_owner(&k, None), "still bound");
     }
 
     fn sample() -> Own {
         let mut o = Own::default();
         o.bans.push([1; 32]);
         o.approved.push([2; 32]);
-        o.saw_trip(&[3; 32], 1_790_000_000);
+        o.saw_trip(&[3; 32], Some([13; 32]), 1_790_000_000);
         o.sw.premod = true;
         o.efforts = Efforts { reply: 9, thread: 99 };
         let s = Signed { b: "k51x".into(), t: 4, k: [5; 32], n: [6; 16], sub: String::new(), body: "held".into(), sage: false, e: 7, trip: true };
-        o.held.push(Held { s, sig: [8; 64], cap: 0, at: 1_790_000_000, effort: 700 });
+        o.held.push(Held { s, sig: [8; 64], at: 1_790_000_000, effort: 700 });
         o
     }
 
@@ -396,7 +434,7 @@ mod tests {
         o.bans = vec![[1; 32]; BANS];
         o.approved = vec![[2; 32]; APPROVED];
         for i in 0..KNOWN + 10 {
-            o.saw_trip(&[(i % 251) as u8, (i / 251) as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], u64::MAX / 2);
+            o.saw_trip(&[(i % 251) as u8, (i / 251) as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], Some([9; 32]), u64::MAX / 2);
         }
         assert_eq!(o.known.len(), KNOWN);
         let h = o.held[0].clone();
@@ -407,7 +445,7 @@ mod tests {
             o.report(no, &"w".repeat(note::WHY), 1_790_000_000 + no);
         }
         assert_eq!(o.reports.len(), REPORTS);
-        let sealed = o.seal(&[9; 32], &[10; 32], &[11; NONCE]).expect("within the 64 KiB cap");
+        let sealed = o.seal(&[9; 32], &[10; 32], &[11; NONCE]).expect("within the cap");
         let back = Own::open(&[9; 32], &[10; 32], &sealed).unwrap();
         assert!(o.reports.ends_with(&back.reports), "the newest reports that fit");
         assert_eq!(Own { reports: o.reports.clone(), ..back }, o);

@@ -91,6 +91,11 @@ fn status(resp: &[u8]) -> u16 {
 /// A poster: its key, and whether that key is a trip (stable on the board).
 struct Poster(SigningKey, bool);
 
+/// The post-quantum key a trip proves itself with.
+fn beside(key: &SigningKey) -> ephem_pqsig::Key {
+    ephem_pqsig::Key::beside(key.as_bytes())
+}
+
 impl Poster {
     /// `GET /pow`, solve, sign, `POST /submit`: the request bytes (kept for a retry).
     fn submission(&self, h: &mut Host, now_ms: u64, t: u64, sub: &str, text: &str, sage: bool) -> Vec<u8> {
@@ -104,7 +109,7 @@ impl Poster {
         let mut c = Challenge::new(&name.to_bytes(), &info.seed, if t == 0 { kind::THREAD } else { kind::REPLY }, t, &k, &n, effort).unwrap();
         let solution = pow::solve(&mut c, &mut n, effort, &mut SolverMemory::new(), 10_000).unwrap();
         let s = Signed { b: name.to_text(), t, k, n, sub: sub.into(), body: text.into(), sage, e: info.epoch, trip: self.1 };
-        gateway::submit_request("board.onion", &submission(&s, &self.0, effort, solution).unwrap())
+        gateway::submit_request("board.onion", &submission(&s, &self.0, self.1.then(|| beside(&self.0)).as_ref(), effort, solution).unwrap())
     }
 
     fn post(&self, h: &mut Host, now_ms: u64, t: u64, sub: &str, text: &str, sage: bool) -> Answer {
@@ -117,14 +122,14 @@ impl Poster {
 fn read(h: &mut Host, now_ms: u64, threads: &[u64]) -> View {
     let (record, root, mut blocks) = gateway::parse_index(&body(&serve(h, &get(&format!("/ipns/{}?format=ephem-board", h.served.name_text())), now_ms))).unwrap();
     let name = h.served.name.clone();
-    let index = verify::verify(&name, &record, &blocks, now_ms, 0, &[]).unwrap();
+    let index = verify::verify(&name, &record, &blocks, now_ms, 0, &[], None).unwrap();
     assert_eq!(index.root, root);
     for no in threads {
         let cid = &index.catalog.iter().find(|c| c.no == *no).unwrap().thread;
         let (_, b) = car::read(&body(&serve(h, &get(&format!("/ipfs/{}?format=car", cid.to_text())), now_ms))).unwrap();
         blocks.extend(b);
     }
-    verify::verify(&name, &record, &blocks, now_ms, 0, &[]).unwrap()
+    verify::verify(&name, &record, &blocks, now_ms, 0, &[], None).unwrap()
 }
 
 /// The page's block store, kept by the deltas alone.
@@ -319,7 +324,7 @@ fn owner_moderation() {
     let (record, blocks): (Vec<u8>, Vec<_>) = (h.served.record.clone(), h.served.blocks().map(|(c, b)| (c.clone(), b.to_vec())).collect());
     let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
     let name = h.served.name.clone();
-    let rec = ephem_channel::ipns::verify(&name, &record, 0).unwrap();
+    let rec = ephem_channel::ipns::verify(&name, &record, 0, None).unwrap();
     let root = Cid::parse(rec.value.strip_prefix("/ipfs/").unwrap()).unwrap();
     let mut view = verify::read(&key.verifying_key(), &name, &root, &blocks, &[]).unwrap();
     view.sequence = rec.sequence;
@@ -351,9 +356,9 @@ fn a_stale_root_shows_later_deletions() {
     let fresh = read(&mut h, ms, &[t]);
     let known: Vec<[u8; 32]> = fresh.dels.iter().map(|(x, _)| *x).collect();
     let name = h.served.name.clone();
-    let stale = verify::verify(&name, &old_record, &old, ms, 0, &[]).unwrap();
+    let stale = verify::verify(&name, &old_record, &old, ms, 0, &[], None).unwrap();
     assert!(matches!(stale.threads[0].entries[1], Entry::Post(_)), "without the newer list the old root still shows it");
-    let stale = verify::verify(&name, &old_record, &old, ms, 0, &known).unwrap();
+    let stale = verify::verify(&name, &old_record, &old, ms, 0, &known, None).unwrap();
     assert!(matches!(stale.threads[0].entries[1], Entry::Tomb { .. }), "a reader who saw the newer deletion list sees a tombstone");
 }
 
@@ -389,14 +394,14 @@ fn stale_mode_after_expiry() {
     let (record, blocks): (Vec<u8>, Vec<_>) = (h.served.record.clone(), h.served.blocks().map(|(c, b)| (c.clone(), b.to_vec())).collect());
     let name = h.served.name.clone();
     let later = ms + (ephem_board::limits::VALIDITY_S + 3600) * 1000;
-    assert!(verify::verify(&name, &record, &blocks, later, 0, &[]).is_err(), "expired after 72 h");
-    let v = verify::verify_stale(&name, &record, &blocks, later, 0, &[]).unwrap();
+    assert!(verify::verify(&name, &record, &blocks, later, 0, &[], None).is_err(), "expired after 72 h");
+    let v = verify::verify_stale(&name, &record, &blocks, later, 0, &[], None).unwrap();
     assert!(v.stale, "shown as stale");
-    assert!(!verify::verify_stale(&name, &record, &blocks, ms, 0, &[]).unwrap().stale, "fresh is not stale");
+    assert!(!verify::verify_stale(&name, &record, &blocks, ms, 0, &[], None).unwrap().stale, "fresh is not stale");
     let mut bad = record.clone();
     let n = bad.len() - 10;
     bad[n] ^= 1;
-    assert!(verify::verify_stale(&name, &bad, &blocks, later, 0, &[]).is_err(), "a forged record is not let through as stale");
+    assert!(verify::verify_stale(&name, &bad, &blocks, later, 0, &[], None).is_err(), "a forged record is not let through as stale");
     let _ = &mut h;
 }
 
@@ -418,7 +423,14 @@ fn see_also_links() {
 }
 
 /// A note of kind `k` about post `no`, as its sender submits it; a report brings its work.
+#[allow(clippy::too_many_arguments, reason = "the fields of a note, one by one")]
 fn noted(h: &mut Host, now_ms: u64, key: &SigningKey, k: u8, no: u64, what: u8, why: &str, nonce: u8) -> Vec<u8> {
+    noted_by(h, now_ms, key, (k == kind::ACTION).then(|| beside(key)).as_ref(), k, no, what, why, nonce)
+}
+
+/// The same, proved by `pq`.
+#[allow(clippy::too_many_arguments)]
+fn noted_by(h: &mut Host, now_ms: u64, key: &SigningKey, pq: Option<&ephem_pqsig::Key>, k: u8, no: u64, what: u8, why: &str, nonce: u8) -> Vec<u8> {
     let info = PowInfo::read(body(&serve(h, &get("/pow"), now_ms)).as_slice().try_into().unwrap());
     assert!(info.notes, "the host says it takes notes");
     let name = h.served.name.clone();
@@ -431,7 +443,7 @@ fn noted(h: &mut Host, now_ms: u64, key: &SigningKey, k: u8, no: u64, what: u8, 
         solution = pow::solve(&mut c, &mut n, effort, &mut SolverMemory::new(), 10_000).unwrap();
     }
     let note = Note { b: name.to_text(), no, act: what, why: why.into(), k: pk, n, e: info.epoch };
-    gateway::submit_request("board.onion", &note_submission(&note, k, key, effort, solution).unwrap())
+    gateway::submit_request("board.onion", &note_submission(&note, k, key, pq, effort, solution).unwrap())
 }
 
 fn answer(h: &mut Host, req: &[u8], now_ms: u64) -> Answer {
@@ -513,6 +525,24 @@ fn helpers_act_within_their_limits_and_a_replayed_action_is_refused() {
     let at = head_end(&forged) + HEADER_LEN - 1;
     forged[at] ^= 1;
     assert_eq!(answer(&mut h, &forged, now), REFUSED);
+
+    // Somebody who worked out the helper's Ed25519 key (a quantum computer) acts and posts in its
+    // name: without the post-quantum key it proved itself with, or with another one.
+    let other = ephem_pqsig::Key::beside(&[99; 32]);
+    for (pq, n) in [(None, 60), (Some(&other), 61)] {
+        let r = noted_by(&mut h, now, &helper.0, pq, kind::ACTION, t, act::DELETE, "", n);
+        assert_eq!(answer(&mut h, &r, now), REFUSED);
+        let r = noted_by(&mut h, now, &helper.0, pq, kind::SELF_DELETE, hello, act::NONE, "", n + 10);
+        assert_eq!(answer(&mut h, &r, now), REFUSED);
+    }
+    let nobody = posted(Poster(helper.0.clone(), false).post(&mut h, now, owners, "", "as nobody", false)).0;
+    assert!(!h.board.find(nobody).unwrap().s.trip, "a post that does not claim the trip names nobody");
+    // A proof cut from one request and put on another.
+    let mut moved = noted(&mut h, now, &helper.0, kind::ACTION, t, act::DELETE, "", 62);
+    let from = noted(&mut h, now, &helper.0, kind::ACTION, t, act::LOCK, "", 63);
+    let n = moved.len();
+    moved[n - ephem_pqsig::SIG_LEN..].copy_from_slice(&from[from.len() - ephem_pqsig::SIG_LEN..]);
+    assert_eq!(answer(&mut h, &moved, now), REFUSED);
 
     // At most so many in ten minutes; and none once the owner takes the role back.
     let mut n = 11;

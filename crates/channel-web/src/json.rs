@@ -2,9 +2,9 @@
 // Copyright 2026 Anton (darkcite)
 //! The page's view of a channel as JSON (no serde: a handful of fields, escaped by hand).
 //!
-//! `{"name","root","sequence","validity","title","about","created","updated","missing",
+//! `{"name","root","sequence","validity","q","title","about","created","updated","missing",
 //! "mirrors":[…],"posts":[{"seq","ts","body","reply","deleted"}…]}` (`missing`: older posts not
-//! in the blocks, §D.11.3)
+//! in the blocks, §D.11.3; `q`: the owner's post-quantum key, §31, or "")
 
 use ephem_channel::View;
 use std::fmt::Write;
@@ -34,6 +34,8 @@ pub fn view(v: &View) -> String {
     o.push_str(",\"root\":");
     string(&mut o, &v.root.to_text());
     let _ = write!(o, ",\"sequence\":{},\"validity\":{},\"created\":{},\"updated\":{},\"missing\":{}", v.record.sequence, v.record.validity, v.manifest.created, v.updated, v.missing);
+    o.push_str(",\"q\":");
+    string(&mut o, &crate::pins::text(v.record.pq));
     o.push_str(",\"title\":");
     string(&mut o, &v.manifest.title);
     o.push_str(",\"about\":");

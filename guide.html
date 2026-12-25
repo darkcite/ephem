@@ -61,6 +61,7 @@
         <tr><th>Your IP address</th><td>Your peer sees it (and the STUN servers that help find a path)</td><td>Hidden from your peer. The Snowflake volunteer that lets you into Tor sees it, but not whom you talk to</td></tr>
         <tr><th>Starting a chat</th><td>Two codes: an invite and an answer</td><td>One code, no answer</td></tr>
         <tr><th>Speed</th><td>Fast: browser to browser</td><td>About 0.5–2 s per message; the first connection can take a minute</td></tr>
+        <tr><th>Voice and video calls</th><td>Yes, in chats of two</td><td>No: too slow</td></tr>
         <tr><th>Saved contacts</th><td>Need a new invite each time</td><td><b>Connect</b> without any code, if you are in each other's contacts</td></tr>
         <tr><th>Both sides</th><td>Your peer uses direct mode too. If no direct path exists, the chat can go on through Tor</td><td>Your peer uses Tor mode too</td></tr>
       </tbody>
@@ -91,6 +92,14 @@
       <li>Photos and voice messages from saved contacts, and from people whose safety code you confirmed, load by themselves. Those from anyone else wait until you tap <b>Show photo</b> or <b>Load</b>. A voice message plays only when you tap <b>▶</b>.</li>
       <li>Tap a photo for <b>View</b> and <b>Save</b>. What you save stays on your device; everything else is gone with the chat.</li>
       <li>Open only files you expected. Ephem cannot check what is in them.</li>
+    </ul>
+    <h3 id="calls">Voice and video calls</h3>
+    <ul>
+      <li>In a direct chat with one person, tap <b>📞</b> for a voice call or <b>🎥</b> for a video call. They tap <b>Answer</b>, <b>Answer with camera</b> or <b>Hang up</b>. It rings for 45 seconds, and only while their Ephem is open.</li>
+      <li>During a call: <b>Mute</b>, <b>Camera on</b> or <b>off</b>, <b>Larger</b> to fill the window, <b>Hang up</b>. You can go on writing in the chat. The microphone and camera are on only while the call bar shows.</li>
+      <li>Calls are encrypted end to end with keys from your chat, and never go through a server. Nothing is recorded.</li>
+      <li><b>Calls show your IP address</b> to the other person, like direct mode itself. With some VPNs a call can show your real address even when chats do not. Ephem asks you once before your first call.</li>
+      <li>There are no calls in Tor mode, which is too slow for them, and none in rooms. Both of you need a current Chrome, Edge, Firefox or Safari. If the connection drops, the call ends: call again.</li>
     </ul>
     <h3 id="away">Writing to someone who is away</h3>
     <p>In Tor mode, tap <b>Connect</b> next to a contact and write, even if they are offline. Your messages wait (🕓) and are sent once both of you are online, minutes or hours later. <strong>They exist only in your open tab</strong>: keep it open. You can still edit or delete them. If you close the tab, they are gone.</p>
@@ -168,9 +177,17 @@
     <h3>Finding channels and boards</h3>
     <ul>
       <li>Ephem has no directory. Channels and boards you follow can recommend others: <b>Following → ＋ Follow a channel or board</b> lists them under <b>Found through what you follow</b>, with who recommends each. Start with a link from someone you trust.</li>
+      <li id="sites"><b>A website's name works too:</b> enter <code>ephem:example.com</code> in <b>⌗ Code</b> or <b>Following</b> to see the channels, boards and contact card that website lists. Ephem asks it through Tor, so it does not learn who you are. Check the name: whoever runs the website decides what is listed.</li>
       <li>A link inside a channel post is a button: tap it to open the channel or board. <b>Copy link</b> on any channel or board lets you pass it on.</li>
       <li><strong>To publish a list yourself,</strong> create a channel and use <b>Recommend a channel or board</b> under its post box. Whoever follows it sees your entries. Delete a post to take an entry off.</li>
     </ul>
+    <h3>Being found by your website's name</h3>
+    <ol>
+      <li>Open <b>My channels → Be found by your website's name…</b> and tick what to list. Your contact card is off at first: with it, anyone who knows the website can ask to chat with you, and they know who you are.</li>
+      <li>Tap <b>Download ephem.json</b> and put the file on your website so that <code>https://your-site.com/.well-known/ephem.json</code> opens it. On GitHub Pages, also add an empty file named <code>.nojekyll</code>; otherwise folders that start with a dot are left out.</li>
+      <li>Enter the name under <b>Check</b>. Then tell people to enter <code>ephem:your-site.com</code>.</li>
+    </ol>
+    <p>Make a new file when your links change, or when your contact card expires (after 30 days unless you chose otherwise).</p>
     <h3>Running your own channel</h3>
     <ul>
       <li><b>My channels → ＋ New channel</b>. It needs a saved identity and a desktop browser, because the tab serves the channel. Consider <b>Use a separate identity for channels…</b> so the channel is not linked to your chats.</li>
@@ -235,14 +252,14 @@
           <li>Chats and rooms use <strong>post-quantum</strong> encryption (ML-KEM-768 together with X25519): someone who records your traffic today should not be able to read it with a quantum computer later. The keys change every 10 minutes.</li>
           <li>In Tor mode your peer never sees your IP address, and nobody sees both who you are and whom you talk to.</li>
           <li>Close the tab and the chat is gone. A saved identity and its contacts persist only encrypted with your passphrase.</li>
-          <li>Channel and board posts are signed and checked by every reader: they cannot be forged.</li>
+          <li>Channel and board posts are signed and checked by every reader: they cannot be forged. Channels, boards, contacts and room members are also known by a <strong>post-quantum</strong> signature (ML-DSA-65 together with Ed25519), so a later quantum computer cannot pose as them.</li>
           <li>Updates never install themselves: a new version waits until you tap <b>Update</b>.</li>
         </ul>
       </div>
       <div>
         <h3>Not protected</h3>
         <ul class="no">
-          <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address.</li>
+          <li>In direct mode your peer, and the STUN servers (Google, Cloudflare), see your IP address. A <a href="#calls">call</a> can show your real one even behind some VPNs.</li>
           <li>A peer can copy or screenshot anything you send. Channel and board posts are public and may be kept forever; the ones you publish or mirror are also stored unencrypted in your browser.</li>
           <li>Messages travel only while both of you are online. For someone who is away they wait in your open tab (see <a href="#away">above</a>), never on a server.</li>
           <li>The Snowflake volunteer proxy sees your IP address and that you use Tor, not whom you talk to.</li>
@@ -261,6 +278,9 @@
       <dt>“Ephem could not start” or an <b>Update</b> bar appears</dt><dd>A new version was published. Tap <b>Update</b>. If no bar appears, reload the page after a minute; if that does not help, open Ephem in a private window. Clearing this site's data also works, but it <strong>deletes the identities remembered here, your channels and your boards</strong>: only do it if you have your key file and a channel backup.</dd>
       <dt>Is this really the published app?</dt><dd>The build id is at the bottom of <b>Settings</b>. Anyone with Python can compare the live site with the public source code, file by file, and rebuild it: the steps are in the <a href="https://github.com/darkcite/ephem#check-the-live-app" rel="noreferrer">project's README</a>. The check covers what the site serves to the computer that runs it.</dd>
       <dt>A code does not work</dt><dd>It may have expired (5 minutes by default) or been used already: ask for a new one. An answer or reconnect code must be opened in the tab that is waiting for it.</dd>
+      <dt>“This could not be proved to be the person you know”</dt><dd>Your contact's Ephem did not show the post-quantum signature you know them by. Usually they opened an old version: ask them to reload and tap <b>Update</b>. If they are up to date, somebody may be posing as them, so ask them some other way. Nothing was sent.</dd>
+      <dt>“This link names another owner”</dt><dd>You already know this channel or board under another owner's key. The link is damaged or forged: ask for a new one.</dd>
+      <dt>A call does not connect</dt><dd>Calls need a direct path between your devices, and some networks and VPNs do not allow one for sound and picture. Allow the microphone for this site in your browser, then try again.</dd>
       <dt>A channel or board does not load</dt><dd>Its owner's tab is probably closed. You see the last verified copy; turn on <b>Tell me when a channel or board I follow comes back online</b>. A first read through Tor can take up to a minute.</dd>
       <dt>A contact cannot be reached</dt><dd>Their Ephem has to be open in Tor mode, signed in with the identity you know, and you have to be in their contacts as well. If you only have their contact card, it works for the first connection until it expires or they reset it.</dd>
       <dt>Links open in Safari, not in the installed app</dt><dd>iOS does that. Use <b>⌗ Code</b> to scan or paste the code inside the app.</dd>

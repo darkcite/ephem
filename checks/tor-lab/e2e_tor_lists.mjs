@@ -63,11 +63,11 @@ try {
   });
 
   // ---- the reader ----
-  await step(A, 'Follow a channel or board', 'open with nothing followed', 'says that Ephem has no list of its own', async () => {
+  await step(A, 'Follow a channel or board', 'open with nothing followed', 'says to ask friends for a link', async () => {
     await r.click('#tab-follow');
     await r.click('#b-follow-new');
     await r.waitForSelector('#v-follow-new:not([hidden])', { timeout: 60_000 });
-    return [await r.isVisible('#found-none') && /no list of its own/.test(await text(r, '#found-none')) && !(await found(r)).length, await text(r, '#found-none')];
+    return [await r.isVisible('#found-none') && /To start, ask friends for a link/.test(await text(r, '#found-none')) && !(await found(r)).length, await text(r, '#found-none')];
   });
   await openByPaste(r, list);
   await until(r, () => document.querySelectorAll('#r-posts .chlink').length === 2, null, T);

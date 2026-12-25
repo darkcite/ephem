@@ -43,7 +43,7 @@ fn publish(b: &mut Board, now: u64) -> (Cid, Vec<Block>, Vec<u8>) {
 }
 
 fn read(b: &Board, rec: &[u8], blocks: &[Block], dels: &[[u8; 32]]) -> View {
-    verify::verify(b.name(), rec, blocks, NOW * 1000 + 10_000_000, 0, dels).unwrap()
+    verify::verify(b.name(), rec, blocks, NOW * 1000 + 10_000_000, 0, dels, None).unwrap()
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn deletion_is_enforced_even_from_an_older_root() {
 }
 
 fn board_clone_view(b: &Board, rec: &[u8], blocks: &[Block], dels: &[[u8; 32]]) -> View {
-    verify::verify(b.name(), rec, blocks, NOW * 1000 + 10_000_000, 0, dels).unwrap()
+    verify::verify(b.name(), rec, blocks, NOW * 1000 + 10_000_000, 0, dels, None).unwrap()
 }
 
 #[test]
@@ -207,9 +207,9 @@ fn forgeries_and_misplaced_posts_fail() {
     let mut other = Board::new(&[5; 32], &ephem_channel::onion::address(&[0xAA; 32]), "/test/", "", "", NOW).unwrap();
     let (oroot, oblocks) = other.build(NOW);
     let orec = other.record(&oroot, NOW * 1000);
-    assert_eq!(verify::verify(b.name(), &orec, &oblocks, NOW * 1000, 0, &[]).err(), Some(BoardError::Record));
+    assert_eq!(verify::verify(b.name(), &orec, &oblocks, NOW * 1000, 0, &[], None).err(), Some(BoardError::Record));
     let swapped: Vec<Block> = blocks.iter().filter(|(c, _)| *c != root).cloned().chain(oblocks.into_iter().filter(|(c, _)| *c == oroot).map(|(_, d)| (root.clone(), d))).collect();
-    assert!(verify::verify(b.name(), &rec, &swapped, NOW * 1000, 0, &[]).is_err());
+    assert!(verify::verify(b.name(), &rec, &swapped, NOW * 1000, 0, &[], None).is_err());
 }
 
 #[test]
@@ -221,9 +221,9 @@ fn sequence_is_time_based_and_bounded() {
     assert_eq!(b.seq, NOW * 1000, "a fresh board starts at the clock");
     let rec2 = b.record(&root, NOW * 1000 - 5_000);
     assert_eq!(b.seq, NOW * 1000 + 1, "never backwards, even with a slow clock");
-    assert!(verify::verify(b.name(), &rec2, &blocks, NOW * 1000, NOW * 1000 + 2, &[]).is_err(), "below the reader's high-water mark");
+    assert!(verify::verify(b.name(), &rec2, &blocks, NOW * 1000, NOW * 1000 + 2, &[], None).is_err(), "below the reader's high-water mark");
     // A reader whose clock is more than an hour behind the sequence refuses the record.
-    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000 - 2 * 3_600_000, 0, &[]).err(), Some(BoardError::Record));
+    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000 - 2 * 3_600_000, 0, &[], None).err(), Some(BoardError::Record));
 }
 
 #[test]

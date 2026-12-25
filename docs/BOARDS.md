@@ -169,8 +169,8 @@ IPNS record ──▶ root {v:1, kind:"board", manifest⁴², cat:[bucket⁴² �
 | Off | Size | Field | Notes |
 |---|---|---|---|
 | 0 | 4 | `magic` | `EPB2` |
-| 4 | 1 | `kind` | 1 thread, 2 reply, 3 self-delete, 4 report, 5 owner/janitor action, 6 capcode post |
-| 5 | 1 | `flags` | bit0 `sage`; others MUST be 0 |
+| 4 | 1 | `kind` | 1 thread, 2 reply, 3 self-delete, 4 report, 5 owner/janitor action. (6, a capcode post over the wire, was removed on 2026-12-25: the owner posts in the hosting tab) |
+| 5 | 1 | `flags` | bit0 `sage`; bit1 a proof follows the body (P2P-CHAT §31); others MUST be 0 |
 | 6 | 2 | `text_len` | dag-cbor `s` (or the action map), ≤ 2 400 |
 | 8 | 4 | `img_len` | 0 in v1 |
 | 12 | 4 | `epoch` | current or previous |
@@ -181,7 +181,7 @@ IPNS record ──▶ root {v:1, kind:"board", manifest⁴², cat:[bucket⁴² �
 | 76 | 32 | `h` | `BLAKE2b-256(s)` |
 | 108 | 16 | `solution` | Equi-X solution |
 | 124 | 64 | `sig` | Ed25519 by `k` over the kind's signing prefix ‖ `s` |
-| 188 | var | `s` | nothing after them |
+| 188 | var | `s` | then, with `flags` bit1, the proof: ML-DSA-65 public key [1952] and signature [3309] over the header up to `sig`, context `ephem-board-proof-v1`. Nothing after them |
 
 ### G.6.2 The front door: bounded from the Tor layer up
 
@@ -222,7 +222,7 @@ The channel gateway and the chat onion adopt the same loop (they share `Tor::lau
 **Boards carry text only, for good** (the owner's decision, 2026-12-24). No photos, videos, audio or files, on no board, not as an owner's option either. The image design of revision 2 was removed from this document; it is not a later version.
 
 - **Why:** strangers post here, and the owner's and the mirrors' devices would store and hand out whatever they upload.
-- **In the format:** `img_len` in the submit header MUST be 0 and `flags` bit1 stays unused; a host refuses anything else from the header, before it reads the body.
+- **In the format:** `img_len` in the submit header MUST be 0; a host refuses anything else from the header, before it reads the body.
 - **Links in posts** stay plain text: the app never loads what they point to.
 
 ## G.8 Anti-spam without IPs
@@ -270,19 +270,24 @@ The channel gateway and the chat onion adopt the same loop (they share `Tor::lau
 - **Deletes wait 5 s** (`UNDO_MS`) for an undo, then publish with a mod-log entry. **Mass delete:** since a time (minute-rounded `ts`), **from a post number on** (exact), or every post of a key.
 - **Bans** (≤ 256 keys) refuse with `E_BOARD_REFUSED`; trips-only and approved-only refuse with `E_BOARD_PAUSED`. `/pow` byte 54 carries the switches (bit 0 trips-only, bit 1 approved only, bit 2 pre-moderation), so the reply box can say so before any work.
 - **R8's panic mode** turns on trips-only instead of closing new threads when the owner chose so (`panic_trips`).
-- **`own`** is sealed at each publish where it changed: `nonce(24) ‖ XChaCha20-Poly1305(HKDF(seed, "p2pchat/board-own/" ‖ index), AAD "ephem-board-own-v1" ‖ board pk, u32 len ‖ dag-cbor ‖ zeros)`, 4 KiB steps, ≤ 64 KiB at every cap. A reopen restores bans, approvals, known trips, held posts, switches and efforts.
+- **`own`** is sealed at each publish where it changed: `nonce(24) ‖ XChaCha20-Poly1305(HKDF(seed, "p2pchat/board-own/" ‖ index), AAD "ephem-board-own-v1" ‖ board pk, u32 len ‖ dag-cbor ‖ zeros)`, 4 KiB steps, ≤ 96 KiB at every cap. A reopen restores bans, approvals, known trips, held posts, switches and efforts.
 - **Readers keep the deletion lists they saw** (per board, ≤ 4 096 hashes) and apply them to any older root a stale mirror serves later (`verify(…, known_dels)`).
 
 **As built (BD-5b, 2026-12-25):** `crates/board/src/note.rs`; `Host::note`.
 - **One body for kinds 3, 4 and 5:** `{b, no, act, why, k, n, e}` (strict, ≤ 200 B of reason), signed under the prefix of its kind, `thread` in the header = `no`. `act`: 0 none, 1 delete, 2 lock, 3 unlock, 4 ban the post's trip.
-- **`/pow` byte 55, bit 0** says that the host takes them; an older host leaves it 0 and the page says `E_BOARD_OLD` instead of sending.
+- **`/pow` byte 55, bit 0** says that the host takes them; an older host leaves it 0 and the page says `E_BOARD_OLD` instead of sending. **Bit 1** says that it takes post-quantum proofs.
 - **Reports** cost half a reply's work under a fresh key, and are taken on a paused board. The owner sees the post, how often it was reported and the last reason; a report goes when its post does. A full list drops the post reported least.
 - **Actions and own deletions cost no work:** the header's key must be a janitor's, or the post's own, before a body byte is read. The key is public, so the signature is still checked after the body.
 - **Replay:** the header's `(k, n, epoch)` stays in the replay set for the two epochs in which it is valid; the same bytes are answered as the first time and change nothing. An unlock sent before a lock cannot undo it later.
 - **A janitor cannot** touch the owner's or another janitor's posts, ban a post without a trip, undo a ban, or act more than 30 times in 10 minutes (`E_BOARD_BUSY`). Banning a janitor's trip ends the role.
 - **Public log:** each action is listed as `helper !trip: reason`. Who is a janitor is otherwise known only to the owner (`own`).
 - **Word filters:** ≤ 32 words or phrases of ≤ 48 bytes; compared in lower case with every run of white space as one space, over subject and body together, anywhere in the text. A match is refused with `E_BOARD_REFUSED` (the reply box says that a blocked word is one of the reasons), or held for approval. They do not stop somebody who spells around them.
-- **`own`** gained `filters`, `hold`, `helpers`, `reports` (optional when read, so older blocks open). At every cap the oldest reports are left out to stay ≤ 64 KiB.
+- **`own`** gained `filters`, `hold`, `helpers`, `reports` (optional when read, so older blocks open). At every cap the oldest reports are left out to stay ≤ 96 KiB.
+
+**Post-quantum signatures (2026-12-25, P2P-CHAT §31):**
+- The **record** is signed by ML-DSA-65 as well, which covers the whole board by hash. `#B=` links end in `&q=<pin>`.
+- **Posts under a trip, and everything a janitor sends,** carry a proof after the body when the host takes them. The host remembers the pin of each known, approved or janitor trip in `own`, from its first proof; from then on a post or action under that trip without it is refused. Anonymous posts carry none: nobody knows their key from before.
+- `own` may grow to 96 KiB (it was 64), because of the pins.
 
 ### G.9.2 Illegal content (CSAM and the like)
 

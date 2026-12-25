@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright 2026 Anton (darkcite)
+[package]
+name = "ephem-pqsig"
+description = "Ephem post-quantum signatures: ML-DSA-65 (FIPS 204), always used beside Ed25519"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ml-dsa = { version = "0.1.3", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.10", default-features = false }
+zeroize = { version = "1", features = ["derive"] }

@@ -112,7 +112,7 @@ try {
   });
   await step(A, 'Serving line', 'wait after creating', 'online, and the link gets the onion', async () => {
     const t0 = Date.now();
-    await until(o, () => /#c=k51.*&o=[a-z2-7]{56}\.onion$/.test(document.querySelector('#o-link').value), null, T);
+    await until(o, () => /#c=k51.*&o=[a-z2-7]{56}\.onion&q=[a-z2-7]{52}$/.test(document.querySelector('#o-link').value), null, T);
     return [/Online through Tor/.test(await text(o, '#o-serving')), `${await text(o, '#o-serving')} ${Date.now() - t0} ms`];
   });
   const link = await o.inputValue('#o-link');
@@ -374,7 +374,7 @@ try {
   await step(A, 'Sign mirror list', 'the reader\'s mirror address', 'the link names it; the reader sees a new version', async () => {
     await o.fill('#i-mirrors', mirror);
     await o.click('#b-mirrors');
-    await until(o, (m) => document.querySelector('#o-link').value.endsWith(m), mirror);
+    await until(o, (m) => document.querySelector('#o-link').value.includes(`,${m}&q=`), mirror);
     const v = await o.evaluate(() => JSON.parse(globalThis.ephemChannel.view(0)).sequence);
     await r.click('#b-refresh');
     await until(r, (n) => document.querySelector('#r-source').textContent.includes(`version ${n}`), v, T);
@@ -424,7 +424,7 @@ try {
     await until(r, () => ['read', 'unreachable'].includes(document.querySelector('#status').textContent), null, T);
     return [(await rBodies(r)).includes('news three'), 'closed', `${await text(r, '#status')}; ${await err(r)}`];
   });
-  const withMirror = `${link},${mirror}`;
+  const withMirror = link.replace('&q=', `,${mirror}&q=`);
   const n = await newPage('new reader', { lab });
   await step(A, 'Open by link', 'a new reader, owner offline, the link names the mirror', 'read and verified from the mirror', async () => {
     const t0 = Date.now();
@@ -479,7 +479,7 @@ try {
     await o2.setInputFiles('#i-import', backup);
     await o2.waitForSelector('#v-own:not([hidden])');
     await until(o2, () => /Online through Tor/.test(document.querySelector('#o-serving').textContent), null, T);
-    return [(await oBodies(o2)).includes('news three') && (await o2.inputValue('#o-link')).startsWith(link), (await o2.inputValue('#o-link')).slice(-70)];
+    return [(await oBodies(o2)).includes('news three') && (await o2.inputValue('#o-link')).startsWith(link.split('&q=')[0]), (await o2.inputValue('#o-link')).slice(-70)];
   });
   await step(A, 'Restore from a backup', 'while the store is still being read (slow disk)', 'the channel stays in My channels', async () => {
     const seen = [];

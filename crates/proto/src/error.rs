@@ -18,6 +18,8 @@ pub enum ErrorCode {
     SasRejected = 0x0022,
     DuplicateSession = 0x0023,
     NotAContact = 0x0024,
+    /// The peer did not prove the post-quantum key it is known by (§31).
+    NotProved = 0x0025,
     IceFailed = 0x0030,
     NoDirectPath = 0x0031,
     RelayRejected = 0x0032,
@@ -57,6 +59,7 @@ impl ErrorCode {
             Self::SasRejected => "E_SAS_REJECTED",
             Self::DuplicateSession => "E_DUPLICATE_SESSION",
             Self::NotAContact => "E_NOT_A_CONTACT",
+            Self::NotProved => "E_NOT_PROVED",
             Self::IceFailed => "E_ICE_FAILED",
             Self::NoDirectPath => "E_NO_DIRECT_PATH",
             Self::RelayRejected => "E_RELAY_REJECTED",

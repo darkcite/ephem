@@ -11,7 +11,7 @@
 //!
 //! The manifest and every post are signed with the channel key (Ed25519, domain-separated),
 //! so a mirror or a gateway can serve them but not change them; the IPNS record signs the root,
-//! which pins the rest by CID. A deleted post is re-signed with `deleted = true` and no body.
+//! which pins the rest by CID; the record is signed with ML-DSA-65 as well (§31). A deleted post is re-signed with `deleted = true` and no body.
 
 use ephem_proto::text;
 use crate::car::Block;
@@ -19,6 +19,7 @@ use crate::cbor::{self, Value};
 use crate::cid::{Cid, DAG_CBOR};
 use crate::ipns::{self, Record, RecordError};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ephem_pqsig::Pin;
 use std::collections::HashMap;
 
 pub const MAX_BODY: usize = 4096;
@@ -66,6 +67,9 @@ pub enum ChannelError {
     Mirrors,
 }
 
+/// What a reader who knows the owner's post-quantum key is told about a record without it.
+pub const NOT_PINNED: &str = "This version is not signed with the owner's second, quantum-safe key, so it is not shown. If the owner uses two devices, one of them may run an old version of Ephem.";
+
 /// What the page tells its user.
 impl std::fmt::Display for ChannelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,6 +77,7 @@ impl std::fmt::Display for ChannelError {
             Self::TooLong => write!(f, "The text is too long: at most {MAX_TITLE} bytes for a title, {MAX_ABOUT} for the description and {MAX_BODY} for a post (accented letters and emoji take 2 to 4 bytes each)."),
             Self::NotFound => f.write_str("That post does not exist (any more)."),
             Self::Mirrors => write!(f, "A mirror must be a complete v3 onion address (56 characters and “.onion”), at most {MAX_MIRRORS} of them: check for a typing error."),
+            Self::Record(RecordError::NotPinned) => f.write_str(NOT_PINNED),
             Self::Record(e) => write!(f, "The channel's record does not verify ({e:?})."),
             Self::Invalid => f.write_str("The channel's data is damaged or incomplete."),
             Self::BadSignature => f.write_str("The channel's data is not signed by its key."),
@@ -166,6 +171,7 @@ impl Post {
 #[derive(Clone)]
 pub struct Channel {
     key: SigningKey,
+    pq: ephem_pqsig::Key,
     pub manifest: Manifest,
     pub posts: Vec<Post>,
     /// The IPNS sequence of the last record (grows on every change).
@@ -209,7 +215,7 @@ impl Channel {
         }
         let key = SigningKey::from_bytes(sign_seed);
         let pk = key.verifying_key().to_bytes();
-        Ok(Self { key, manifest: Manifest { title: title.into(), about: about.into(), pk, created, mirrors: Vec::new() }, posts: Vec::new(), revision: 0, base: None, signed: HashMap::new() })
+        Ok(Self { key, pq: ephem_pqsig::Key::beside(sign_seed), manifest: Manifest { title: title.into(), about: about.into(), pk, created, mirrors: Vec::new() }, posts: Vec::new(), revision: 0, base: None, signed: HashMap::new() })
     }
 
     /// Continues a channel whose blocks this device does not hold (§D.11.3 step 4): from the
@@ -248,6 +254,11 @@ impl Channel {
     /// The channel's IPNS name.
     pub fn name(&self) -> Cid {
         Cid::ipns_name(&self.manifest.pk)
+    }
+
+    /// The hash of the post-quantum key that signs its records: readers pin it, links carry it.
+    pub fn pin(&self) -> Pin {
+        self.pq.pin()
     }
 
     /// Adds a post; returns its `seq` (1, 2, …).
@@ -325,8 +336,8 @@ impl Channel {
     /// The next signed IPNS record for `root` (sequence + 1, valid 30 days, TTL 60 s).
     pub fn record(&mut self, root: &Cid, now_s: u64) -> Vec<u8> {
         self.revision += 1;
-        let r = Record { value: format!("/ipfs/{}", root.to_text()), sequence: self.revision, validity: now_s + RECORD_VALIDITY_S, ttl_ns: RECORD_TTL_NS };
-        ipns::create(&self.key, &r)
+        let r = Record { value: format!("/ipfs/{}", root.to_text()), sequence: self.revision, validity: now_s + RECORD_VALIDITY_S, ttl_ns: RECORD_TTL_NS, pq: None };
+        ipns::create(&self.key, &self.pq, &r)
     }
 
     /// The owner's view of the state last built for `root` and signed by [`Self::record`] at
@@ -335,7 +346,7 @@ impl Channel {
         View {
             name: self.name(),
             root: root.clone(),
-            record: Record { value: format!("/ipfs/{}", root.to_text()), sequence: self.revision, validity: now_s + RECORD_VALIDITY_S, ttl_ns: RECORD_TTL_NS },
+            record: Record { value: format!("/ipfs/{}", root.to_text()), sequence: self.revision, validity: now_s + RECORD_VALIDITY_S, ttl_ns: RECORD_TTL_NS, pq: Some(self.pq.pin()) },
             manifest: self.manifest.clone(),
             posts: self.posts.clone(),
             missing: self.base.as_ref().map_or(0, |b| b.count),
@@ -348,7 +359,7 @@ impl Channel {
     pub fn load(sign_seed: &[u8; 32], root: &Cid, blocks: &[Block], revision: u64) -> Result<Self, ChannelError> {
         let key = SigningKey::from_bytes(sign_seed);
         let d = read_dag(&key.verifying_key(), root, blocks)?;
-        Ok(Self { key, manifest: d.manifest, posts: d.posts, revision, base: d.base, signed: HashMap::new() })
+        Ok(Self { key, pq: ephem_pqsig::Key::beside(sign_seed), manifest: d.manifest, posts: d.posts, revision, base: d.base, signed: HashMap::new() })
     }
 }
 
@@ -431,9 +442,10 @@ fn read_dag(key: &VerifyingKey, root: &Cid, blocks: &[Block]) -> Result<Dag, Cha
 }
 
 /// A reader: verifies a channel's record and blocks (e.g. from a CAR) at `now_s`.
-/// `min_sequence` is the reader's high-water mark: an older record is refused (§D.8).
-pub fn verify(name: &Cid, record: &[u8], blocks: &[Block], now_s: u64, min_sequence: u64) -> Result<View, ChannelError> {
-    let rec = ipns::verify(name, record, now_s).map_err(ChannelError::Record)?;
+/// `min_sequence` is the reader's high-water mark: an older record is refused (§D.8); `pin` the
+/// post-quantum key the reader knows (§31).
+pub fn verify(name: &Cid, record: &[u8], blocks: &[Block], now_s: u64, min_sequence: u64, pin: Option<&Pin>) -> Result<View, ChannelError> {
+    let rec = ipns::verify(name, record, now_s, pin).map_err(ChannelError::Record)?;
     if rec.sequence < min_sequence {
         return Err(ChannelError::Invalid);
     }
@@ -470,14 +482,14 @@ mod tests {
         let file = car::write(std::slice::from_ref(&root), &blocks);
         let (roots, read) = car::read(&file).unwrap();
         assert_eq!(roots, std::slice::from_ref(&root));
-        let v = verify(&c.name(), &rec, &read, NOW + 400, 0).unwrap();
+        let v = verify(&c.name(), &rec, &read, NOW + 400, 0, None).unwrap();
         assert_eq!(v.manifest.title, "Ephem news");
         assert_eq!(v.manifest.mirrors.len(), 1);
         assert_eq!(v.posts.len(), 151);
         assert!(v.posts[2].deleted && v.posts[2].body.is_empty());
         assert_eq!(v.posts[150].reply, 7);
         assert_eq!(v.record.sequence, 1);
-        assert_eq!(verify(&c.name(), &rec, &read, NOW + 400, 2), Err(ChannelError::Invalid), "older than the high-water mark");
+        assert_eq!(verify(&c.name(), &rec, &read, NOW + 400, 2, None), Err(ChannelError::Invalid), "older than the high-water mark");
         // The owner reopens it from the stored blocks.
         let again = Channel::load(&[4; 32], &root, &read, 1).unwrap();
         assert_eq!(again.posts, c.posts);
@@ -493,11 +505,11 @@ mod tests {
         let mut fake = Channel::new(&[5; 32], "Ephem news", "", NOW).unwrap();
         let (froot, fblocks) = fake.build(NOW);
         let frec = fake.record(&froot, NOW);
-        assert!(matches!(verify(&c.name(), &frec, &fblocks, NOW, 0), Err(ChannelError::Record(_))));
+        assert!(matches!(verify(&c.name(), &frec, &fblocks, NOW, 0, None), Err(ChannelError::Record(_))));
         // A block swapped for another with a valid CID but wrong content: the chain breaks.
         let mut swapped = blocks.clone();
         swapped.retain(|(cid, _)| *cid != root);
-        assert_eq!(verify(&c.name(), &rec, &swapped, NOW, 0), Err(ChannelError::Invalid), "root missing");
+        assert_eq!(verify(&c.name(), &rec, &swapped, NOW, 0, None), Err(ChannelError::Invalid), "root missing");
         // A post re-signed by another key inside a page with a matching CID.
         let other = SigningKey::from_bytes(&[6; 32]);
         let forged = with_sig(Post { seq: 1, ts: NOW, body: "forged".into(), reply: 0, deleted: false }.unsigned(), other.sign(b"x").to_bytes());
@@ -508,7 +520,7 @@ mod tests {
         let rcid = Cid::of(DAG_CBOR, &r);
         let rec2 = c.record(&rcid, NOW);
         let bad = vec![blocks[0].clone(), (pcid, page), (rcid, r)];
-        assert_eq!(verify(&c.name(), &rec2, &bad, NOW, 0), Err(ChannelError::BadSignature));
+        assert_eq!(verify(&c.name(), &rec2, &bad, NOW, 0, None), Err(ChannelError::BadSignature));
     }
 
     #[test]
@@ -526,14 +538,14 @@ mod tests {
         let rec_b = b.record(&root_b, NOW + 10);
         assert_eq!(blocks_b[0], blocks_a[0], "the re-signed manifest is the same block");
         // A reader of B's blocks sees one chain: 1 post held, 70 older ones missing.
-        let v = verify(&b.name(), &rec_b, &blocks_b, NOW + 20, 2).unwrap();
+        let v = verify(&b.name(), &rec_b, &blocks_b, NOW + 20, 2, None).unwrap();
         assert_eq!((v.posts.len(), v.missing, v.posts[0].seq, v.record.sequence), (1, 70, 71, 2));
         // With A's blocks as well, the whole chain verifies, nothing missing.
         let mut all = blocks_b.clone();
         all.extend(blocks_a.iter().cloned());
-        let v = verify(&b.name(), &rec_b, &all, NOW + 20, 0).unwrap();
+        let v = verify(&b.name(), &rec_b, &all, NOW + 20, 0, None).unwrap();
         assert_eq!((v.posts.len(), v.missing), (71, 0));
-        assert!(verify(&a.name(), &rec_a, &blocks_a, NOW, 0).is_ok());
+        assert!(verify(&a.name(), &rec_a, &blocks_a, NOW, 0, None).is_ok());
         // B continues once more without history, then back-fills from A's blocks.
         b.post("again", 0, NOW + 30).unwrap();
         let (_, blocks_b2) = b.build(NOW + 30);
@@ -543,7 +555,7 @@ mod tests {
         assert_eq!((c.posts.len(), c.base.is_none(), c.posts[70].body.as_str()), (72, true, "from device B"));
         let (root_c, blocks_c) = c.build(NOW + 40);
         let rec_c = c.record(&root_c, NOW + 40);
-        let v = verify(&c.name(), &rec_c, &blocks_c, NOW + 40, 0).unwrap();
+        let v = verify(&c.name(), &rec_c, &blocks_c, NOW + 40, 0, None).unwrap();
         assert_eq!((v.posts.len(), v.missing), (72, 0));
         // Back-fill from blocks of another channel fails and changes nothing.
         let mut d = Channel::resume(&[4; 32], &m.title, &m.about, m.created, vec![], Some(Base { head, count: 70 }), 1).unwrap();
@@ -561,11 +573,11 @@ mod tests {
         // Dropping the oldest page: the reader sees the rest and how many are missing.
         let pages: Vec<_> = blocks.iter().filter(|(cid, _)| *cid != root && *cid != blocks[0].0).cloned().collect();
         let short: Vec<_> = blocks.iter().filter(|(cid, _)| *cid != pages[0].0).cloned().collect();
-        let v = verify(&c.name(), &rec, &short, NOW, 0).unwrap();
+        let v = verify(&c.name(), &rec, &short, NOW, 0, None).unwrap();
         assert_eq!((v.posts.len(), v.missing), (66, 64));
         // Dropping a middle page cuts there: the newest page only.
         let short: Vec<_> = blocks.iter().filter(|(cid, _)| *cid != pages[1].0).cloned().collect();
-        let v = verify(&c.name(), &rec, &short, NOW, 0).unwrap();
+        let v = verify(&c.name(), &rec, &short, NOW, 0, None).unwrap();
         assert_eq!((v.posts.len(), v.missing), (2, 128));
     }
 
@@ -584,7 +596,7 @@ mod tests {
         c.manifest.title = "news\u{202E}gpj.exe".into();
         let (root, blocks) = c.build(NOW);
         let rec = c.record(&root, NOW);
-        assert!(verify(&c.name(), &rec, &blocks, NOW, 0).is_err());
+        assert!(verify(&c.name(), &rec, &blocks, NOW, 0, None).is_err());
     }
 
     #[test]

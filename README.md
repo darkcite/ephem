@@ -23,9 +23,10 @@ Ephemeral, serverless, end-to-end encrypted chat that runs entirely in the brows
 | Path | What |
 |---|---|
 | `index.html`, `guide.html`, `site.css` | Landing page and user guide |
-| `app/` | The web app: `index.html` (direct) and `tor.html` (Tor, generated), `app.js` (chats, shell), `channels.js` (Following, My channels), `boards.js` with `pow-worker.js` and `store-worker.js` (boards), `bridges.js`, `slots.js`, `ui.js`; `app/pkg/` is the built WASM (committed so GitHub Pages can serve it) |
+| `app/` | The web app: `index.html` (direct) and `tor.html` (Tor, generated), `app.js` (chats, shell), `channels.js` (Following, My channels), `boards.js` with `pow-worker.js` and `store-worker.js` (boards), `sites.js` (names from websites), `suggested.js` (what a newcomer is shown; empty until the owner picks), `call.js` with `call-worker.js` (calls), `bridges.js`, `slots.js`, `ui.js`; `app/pkg/` is the built WASM (committed so GitHub Pages can serve it) |
 | `crates/proto` | `no_std`, allocation-free wire formats: codes, cards, SDP template, frames |
 | `crates/crypto` | Identity, Noise KK/IK with ML-KEM-768, ratchet, in-place transport cipher, SAS, key file, contacts |
+| `crates/pqsig` | ML-DSA-65 beside every Ed25519 signing key (`no_std`) |
 | `crates/core` | Sans-IO session and room state machines (natively tested) |
 | `crates/snowflake` | Snowflake client (Turbotunnel, KCP, smux), sans-IO |
 | `crates/tor` | arti in the page over Snowflake, onion services, bridge lines |

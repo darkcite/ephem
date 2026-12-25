@@ -37,9 +37,11 @@ pub const TTL_NS: u64 = 60_000_000_000;
 pub const MAX_ENTRIES: usize = 16;
 /// Owned boards (docs/BOARDS.md G.4: indices 0‥3).
 pub const MAX_BOARDS: usize = 4;
-/// The vault format this app writes. Version 2 adds boards (G.13); a vault of a newer version
-/// is never overwritten here (its device says "update the app").
-pub const VERSION: u64 = 2;
+/// The vault format this app writes. Version 2 adds boards (G.13), version 3 the post-quantum
+/// signatures (`q`, §31). A vault of a newer version is never overwritten here (its device says
+/// "update the app"): an app that signs with Ed25519 alone does not go on publishing records that
+/// readers no longer take.
+pub const VERSION: u64 = 3;
 
 /// One owned channel as the vault remembers it: enough to list it, re-sign its manifest and
 /// continue its chain without holding its blocks (§D.11.3 step 4).
@@ -58,6 +60,8 @@ pub struct Entry {
     pub last_seq: u64,
     /// The sequence of the channel's own latest IPNS record.
     pub record_seq: u64,
+    /// That record is signed with the post-quantum key too: one without is not the owner's.
+    pub pq: bool,
 }
 
 /// Which device writes (hosts and posts) the channels, until when (Unix seconds).
@@ -82,6 +86,8 @@ pub struct BoardEntry {
     pub mirrors: Vec<String>,
     /// The device hosting it, until when.
     pub lease: Lease,
+    /// As [`Entry::pq`].
+    pub pq: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -115,6 +121,7 @@ impl BoardEntry {
             ("m", Value::Array(self.mirrors.iter().cloned().map(Value::Text).collect())),
             ("dev", Value::Bytes(self.lease.device.to_vec())),
             ("until", Value::Uint(self.lease.until)),
+            ("q", Value::Bool(self.pq)),
         ])
     }
 
@@ -134,6 +141,7 @@ impl BoardEntry {
             updated: uint("u")?,
             mirrors: v.get("m")?.array()?.iter().map(|m| m.text().map(str::to_owned)).collect::<Option<_>>()?,
             lease: Lease { device: v.get("dev")?.bytes()?.try_into().ok()?, until: uint("until")? },
+            pq: v.get("q") == Some(&Value::Bool(true)),
         })
     }
 }
@@ -150,6 +158,7 @@ impl Entry {
             ("n", Value::Uint(self.count)),
             ("s", Value::Uint(self.last_seq)),
             ("r", Value::Uint(self.record_seq)),
+            ("q", Value::Bool(self.pq)),
         ])
     }
 
@@ -171,6 +180,7 @@ impl Entry {
             count: uint("n")?,
             last_seq: uint("s")?,
             record_seq: uint("r")?,
+            pq: v.get("q") == Some(&Value::Bool(true)),
         };
         (e.last_seq >= e.count && (e.head.is_some() == (e.count > 0))).then_some(e)
     }
@@ -188,7 +198,7 @@ impl Vault {
         .encode()
     }
 
-    /// Versions 1 (channels only) and 2; `Err(true)`: a newer version, `Err(false)`: malformed.
+    /// Versions 1 (channels only) to 3; `Err(true)`: a newer version, `Err(false)`: malformed.
     fn decode(b: &[u8]) -> Result<Self, bool> {
         let v = Value::decode(b).ok_or(false)?;
         let version = v.get("v").and_then(Value::uint).ok_or(false)?;
@@ -277,14 +287,14 @@ pub fn seal(sign_seed: &[u8; 32], key: &[u8; 32], vault: &Vault, sequence: u64, 
     sealed.extend_from_slice(nonce);
     sealed.extend_from_slice(&plain);
     sealed.extend_from_slice(&tag);
-    let r = Record { value: inline_path(&sealed), sequence, validity: now_s + VALIDITY_S, ttl_ns: TTL_NS };
+    let r = Record { value: inline_path(&sealed), sequence, validity: now_s + VALIDITY_S, ttl_ns: TTL_NS, pq: None };
     Ok(ipns::create_v2(&SigningKey::from_bytes(sign_seed), &r))
 }
 
 /// Verifies a vault record for `name` at `now_s` and opens it with `key`: the vault and the
 /// record's sequence.
 pub fn open(name: &Cid, key: &[u8; 32], record: &[u8], now_s: u64) -> Result<(Vault, u64), VaultError> {
-    let r = ipns::verify(name, record, now_s).map_err(VaultError::Record)?;
+    let r = ipns::verify(name, record, now_s, None).map_err(VaultError::Record)?;
     let mut sealed = inline_data(&r.value).ok_or(VaultError::Invalid)?;
     if sealed.len() < NONCE + TAG + 2 {
         return Err(VaultError::Invalid);
@@ -318,6 +328,7 @@ mod tests {
             count: 70,
             last_seq: 71,
             record_seq: 9,
+            pq: true,
         }
     }
 
@@ -385,6 +396,7 @@ mod tests {
             updated: NOW,
             mirrors: vec![format!("{}.onion", "m".repeat(56)); 8],
             lease: Lease { device: [i as u8; 16], until: NOW + 900 },
+            pq: true,
         }
     }
 
@@ -414,12 +426,12 @@ mod tests {
             let mut sealed = [3u8; 24].to_vec();
             sealed.extend_from_slice(&plain);
             sealed.extend_from_slice(&tag);
-            ipns::create_v2(&SigningKey::from_bytes(&sign), &Record { value: inline_path(&sealed), sequence: seq, validity: NOW + VALIDITY_S, ttl_ns: TTL_NS })
+            ipns::create_v2(&SigningKey::from_bytes(&sign), &Record { value: inline_path(&sealed), sequence: seq, validity: NOW + VALIDITY_S, ttl_ns: TTL_NS, pq: None })
         };
         let v1 = cbor::map(vec![("v", Value::Uint(1)), ("dev", Value::Bytes(vec![7; 16])), ("until", Value::Uint(NOW)), ("ch", Value::Array(vec![entry(0, 3).value()]))]).encode();
         let (v, _) = open(&name(&sign), &key, &seal_raw(v1, 4), NOW).unwrap();
         assert!(v.entries.len() == 1 && v.boards.is_empty(), "an older app's vault");
-        let v3 = cbor::map(vec![("v", Value::Uint(3)), ("dev", Value::Bytes(vec![7; 16])), ("until", Value::Uint(NOW)), ("ch", Value::Array(vec![]))]).encode();
-        assert_eq!(open(&name(&sign), &key, &seal_raw(v3, 9), NOW), Err(VaultError::Newer(9)), "never overwritten by this app");
+        let v4 = cbor::map(vec![("v", Value::Uint(VERSION + 1)), ("dev", Value::Bytes(vec![7; 16])), ("until", Value::Uint(NOW)), ("ch", Value::Array(vec![]))]).encode();
+        assert_eq!(open(&name(&sign), &key, &seal_raw(v4, 9), NOW), Err(VaultError::Newer(9)), "never overwritten by this app");
     }
 }

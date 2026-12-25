@@ -23,6 +23,7 @@
 mod boards;
 mod https;
 mod json;
+mod pins;
 
 pub use boards::{BoardApp, Draft};
 
@@ -111,6 +112,8 @@ struct State {
     vault_newer: bool,
     /// Boards hosted here (docs/BOARDS.md).
     boards: boards::Boards,
+    /// The owners' post-quantum keys (§31).
+    pins: Rc<RefCell<pins::Pins>>,
     /// Bumped at every identity change (BW-8): work started under another identity (a takeover,
     /// a mirror) checks it after each wait and drops its result.
     pub(crate) generation: u64,
@@ -141,6 +144,27 @@ impl State {
         self.boards.forget();
         self.generation += 1;
         self.circuits = Circuits::fresh();
+    }
+
+    /// Reading an own channel or board back (another device's copy, a mirror's) takes nothing
+    /// without the owner's post-quantum signature, once the vault says its record has one (§31).
+    fn pin_own(&self) {
+        let Some(id) = self.id.as_ref() else { return };
+        let mut pins = self.pins.borrow_mut();
+        let mut own = |mut seed: [u8; 32]| {
+            pins.set(&Cid::ipns_name(&Identity::onion_pk_of(&seed)), ephem_pqsig::Key::beside(&seed).pin(), true);
+            seed.fill(0);
+        };
+        for e in self.vault.entries.iter().filter(|e| e.pq) {
+            let (sign, mut onion) = id.channel_seeds(e.index);
+            onion.fill(0);
+            own(sign);
+        }
+        for b in self.vault.boards.iter().filter(|b| b.pq) {
+            let mut s = id.board_seeds(b.index);
+            own(s[0]);
+            s.iter_mut().for_each(|x| x.fill(0));
+        }
     }
 
     /// The cell serving channel `name` (updated in place if it is online), holding `h`.
@@ -308,7 +332,8 @@ impl ChannelApp {
     }
 
     /// Reopens channel `index` from its stored CAR and record (the page's store, or an
-    /// imported backup). A record older than 7 days is re-signed (§D.5.3).
+    /// imported backup). A record older than 7 days (§D.5.3), or from before the post-quantum
+    /// signatures (§31), is re-signed.
     pub fn open(&self, index: u32, car_bytes: &[u8], record: &[u8]) -> Result<(), JsValue> {
         let now = now_s();
         let (roots, blocks) = car::read(car_bytes).ok_or_else(|| err("not a valid CAR file"))?;
@@ -318,12 +343,12 @@ impl ChannelApp {
             onion.fill(0);
             let name = Channel::new(&sign, "", "", 0).map_err(|_| err("channel key"))?.name();
             // Our own last record: its sequence continues, its root must be the CAR's.
-            let rec = ipns::verify(&name, record, 0).map_err(|e| err(format!("record: {e:?}")))?;
+            let rec = ipns::verify(&name, record, 0, None).map_err(|e| err(format!("record: {e:?}")))?;
             let root = rec.value.strip_prefix("/ipfs/").and_then(Cid::parse).filter(|r| roots.contains(r)).ok_or_else(|| err("the record does not match the CAR"))?;
             let ch = Channel::load(&sign, &root, &blocks, rec.sequence);
             sign.fill(0);
             let ch = ch.map_err(err)?;
-            if rec.validity >= now + RECORD_VALIDITY_S - RESIGN_AFTER_S {
+            if rec.validity >= now + RECORD_VALIDITY_S - RESIGN_AFTER_S && rec.pq.is_some() {
                 // Fresh enough: keep serving the stored record and blocks as they are.
                 drop(st);
                 let mut st = self.st.borrow_mut();
@@ -398,11 +423,11 @@ impl ChannelApp {
         let st = self.st.borrow();
         let Some(o) = st.own.iter().find(|o| o.index == index) else { return String::new() };
         let h = o.hosted.borrow();
-        let rec = ipns::verify(&h.name, &h.record, 0).ok();
+        let rec = ipns::verify(&h.name, &h.record, 0, None).ok();
         json::view(&View {
             name: h.name.clone(),
             root: h.root.clone(),
-            record: rec.unwrap_or(ipns::Record { value: String::new(), sequence: 0, validity: 0, ttl_ns: 0 }),
+            record: rec.unwrap_or(ipns::Record { value: String::new(), sequence: 0, validity: 0, ttl_ns: 0, pq: None }),
             manifest: o.ch.manifest.clone(),
             posts: o.ch.posts.clone(),
             missing: o.ch.base.as_ref().map_or(0, |b| b.count),
@@ -517,6 +542,31 @@ impl ChannelApp {
         Ok(self.st.borrow().id.as_ref().ok_or_else(|| err("sign in first"))?.vault_seeds())
     }
 
+    /// The website `name`'s `/.well-known/ephem.json` (§27.3), read through a Tor exit on a circuit
+    /// of its own. A site that answers with a redirect is asked once more under its other usual
+    /// name (`www.` or without). `host`/`extra_root`: the lab's stand-in ("": the site itself).
+    /// Rejects with `E_SITE_404` when there is no such file.
+    pub fn site(&self, name: &str, host: &str, extra_root: &[u8]) -> Result<js_sys::Promise, JsValue> {
+        let tor = self.tor()?;
+        let (name, host, root) = (name.to_owned(), host.to_owned(), extra_root.to_vec());
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let other = name.strip_prefix("www.").map_or_else(|| format!("www.{name}"), str::to_owned);
+            let mut status = 0;
+            for n in [&name, &other] {
+                let at = if host.is_empty() { n } else { &host };
+                let body;
+                (status, body) = with_timeout(FETCH_TIMEOUT_MS, https::request(&tor, "GET", at, "/.well-known/ephem.json", "application/json", "", &[], &root)).await.map_err(err)?;
+                if status == 200 {
+                    return String::from_utf8(body).map(JsValue::from).map_err(|_| err("E_SITE: its ephem.json is not text"));
+                }
+                if !(300..400).contains(&status) {
+                    break;
+                }
+            }
+            Err(err(if status == 404 { "E_SITE_404".to_owned() } else { format!("E_SITE: the website answered {status}") }))
+        }))
+    }
+
     /// Fetches the vault record through a Tor exit (`GET https://<host>/routing/v1/ipns/<vault
     /// name>`), verifies and opens it. Resolves to the vault as JSON ([`vault_json`]), or to ""
     /// when there is none (404: never published, or forgotten by the DHT). A record older than
@@ -572,6 +622,7 @@ impl ChannelApp {
                 st.vault = v;
                 st.vault_seq = seq;
                 st.vault_known = true;
+                st.pin_own();
             } else if !st.vault_known {
                 // Older than this device has seen (a stale or replayed record, M-2): neither adopt
                 // it nor publish over the newer one we cannot read.
@@ -671,6 +722,18 @@ impl ChannelApp {
 
     // ---- readers and mirrors ----
 
+    /// The owner of channel or board `name` has the post-quantum key `q` (§31; "": unknown, no
+    /// change): from now on nothing without its signature is taken for theirs. `proved`: seen in a
+    /// record before, not only named by a link. False: it is known to have another one.
+    pub fn pin(&self, name: &str, q: &str, proved: bool) -> Result<bool, JsValue> {
+        let name = Cid::parse(name).ok_or_else(|| err("not a channel name"))?;
+        if q.is_empty() {
+            return Ok(true);
+        }
+        let q = pins::parse(q).ok_or_else(|| err("not a key"))?;
+        Ok(self.st.borrow().pins.borrow_mut().set(&name, q, proved))
+    }
+
     /// Whether the onion service at `onion` (a followed channel's or board's owner) accepts a
     /// stream, i.e. its host is online. Nothing is sent: the stream is dropped once open. The
     /// second try runs on a fresh circuit (a host that restarted has new introduction points).
@@ -707,12 +770,16 @@ impl ChannelApp {
             }
         }
         let onions = onions_ok;
-        let circuits = self.st.borrow().circuits;
+        let (circuits, pins) = {
+            let st = self.st.borrow();
+            (st.circuits, st.pins.clone())
+        };
         if onions.is_empty() {
             return Err(err("no onion address to read from"));
         }
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let mut last = String::from("no onion address");
+            let pin = pins.borrow().get(&name);
             // Each round tries every address; later rounds on fresh circuits and descriptors (a
             // host that just came online, or one whose descriptor we cached stale).
             // All addresses at once (the owner may be offline and a mirror up): the first to
@@ -723,7 +790,7 @@ impl ChannelApp {
                     .iter()
                     .map(|onion| {
                         let (tor, name) = (tor.clone(), name.clone());
-                        Box::pin(async move { fetch_channel(&tor, &name, onion, min_seq as u64, c).await.map_err(|e| format!("{onion}: {e}")) })
+                        Box::pin(async move { fetch_channel(&tor, &name, onion, min_seq as u64, pin.as_ref(), c).await.map_err(|e| format!("{onion}: {e}")) })
                     })
                     .collect();
                 // The newest valid state wins, not the first (security audit M-3: a stale or
@@ -758,6 +825,7 @@ impl ChannelApp {
                     }
                 }
                 if let Some(r) = best {
+                    pins.borrow_mut().saw(&name, r.pq);
                     return Ok(r.into());
                 }
                 sleep_ms(2_000 << round).await;
@@ -770,14 +838,19 @@ impl ChannelApp {
     /// gateway read: the page fetches the record, then the CAR of this root).
     pub fn record_root(&self, name: &str, record: &[u8]) -> Result<String, JsValue> {
         let name = Cid::parse(name).ok_or_else(|| err("not a channel name"))?;
-        let rec = ipns::verify(&name, record, now_s()).map_err(|e| err(format!("record: {e:?}")))?;
+        let pin = self.st.borrow().pins.borrow().get(&name);
+        let rec = ipns::verify(&name, record, now_s(), pin.as_ref()).map_err(|e| err(channel::ChannelError::Record(e)))?;
         rec.value.strip_prefix("/ipfs/").filter(|r| Cid::parse(r).is_some()).map(str::to_owned).ok_or_else(|| err("record value"))
     }
 
     /// Verifies a record and a CAR fetched by the page (a public gateway, an imported file).
     pub fn verify(&self, name: &str, record: &[u8], car_bytes: &[u8], min_seq: f64) -> Result<Reading, JsValue> {
         let name = Cid::parse(name).ok_or_else(|| err("not a channel name"))?;
-        verified(&name, record, car_bytes, min_seq as u64).map_err(err)
+        let pins = self.st.borrow().pins.clone();
+        let pin = pins.borrow().get(&name);
+        let r = verified(&name, record, car_bytes, min_seq as u64, pin.as_ref()).map_err(err)?;
+        pins.borrow_mut().saw(&name, r.pq);
+        Ok(r)
     }
 
     /// Mirrors a verified channel (§D.7.1) on this tab's onion for it. `seed` (32 bytes, kept
@@ -886,7 +959,7 @@ fn entry_of(o: &Own) -> Entry {
     let h = o.hosted.borrow();
     let head = h.dag(&h.root).and_then(|b| b.into_iter().next()).and_then(|(_, root)| Value::decode(&root)).and_then(|r| r.get("head").and_then(Value::link).cloned());
     let m = &o.ch.manifest;
-    Entry { index: o.index, title: m.title.clone(), about: m.about.clone(), created: m.created, mirrors: m.mirrors.clone(), head, count: o.ch.count(), last_seq: o.ch.count(), record_seq: o.ch.revision }
+    Entry { index: o.index, title: m.title.clone(), about: m.about.clone(), created: m.created, mirrors: m.mirrors.clone(), head, count: o.ch.count(), last_seq: o.ch.count(), record_seq: o.ch.revision, pq: true }
 }
 
 fn unhex16(s: &str) -> Option<[u8; 16]> {
@@ -968,6 +1041,8 @@ pub struct Reading {
     record: Vec<u8>,
     car: Vec<u8>,
     seq: u64,
+    /// The post-quantum key that signed it (§31).
+    pq: Option<ephem_pqsig::Pin>,
 }
 
 #[wasm_bindgen]
@@ -991,13 +1066,13 @@ impl Reading {
     }
 }
 
-fn verified(name: &Cid, record: &[u8], car_bytes: &[u8], min_seq: u64) -> Result<Reading, String> {
+fn verified(name: &Cid, record: &[u8], car_bytes: &[u8], min_seq: u64, pin: Option<&ephem_pqsig::Pin>) -> Result<Reading, String> {
     let (_, blocks) = car::read(car_bytes).ok_or("the CAR is invalid or a block does not match its CID")?;
-    let v = channel::verify(name, record, &blocks, now_s(), min_seq).map_err(|e| format!("{e:?}"))?;
+    let v = channel::verify(name, record, &blocks, now_s(), min_seq, pin).map_err(|e| e.to_string())?;
     // Re-written with the record's root and only the blocks it links to (security audit M-4):
     // what the page stores, mirrors and serves is exactly the verified channel.
     let car = car::write(std::slice::from_ref(&v.root), &gateway::reachable(&v.root, blocks));
-    Ok(Reading { name: name.to_text(), json: json::view(&v), record: record.to_vec(), car, seq: v.record.sequence })
+    Ok(Reading { name: name.to_text(), json: json::view(&v), record: record.to_vec(), car, seq: v.record.sequence, pq: v.record.pq })
 }
 
 async fn with_timeout<T>(ms: u32, f: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
@@ -1037,17 +1112,17 @@ async fn http_get(tor: &Tor, onion: &str, path: &str, circuits: Circuits) -> Res
     gateway::parse_response(&resp).map(|b| (b.to_vec(), circuits)).map_err(|e| format!("{e:?}"))
 }
 
-async fn fetch_channel(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, circuits: Circuits) -> Result<Reading, String> {
+async fn fetch_channel(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, pin: Option<&ephem_pqsig::Pin>, circuits: Circuits) -> Result<Reading, String> {
     with_timeout(FETCH_TIMEOUT_MS, async {
         let (record, circuits) = http_get(tor, onion, &format!("/ipns/{}?format=ipns-record", name.to_text()), circuits).await?;
-        let rec = ipns::verify(name, &record, now_s()).map_err(|e| format!("record: {e:?}"))?;
+        let rec = ipns::verify(name, &record, now_s(), pin).map_err(|e| channel::ChannelError::Record(e).to_string())?;
         if rec.sequence < min_seq {
             return Err(format!("older than what we saw (sequence {} < {min_seq})", rec.sequence));
         }
         let root = rec.value.strip_prefix("/ipfs/").ok_or("record value")?;
         // On the record's circuit: one rendezvous for the whole read.
         let (car_bytes, _) = http_get(tor, onion, &format!("/ipfs/{root}?format=car"), circuits).await?;
-        verified(name, &record, &car_bytes, min_seq)
+        verified(name, &record, &car_bytes, min_seq, pin)
     })
     .await
 }

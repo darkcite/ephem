@@ -39,11 +39,12 @@
       <h2>What Ephem does</h2>
       <ul>
         <li>Chats and rooms of up to 16 people, end-to-end encrypted (Noise), with replies, edits, reactions, read receipts, self-destructing messages, photos, voice messages and files.</li>
+        <li>Voice and video calls between two people in direct mode, encrypted with keys from your chat.</li>
         <li>Direct mode: browser to browser, never through a relay. Tor mode: onion service to onion service, so nobody sees anyone's IP address.</li>
         <li>No chat history anywhere: close the tab and your chats are gone. Only your identity and contacts can be kept, and only in a key file encrypted with your passphrase.</li>
         <li>Public channels: you post, anyone with the link reads. A channel is served from your tab through Tor and verified by every reader; followers can mirror it.</li>
         <li>Boards: text only, anyone with the link posts anonymously after a small proof of work. You host one from your tab, with helpers you choose, reports and blocked words.</li>
-        <li>No directory: channels recommend other channels and boards, and anyone can publish such a list.</li>
+        <li>No directory: channels recommend other channels and boards, anyone can publish such a list, and a website can list its own: enter <code>ephem:example.com</code>.</li>
         <li>In English, German, Spanish, French and Russian.</li>
         <li>A computer of yours can answer for you in Tor mode while your phone sleeps.</li>
         <li>Where the usual way into Tor is blocked, paste your own Snowflake bridge lines.</li>
@@ -68,7 +69,7 @@
 
   <section>
     <h2>Under the hood</h2>
-    <p>Rust compiled to WebAssembly owns all protocol state. Direct mode: WebRTC DataChannel, public STUN only for address discovery, Noise KK with ML-KEM-768 (post-quantum hybrid) pinned to the exchanged codes. Tor mode: the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats use Noise IK over onion services. Channels are plain IPFS data (CIDs, DAG-CBOR, CAR, signed IPNS records), served over an onion service from the owner's tab. The full design, including its limits, is in the <a href="https://github.com/darkcite/ephem/blob/main/docs/P2P-CHAT.md">specification</a>.</p>
+    <p>Rust compiled to WebAssembly owns all protocol state. Direct mode: WebRTC DataChannel, public STUN only for address discovery, Noise KK with ML-KEM-768 (post-quantum hybrid) pinned to the exchanged codes. Tor mode: the Tor client (arti) runs inside the page and reaches Tor through Snowflake; chats use Noise IK over onion services. Channels, boards, contacts and room members are known by two signatures together, Ed25519 and ML-DSA-65 (post-quantum). Channels are plain IPFS data (CIDs, DAG-CBOR, CAR, signed IPNS records), served over an onion service from the owner's tab. The full design, including its limits, is in the <a href="https://github.com/darkcite/ephem/blob/main/docs/P2P-CHAT.md">specification</a>.</p>
   </section>
 
   <p class="cta"><a class="start" href="app/">Open Ephem</a></p>

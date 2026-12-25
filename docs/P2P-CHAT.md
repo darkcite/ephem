@@ -171,6 +171,7 @@ ephem/
 │   │   ├── noise.rs                # Noise_KK handshake (snow); transport over the raw split keys: in-place ChaCha20-Poly1305, header as AAD
 │   │   ├── sas.rs                  # short authentication string from handshake hash
 │   │   └── seal.rs                 # sealed boxes between two static keys: relayed room signalling (§14.4)
+│   ├── pqsig/                      # ML-DSA-65 beside every Ed25519 signing key, no alloc (§31)
 │   ├── core/                       # pure deterministic state machines, no wasm-bindgen
 │   │   ├── session.rs              # per-peer connection FSM (§12)
 │   │   ├── recovery.rs             # recovery ladder T0–T3 (§13)
@@ -300,6 +301,7 @@ The app opens on a sign-in screen:
 | 0x04 | CARD | `card_secret [u8; 16]`, `expires_at u32` (0 = never): the secret in your current contact card (§7.5) |
 | 0x05 | TOR_BRIDGES | UTF-8 Snowflake bridge lines (Appendix F.2), optionally led by the comment line `# ephem: also use the Tor Project Snowflake` |
 | 0x06 | FOLLOWS | UTF-8 JSON, the channels followed (Appendix F.3.3, decision D2): `[{"n": IPNS name, "o": [onions], "s": highest record sequence seen, "t": title, "seen": newest post seq read, "m": mirrored}]` |
+| 0x09 | PINS | n × (`PeerId [32]`, pin [32]): the post-quantum key each contact proved (§31) |
 | other | — | Kept unchanged on re-save, so newer app versions can add sections |
 
 - Key: Argon2id(passphrase, salt), 32 bytes. After sign-in the derived key stays in wasm memory, so the app can **re-save** after the contacts change without asking again. It is zeroized on sign-out. Defaults: m = 19 MiB (the OWASP minimum) and t = 4, which is about 100 ms in desktop WASM (spike S5b, where t = 2 took 50 ms).
@@ -381,6 +383,7 @@ A person's *home* device (a computer that stays on, switched on in Settings) tak
 - From the identity seed, HKDF derives three separate keys: an onion service seed, the home side's identity on this link and a 32-byte secret (`Identity::device_seeds`). Only a holder of the key file can derive them, and nothing public ties this service to the identity.
 - The home device hosts that onion service. The away device dials it. The session on the stream is a contact dial (§28.7: the hybrid handshake with the secret in message 1, the ratchet, PING), so the link has the protection of a chat.
 - Its payload is record `DEVICE` (0x60): `kind u8`, then up to 16 000 B. Kinds: 0 the end of a JSON message, 1 an earlier part of one, 2 a piece of a file for the away device, 3 a piece from it. Only a device link accepts this record; on any other session it is `E_PROTO`.
+- A page that is closed or reloaded says GOODBYE on the link, so the other side dials again at once. A side that vanishes without it (no power, no network) is noticed after 45 s of silence.
 
 **Who has the identity's address.** Contacts call the identity's onion address (§28.4), and only one device should publish it.
 
@@ -681,11 +684,13 @@ Why not MLS: with one committer and no delivery service MLS adds a group key, ep
 | 0x10 | SIGNAL_OFFER / 0x11 SIGNAL_ANSWER | `n_cand u8` + ICE body (ufrag, pwd, DTLS fingerprint, candidates; the §8.3 layout without ids): in-band ICE restart of this link | MVP-2 (T1) |
 | 0x13 | ONION | `onion_pk [32]`, with `rflags` IGNORABLE (older peers skip it). Direct 1:1 chats, to a saved contact only (§28.7) |
 | 0x14 | WAKE | JSON, at most 4096 bytes, with `rflags` IGNORABLE: where the sender's devices can be woken; empty: nowhere any more. 1:1 chats, to a saved contact only (§30) |
+| 0x15 | PROOF | ML-DSA-65 public key [1952], signature [3309], with `rflags` IGNORABLE: in the first frame, right after HELLO (§31.2) |
+| 0x16 | CALL | JSON, at most 12 KiB: sets up a call. Direct 1:1 chats, to peers with `caps` bit 11 only (§32) |
 | 0x50 | FILE_GET | `chat_seq u64`, `off u32`, `len u32` (≤ 512 KiB): receiver → sender, send this part of the file. `len` 0 = I have all of it (§11.8) | Files |
 | 0x51 | FILE_DATA | `chat_seq u64`, `off u32`, then up to 16 000 B of content | Files |
 | 0x52 | FILE_GONE | `chat_seq u64`: the sender does not have it any more | Files |
 | 0x60 | DEVICE | `kind u8`, then up to 16 000 B. Only on the link between two devices of one person (§7.7) | Second device |
-| 0x30 | ROOM_STATE | the owner-signed room state: `room_id [16]`, `version u32`, `n u8`, n × (`idx u8`, `role u8`, `peer_id [32]`, `sign_pk [32]`), `sig [64]`. Owner → member only; strict decoding (§14.2) | MVP-3 |
+| 0x30 | ROOM_STATE | the owner-signed room state: `room_id [16]`, `version u32`, `n u8`, n × (`idx u8`, `role u8`, `peer_id [32]`, `sign_pk [32]`), `sig [64]`; to a member that proved a post-quantum key, then n × pin [32] (zeros: none), the owner's ML-DSA-65 key [1952] and its signature [3309] over all before that key (§31). Owner → member only; strict decoding (§14.2) | MVP-3 |
 | 0x31 | ROOM_SIGNAL | `from u8`, `to u8`, sealed box (§10.3) of a §8.3 code (invite, answer, resume invite, resume answer) for the `from`→`to` member link. Member → owner → member; the owner checks that `from` is the member on the link it came in on | MVP-3 |
 | 0x32 | ROOM_LEAVE | empty: the member is leaving (the owner removes it and re-signs) | MVP-3 |
 
@@ -1110,6 +1115,7 @@ Members     4 / 8  (links 5 / 6)
 | 0x0022 | E_SAS_REJECTED | The user marked the SAS as a mismatch |
 | 0x0023 | E_DUPLICATE_SESSION | The identity is already open in another tab (Web Lock), or already live in this 1:1 or room from another device |
 | 0x0024 | E_NOT_A_CONTACT | Tor mode: an incoming onion stream from a key that is neither a contact nor holding a live invite |
+| 0x0025 | E_NOT_PROVED | A contact or room member did not prove the post-quantum key they are known by (§31) |
 | 0x0030 | E_ICE_FAILED | |
 | 0x0031 | E_NO_DIRECT_PATH | No non-relay pair succeeded |
 | 0x0032 | E_RELAY_REJECTED | A relay candidate was selected or offered |
@@ -1247,7 +1253,7 @@ Members     4 / 8  (links 5 / 6)
 | **CH-1…CH-5** | Public channels with a Tor-only owner, hosted from the owner's tab (Appendix D) | TOR-1, E8. **Built (lab)**: APP-E2E-TOR-CHANNEL 19/19 |
 | **BR-1…BR-3** | Tor bridge lines (Appendix F.2) | TOR-1. **Built (lab)**: APP-E2E-TOR-BRIDGES 9/9 |
 | **UI-1…UI-6** | Several chats per tab; one app with Chats, Following and My channels (Appendix F.3) | CH-5. **Built**: APP-E2E-MULTI 12/12, APP-E2E-TOR-MULTI 6/6 (lab) |
-| **Deferred** | Wallet authentication; peer forwarding of chat; voice and video calls; rooms larger than 16 | — |
+| **Deferred** | Wallet authentication; peer forwarding of chat; calls in rooms; rooms larger than 16 | — |
 
 ### 23.1a Release and site layout
 
@@ -1480,11 +1486,30 @@ None.
 ### 27.1 Lists: finding channels and boards (built 2026-12-25)
 
 - **A list is an ordinary channel whose posts hold links** to channels (`#c=…`) and boards (`#B=…`). Anyone can publish one and anyone can follow it. The format did not change: older versions show the link as text, and the plain pages in Tor Browser do too.
-- **Ephem has no list of its own** and suggests nothing at first start. A default list would make its author the gatekeeper; that is a decision of the owner of this project, not a technical one.
+- **Ephem has no central list.** What it may suggest at first start is §27.2.
 - **Following → ＋ Follow a channel or board** shows “Found through what you follow”: every link in the posts of followed channels and every “see also” of followed boards read in this tab, without what is already followed or owned. Most recommended first, then newest, at most 100. It is computed in the page (`app/channels.js` `found()`) from posts that were already verified; nothing is asked of anybody.
 - The text next to a found entry is what the recommending author wrote (the line before the link), so the entry names who recommends it. The real title shows once it is opened and verified.
 - Owners recommend with a form (pick something followed, or paste a link). Readers can copy the link of any channel or board they read. `app/links.js` reads and writes the links; `checks/tor-lab/e2e_tor_lists.mjs`.
 - Links in **board posts** and chats stay text: on a board anyone can post one.
+
+### 27.2 Channels and boards to start with (built 2026-12-25)
+
+- The first page can show a short list to somebody who follows nothing yet: `app/suggested.js`, part of the app and pinned like its code. Showing it asks nobody; an entry is read, and verified, only when it is tapped.
+- **The owner of the project picks the entries**, and the card says so. The list is empty until they do; then the card does not show.
+- **Hide these** hides it for good on that device; so does following anything.
+
+### 27.3 Names from websites (built 2026-12-25)
+
+- `ephem:example.com`, entered under **⌗ Code** or **＋ Follow a channel or board**, reads `https://example.com/.well-known/ephem.json` and shows the channels, boards and contact card listed there. Nothing opens by itself.
+
+```json
+{ "ephem": 1, "title": "The harbour", "links": [{ "what": "News", "link": "https://…/app/tor.html#c=…" }], "contact": "https://…#k=…" }
+```
+
+- **Read through Tor**, on a circuit of its own, with the Mozilla roots: the website learns that somebody asked, not who. In direct mode this loads the Tor part, as the channel tabs do. A redirect is not followed; the site is asked once more with or without `www.`.
+- **Who vouches:** whoever controls the website (and, as for every website, the authorities that issue certificates). The page says so and shows the name asked. Names with letters of other scripts are shown as `xn--…`, so a look-alike is visible. A link that names another owner's key than the one already known is refused (§31.3).
+- The file is untrusted: at most 50 links, only links that Ephem itself understands, titles cut to length and freed of control and direction characters, shown as text.
+- **Making one:** My channels → **Be found by your website's name…** lists the own channels and boards (ticked) and the contact card (not ticked, because it ties the website to the chat identity), saves the file, and checks the website through Tor. `app/sites.js`; `checks/tor-lab/e2e_tor_sites.mjs`.
 
 ## 28. Tor mode (a second, separate transport, built into the WASM app)
 
@@ -1563,7 +1588,7 @@ The virtual port is fixed. There are no ICE candidates, fingerprints or answer.
   - Any other attempt aborts, because it would be a bug that leaks the IP.
 - **No fallback:** if Tor fails, the session fails with `E_TOR_UNAVAILABLE`. The app never quietly switches to direct.
 - **Network changes need no recovery ladder:** an onion address does not depend on the network. After a drop, the side that dialled simply dials again with backoff (§12). Turbotunnel also keeps the Tor session alive across a change of Snowflake proxy. The Noise session re-handshakes, and the pending queue is resent.
-- **Latency:** 0.5–2 s per message (Snowflake hop plus 6 hops onion to onion). Files and voice messages up to 10 MB (§11.8); voice and video calls are out of scope for Tor.
+- **Latency:** 0.5–2 s per message (Snowflake hop plus 6 hops onion to onion). Files and voice messages up to 10 MB (§11.8); calls are direct mode only (§32).
 
 ### 28.6 CSP of `tor.html`
 
@@ -1684,6 +1709,87 @@ A closed browser or a sleeping phone cannot be reached through Tor. With this se
 | Whoever holds the device | The notification; the name only if the owner chose it | Anything else |
 
 **Limits.** A contact with a changed app can notify more often than every 10 minutes; removing them ends it. The first call after the owner turned it off, without a chat in between, still posts to the dead address. The caller's tab must stay open: nothing waits on a server. On an iPhone or iPad it works only for Ephem on the Home Screen, which is Apple's rule. Whether each service takes posts from Tor exits is not ours to decide and can change: **Send a test** (Tor mode) posts to the own device exactly as a contact would, and shows the service's answer.
+
+---
+
+## 31. Post-quantum signatures (built 2026-12-25)
+
+A quantum computer that breaks Ed25519 could sign as anybody. That helps nobody today, and nothing recorded today becomes forgeable in hindsight, but the readers and contacts of that day must be able to tell the real owner. So everything that lasts longer than one chat is signed **twice**: with Ed25519 and with **ML-DSA-65** (FIPS 204). A forger has to break both. A flaw in the ML-DSA code leaves the protection there was before.
+
+### 31.1 The key
+
+- Every Ed25519 signing key has an ML-DSA-65 key beside it, from `SHA-256("ephem-ml-dsa-65-beside-ed25519" ‖ Ed25519 seed)` (`crates/pqsig`). Nothing new to back up: a key file made before has it too. A quantum computer recovers the Ed25519 scalar from the public key, not the seed, so it does not get at the second key.
+- Public key 1 952 bytes, signature 3 309 bytes. Others remember its **pin**, `SHA-256("ephem-ml-dsa-65" ‖ public key)`, 32 bytes.
+- Each use has its own context string, so a signature made for one purpose never counts for another. Library: RustCrypto `ml-dsa`, checked against NIST's ACVP vectors (25 key generations, 4 signatures, 15 verifications). It has not been audited independently.
+
+### 31.2 Where it is used
+
+| What | How | Who remembers the pin |
+|---|---|---|
+| Channels and boards | The IPNS record carries `_pqk` (public key) and `_pqs` (signature over the name's key and the record's data); the Ed25519 signature covers both. The record names its root by hash, so one signature covers every post, and posts did not grow. Software that does not know the two fields ignores them | Followers (`q` in the follow list), mirrors, the owner's vault, links |
+| Chats | Record PROOF (0x15) right after HELLO, in the same frame: a signature over the Noise handshake hash and the signer's `PeerId`. Not on links between one's own devices, nor in an identity transfer | Contacts (key file TLV 0x09) |
+| Rooms | The same proof on every link between members; the owner-signed room state names each member's pin | The members, for the life of the room |
+| Boards: trips and janitors | After the body, flag bit 1: public key and signature over the submit header ([BOARDS G.6](BOARDS.md)) | The host, for each known trip and janitor |
+
+### 31.3 Rules
+
+1. **First sight.** The first valid signature fixes the pin. After that a record, chat or submit **without** that key is refused, not downgraded: `NotPinned` for a record, `E_NOT_PROVED` for a chat. Nothing is sent to a contact who has not proved the key they are known by.
+2. **Links carry the pin** (`&q=`, 52 characters of base32), so a reader who gets the link from somebody they trust is protected from the first read. A link that names another key than the one already proved is refused; a key that only a link claimed gives way to another link until a record proves it.
+3. **Older versions** still talk to new ones as long as no pin is known: they send no proof and get none demanded. A contact who once proved a key and then opens an old version is refused until they update.
+4. One table in the tab (`crates/channel-web/src/pins.rs`) is asked by every read, mirror and takeover of channels and boards.
+
+### 31.4 What it does not cover
+
+- **Tor:** onion addresses are Ed25519 by the Tor protocol. An attacker of that day could pose as an address, but not as the channel, board or contact behind it.
+- **First contact:** a contact card and an invite hold no pin. The first chat fixes it, and the safety code still tells whether somebody is in the middle.
+- **Anonymous board posts** have a key that lives for one post. Deleting one's own post is signed with that key alone.
+- "See also" entries name a board without its pin; the first read fixes it.
+- Notifications (VAPID, §30) follow the standard of the push services.
+- The vault record itself: its content is sealed with a symmetric key, which a quantum computer does not break.
+
+## 32. Voice and video calls (built 2026-12-25)
+
+**Direct mode, chats of two.** Not over Tor, where every packet would take a second or more, and not in rooms. The buttons are missing where a call cannot be made.
+
+### 32.1 How a call is set up
+
+- Sound and picture use a **second `RTCPeerConnection`** of their own. Everything that sets it up travels inside the encrypted chat as record CALL (0x16, at most 12 KiB, only between versions that announce `caps` bit 11, never forwarded to another device): JSON `{k, id, …}`.
+
+| `k` | Fields | Meaning |
+|---|---|---|
+| `offer` | `v` video, `s` secret (32 bytes), `sdp` | Rings at the other side for 45 s |
+| `answer` | `sdp` | Taken; the path has 25 s to come up |
+| `cam` | `on` | The camera went on or off (the picture is shown or hidden) |
+| `end` | `why`: `busy`, `declined`, `cannot`, `timeout`, `lost`, `left` | Over |
+
+- One call at a time in a tab: a second caller is told "in another call". If both call each other at once, the smaller call id stands and the other side answers it by itself, since both wanted the call.
+- The offer always has sound and picture, so the camera can go on or off during a call without a new negotiation.
+- When the chat ends or its connection drops, the call ends. There is no ICE restart inside a call: after a network change one calls again.
+
+### 32.2 Microphone and camera
+
+- They go on when **the user** taps Call or Answer, never by ringing, and off when the call ends for any reason. The person called opens no connection and shows no address before answering.
+- **Mute** sends silence. **Camera off** stops the camera, not only the picture.
+- Nothing is recorded or kept. The chat gets one line with the length of the call, in the tab only.
+
+### 32.3 Encryption
+
+- WebRTC encrypts media with DTLS-SRTP, whose key exchange need not be post-quantum. So every encoded frame is sealed a second time between the codec and WebRTC (`app/call-worker.js`, `RTCRtpScriptTransform`), with **AES-256-GCM** under keys from the secret in the offer, which only ever travelled inside the chat (§10.1, post-quantum).
+- Four keys per call: HKDF-SHA-256, salt = call id, info `"ephem-call caller|callee audio|video"`. Each has one counter, so the counter is the nonce.
+- A frame is `clear ‖ sealed ‖ counter u32`. The clear part is what the browser needs to cut and join packets (1 byte for Opus; 3 or 10 for VP8) and is authenticated. A frame that does not open, or whose counter was seen before or is more than 1 024 behind, is dropped.
+- Opus and VP8 only. A browser without `RTCRtpScriptTransform` cannot make or take calls: there is **no call without this layer**. Required: Chrome or Edge 141, Firefox 117, Safari 15.4.
+- **What can still be seen:** sizes and times of packets, as in any call.
+
+### 32.4 Addresses
+
+- A call shows both people's addresses to each other, as a direct chat does. **No relay, ever** (P8): relay candidates are cut from both descriptions.
+- A browser that may use the microphone no longer hides the device's addresses in the local network. The app cuts them, unless the chat itself runs inside the local network or **LAN only** is set. **Drop IPv6 addresses** applies to calls as well.
+- **With some VPNs a call can show the real address even when a chat does not**, because the same permission lets the browser use every network connection of the device. The app says so before the first call and asks.
+- The other side's description is untrusted: both directions pass one sieve (`clean`), which keeps only known lines of one sound and one picture stream and at most 24 addresses.
+
+### 32.5 Tests
+
+`checks/e2e_ui_direct_call.mjs` (Chromium, two and three clients, the browser's test microphone and camera): ringing, answering, declining, nobody answers, both at once, busy, mute, camera on, off and changed, hanging up, leaving the chat, no permission; that microphone and camera are off afterwards; the sieve with private, relay and foreign lines; the frame encryption with altered, repeated and foreign frames. **Not tested:** Firefox, Safari, real phones, calls between two real networks.
 
 ---
 
@@ -2072,7 +2178,7 @@ Everything else follows from this table: the vault makes the *state* follow the 
 
 #### D.11.6 As built (V-1…V-3)
 
-- **Rust** (`crates/channel/src/vault.rs`): `Vault { lease {device (16 bytes), until}, entries [{index, title, about, created, mirrors, head, count, last_seq, record_seq}] }` as dag-cbor `{v: 2, dev, until, ch: […], bd: […]}` (short keys; `bd`, version 2, lists the identity's boards with a lease each, docs/BOARDS.md G.13; version 1 vaults still open, a newer version is refused with `E_VAULT_NEWER` and never overwritten), padded to 512/1 024/2 048/4 096/5 632 bytes (`about` texts, then the channels' mirror lists, then the boards', are dropped if that is what it takes to fit), sealed with XChaCha20-Poly1305 (AAD `"ephem-vault-v1" ‖ sequence`, a random 24-byte nonce per record) and signed as an IPNS V2-only record (`ipns::create_v2`). Keys: `Identity::vault_seeds` (`"p2pchat/vault-sign"`, `"p2pchat/vault-key"`).
+- **Rust** (`crates/channel/src/vault.rs`): `Vault { lease {device (16 bytes), until}, entries [{index, title, about, created, mirrors, head, count, last_seq, record_seq}] }` as dag-cbor `{v: 3, dev, until, ch: […], bd: […]}` (short keys; `bd`, version 2, lists the identity's boards with a lease each, docs/BOARDS.md G.13; version 1 vaults still open, a newer version is refused with `E_VAULT_NEWER` and never overwritten), padded to 512/1 024/2 048/4 096/5 632 bytes (`about` texts, then the channels' mirror lists, then the boards', are dropped if that is what it takes to fit), sealed with XChaCha20-Poly1305 (AAD `"ephem-vault-v1" ‖ sequence`, a random 24-byte nonce per record; version 3 (2026-12-25) marks each channel and board whose records carry the post-quantum signature (`q`), so the owner's other devices refuse one without it (§31)) and signed as an IPNS V2-only record (`ipns::create_v2`). Keys: `Identity::vault_seeds` (`"p2pchat/vault-sign"`, `"p2pchat/vault-key"`).
 - **Continuing without history** (`Channel::resume`, `backfill`): new pages chain onto the old head; `count` and `seq` continue. `read_dag` stops at the first page it does not hold and reports the posts before it as `missing` (the view's JSON, the owner's note, the plain page's footer) instead of failing; `seq`s must run 1, 2, … without gaps, and a chain cannot claim more or fewer posts than it links. A resumed chain leaves a partly filled page, so the loop guard is "more pages than posts".
 - **Wasm** (`ChannelApp`): `vault_name`, `vault_fetch`, `vault_publish(host, root, device, until)`, `vault`, `resume`, `backfill`, `release` (stop hosting: serve loops end when their onion service is dropped), `channel_onion` (a channel's onion address, the same on every device). HTTPS through a Tor exit does any method and returns the body (`Content-Length`, chunked, or to the end).
 - **Page** (`app/channels.js`): a random device id per browser (localStorage). Once Tor is up and an identity is signed in: fetch the vault; a live lease of another device → this tab stops hosting (**"written by your other device"**, **Take over here**); otherwise it writes: each vault channel missing here is read from its onion and mirrors (90 s), else resumed without history; the vault is published with a lease of **15 min**, renewed every 5 min (after checking nobody took over; a lost lease stops hosting and says so), and 2 s after every change. Missing older posts are back-filled from mirrors at each renewal.

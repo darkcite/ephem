@@ -26,6 +26,7 @@ const COVER = new Map([
     b-save-contact b-xfer-ok b-xfer-bad i-xfer-pass c-xfer-remember b-xfer-unlock b-xfer-keep b-xfer-remove`),
   ...by('files', `b-attach i-files c-original c-photos b-viewer-x`),
   ...by('voice', `b-voice b-rec-send b-rec-keep b-rec-drop`),
+  ...by('call', `b-call b-call-video b-call-answer b-call-answer-video b-call-mic b-call-cam b-call-flip b-call-size b-call-end`),
   ...by('room', `b-room-invite b-room-observer t-room-answer b-room-answer b-scan-room b-room-connect b-room-decline`),
   // e2e_wake.mjs and tor-lab/e2e_tor_wake.mjs
   ...by('wake', `c-wake c-wake-name b-wake-test b-wake`),
@@ -37,7 +38,8 @@ const COVER = new Map([
     bs-paused bs-threads_closed bs-trips_only bs-approved_only bs-premod bs-panic_trips bo-eff-reply bo-eff-thread b-bo-efforts bo-mirrors b-bo-mirrors
     bo-see b-bo-see bo-filters bo-filters-hold b-bo-filters bd-help bo-ipfs b-r-copy r-link b-bd-copy bd-link summary:o-rec rec-pick rec-link rec-what b-rec summary:bd-rules-box b-bd-fresh b-bd-follow b-bd-unfollow b-bd-refresh b-bd-catalog b-bd-mirror b-bd-unmirror bd-mirror-ipfs b-bd-new
     bd-sort bd-search bd-sub bd-body bd-sage bd-trip b-bd-post b-takeover o-link b-copy b-export b-publish i-mirrors b-mirrors t-post b-post
-    summary:own-diag`),
+    summary:own-diag
+    b-suggested-hide b-site-new i-site-title b-site-file i-site-name b-site-check`),
 ]);
 const inventory = (p) => p.evaluate(() => {
   const roots = [document, ...[...document.querySelectorAll('template')].map((t) => t.content)];

@@ -60,6 +60,7 @@ pub struct Identity {
     peer_id: PeerId,
     #[zeroize(skip)]
     sign_pk: [u8; 32],
+    pq: ephem_pqsig::Key,
 }
 
 fn derive(seed: &[u8; 32], info: &[u8]) -> [u8; 32] {
@@ -88,8 +89,9 @@ impl Identity {
         x_secret = xs.to_bytes();
         let mut ed = derive(seed, b"p2pchat/ed25519");
         let sign_pk = ed25519_dalek::SigningKey::from_bytes(&ed).verifying_key().to_bytes();
+        let pq = ephem_pqsig::Key::beside(&ed);
         ed.zeroize();
-        Self { seed: *seed, x_secret, peer_id, sign_pk }
+        Self { seed: *seed, x_secret, peer_id, sign_pk, pq }
     }
 
     #[inline(always)]
@@ -101,6 +103,12 @@ impl Identity {
     #[inline(always)]
     pub fn sign_pk(&self) -> [u8; 32] {
         self.sign_pk
+    }
+
+    /// The post-quantum key beside the signing key (§31): proves this identity in every chat.
+    #[inline(always)]
+    pub fn pq(&self) -> &ephem_pqsig::Key {
+        &self.pq
     }
 
     #[inline(always)]

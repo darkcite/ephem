@@ -19,7 +19,9 @@ import * as tunnel from './tunnel.js';
 import * as files from './files.js';
 import * as device from './device.js';
 import * as wake from './wake.js';
+import * as sites from './sites.js';
 import * as voice from './voice.js';
+import * as call from './call.js';
 import * as perf from './perf.js';
 import { avatar, rowButton } from './ui.js';
 
@@ -32,7 +34,7 @@ let App, qr_svg_path, photo_info, audio_info, mod;
 const EV = { CODE: 1, CONNECTED: 2, HELLO: 3, CHAT: 4, DELIVERED: 5, DEGRADED: 6, ALIVE: 7, PEER_HIDDEN: 8, CLOSED: 9, ERROR: 10,
   PROGRESS: 11, PATH: 12, SETTING: 13, EDITED: 14, DELETED: 15, EXPIRED: 16, READ: 17, TYPING: 18, SUSPENDED: 19,
   REACTION: 20, PEER_READY: 21, IDENTITY_SENT: 22, IDENTITY_RECEIVED: 23, ROOM: 24, ROOM_CLOSED: 25, TOR: 26, CARD: 27, REDIAL: 28,
-  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37 };
+  RESTARTED: 29, MISSED: 30, NO_PATH: 31, TUNNEL: 32, FILE: 33, FILE_GET: 34, FILE_DATA: 35, FILE_GONE: 36, WAKE: 37, CALL: 38 };
 // Meta block offsets (crates/wasm/src/lib.rs `meta`).
 const META = { TTL: 0, HAS_REPLY: 4, SENDER: 5, REPLY_SEQ: 8, RESUMED: 0, MEMBER: 16, CHAT: 17, SIZE: 20, OFFSET: 24, WIDTH: 24, HEIGHT: 26, KIND: 28, LEN: 32 };
 const PENDING = 0xff;           // member index of a joiner the owner has not admitted yet
@@ -47,7 +49,7 @@ const FRAG = { 1: 'i', 2: 'a', 3: 'r', 4: 'q', 5: 't', 6: 'k' };
 const TTL_LABEL = { 5: L('5 seconds'), 30: L('30 seconds'), 60: L('1 minute'), 300: L('5 minutes'), 3600: L('1 hour'), 86400: L('1 day') };
 const TTL_SHORT = { 5: '5s', 30: '30s', 60: '1m', 300: '5m', 3600: '1h', 86400: '1d' };
 // ErrorCode values (§19) for negative return values.
-const ERR = { 0x11: 'E_ROOM_FULL', 0x12: 'E_ROOM_DISPOSED', 0x13: 'E_NOT_OWNER', 0x23: 'E_DUPLICATE_SESSION', 0x24: 'E_NOT_A_CONTACT', 0x01: 'E_INVALID_INVITE', 0x02: 'E_EXPIRED_INVITE', 0x03: 'E_INVITE_CONSUMED', 0x04: 'E_ANSWER_MISMATCH', 0x10: 'E_INVALID_ROOM',
+const ERR = { 0x11: 'E_ROOM_FULL', 0x12: 'E_ROOM_DISPOSED', 0x13: 'E_NOT_OWNER', 0x23: 'E_DUPLICATE_SESSION', 0x24: 'E_NOT_A_CONTACT', 0x25: 'E_NOT_PROVED', 0x01: 'E_INVALID_INVITE', 0x02: 'E_EXPIRED_INVITE', 0x03: 'E_INVITE_CONSUMED', 0x04: 'E_ANSWER_MISMATCH', 0x10: 'E_INVALID_ROOM',
   0x20: 'E_AUTH_FAILED', 0x21: 'E_CRYPTO_FAILED', 0x22: 'E_SAS_REJECTED', 0x30: 'E_ICE_FAILED', 0x31: 'E_NO_DIRECT_PATH', 0x32: 'E_RELAY_REJECTED',
   0x35: 'E_PEER_OFFLINE', 0x36: 'E_TOR_UNAVAILABLE', 0x40: 'E_PROTOCOL_MISMATCH', 0x41: 'E_MESSAGE_TOO_LARGE', 0x42: 'E_BACKPRESSURE', 0x43: 'E_NOT_PERMITTED', 0x44: 'E_TOO_MANY_CHATS', 0x60: 'E_KEYFILE_INVALID' };
 const MESSAGES = {
@@ -72,6 +74,7 @@ const MESSAGES = {
   E_KEYFILE_INVALID: L('Wrong passphrase, or the key file is damaged.'),
   E_BROWSER_UNSUPPORTED: L('This browser does not support WebRTC data channels.'),
   E_DUPLICATE_SESSION: L('This identity is already open in another tab. Close it there first.'),
+  E_NOT_PROVED: L('This could not be proved to be the person you know: their post-quantum signature is missing or wrong. Nothing was sent. If they use an older version of Ephem, ask them to update; otherwise somebody may be posing as them.'),
   E_NOT_A_CONTACT: L('That contact does not exist any more.'),
   E_ROOM_FULL: L('The room is full (16 people).'),
   E_ROOM_DISPOSED: L('The owner closed the room. Nothing was stored.'),
@@ -145,6 +148,7 @@ class Chat {
     this.myIdx = 0;               // our member index: messages are identified by (sender, seq)
     this.room = null;             // { owner, role, confirmed } while in a room (§14)
     this.names = new Map();       // room member index → display name
+    this.handles = new Map();     // room member index → its handle, the part of the name nobody chooses
     this.deliveredBy = new Map(); // room member index → cumulative delivered seq of our messages
     this.removedByMe = new Set(); // owner: members just removed
     this.msgs = new Map();        // '<sender>:<seq>' → { li, body, tick, text, meta, sender, seq, mine }
@@ -242,6 +246,7 @@ function home() {
 
 /** Closes chat `c` for good (Rust wipes it) and drops its view. */
 function closeChat(c) {
+  call.drop(c);
   device.over(c, L('The chat was closed on your other device.'));
   files.clear(c);
   gone.set(c.id, Date.now());
@@ -929,6 +934,8 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       break;
     case EV.HELLO: {
       if (c.transferring) break;
+      // A message can follow in the same task, before the member list is drawn again.
+      if (c.room && c.handles.has(from)) c.names.set(from, memberName(text(ptr, len), c.handles.get(from)));
       if (!primary(c, from)) {
         later(() => renderRoom(c));
         break;
@@ -944,6 +951,11 @@ globalThis.ephemEvent = (kind, num, ptr, len) => {
       later(() => renderPeer(c));
       if (c.room) later(() => renderRoom(c));
       later(() => wake.tell(c));
+      break;
+    }
+    case EV.CALL: {
+      const said = mem(ptr, len).slice(); // a view of wasm memory, valid during the call only
+      later(() => call.heard(c, said));
       break;
     }
     case EV.WAKE: {
@@ -1155,6 +1167,8 @@ function noPath(c, name) {
 function continueTor(c) {
   const role = A(c).continue_tor();
   if (!role.length) return;
+  call.drop(c);
+  callButtons(c);
   c.viaTor = { dials: role[0] === 0 };
   c.codeExpires = 0;
   c.$('b-continue-tor').hidden = true;
@@ -1318,6 +1332,8 @@ function showRoomInvite(c, kind, code) {
   c.$('room-invite').hidden = false;
 }
 
+const memberName = (nick, handle) => (nick ? `${nick} (${handle})` : handle);
+
 // Members, their roles and our direct link to each (§14); the owner can remove members.
 function renderRoom(c) {
   if (!c.room || !chats.has(c.id)) return;
@@ -1329,7 +1345,8 @@ function renderRoom(c) {
   const rows = A(c).room_members().split('\n').filter(Boolean).map((l) => l.split('\t'));
   const before = new Map(c.names);
   c.names.clear();
-  for (const [idx, , handle, , nick] of rows) c.names.set(Number(idx), nick ? `${nick} (${handle})` : handle);
+  c.handles = new Map(rows.map(([idx, , handle]) => [Number(idx), handle]));
+  for (const [idx, , handle, , nick] of rows) c.names.set(Number(idx), memberName(nick, handle));
   // Departures, whatever the path (left, removed, link lost for good), from the signed state.
   for (const [idx, name] of before) if (!c.names.has(idx) && !c.removedByMe.delete(idx)) sysLine(c, L`${name} is no longer in the room.`);
   const ul = c.$('members');
@@ -1380,8 +1397,15 @@ function renderRoom(c) {
 }
 
 // Contact name, verification and the impersonation warning in the chat header (§7.5).
+/** Calls are for the two people of a direct chat (§32): not in a room, not through Tor, not for a
+ *  chat that runs on our other device. */
+function callButtons(c) {
+  for (const id of ['b-call', 'b-call-video']) c.$(id).hidden = overTor(c) || !!c.room || !!c.remote;
+}
+
 function renderPeer(c) {
   if (!chats.has(c.id)) return;
+  callButtons(c);
   if (c.room) {
     c.$('b-save-contact').hidden = true;
     c.$('imp-warn').hidden = true;
@@ -1440,6 +1464,7 @@ function rejectCodes(c) {
 }
 
 function ended(c, name) {
+  call.drop(c);
   if (!chats.has(c.id)) return;
   device.over(c, explain(name));
   c.transferring = null;
@@ -1511,6 +1536,8 @@ function wire(c) {
   c.$('i-files').onchange = () => { const list = [...c.$('i-files').files]; c.$('i-files').value = ''; files.add(c, list); };
   c.$('c-original').onchange = () => files.redraw(c);
   on('b-voice', () => voice.start(c));
+  on('b-call', () => call.start(c, false));
+  on('b-call-video', () => call.start(c, true));
   on('b-rec-drop', () => voice.stop('drop'));
   on('b-rec-keep', () => voice.stop('keep'));
   on('b-rec-send', () => voice.stop('send'));
@@ -1956,10 +1983,18 @@ function openCodeSheet(text = '') {
 }
 const closeCodeSheet = () => { $('code-sheet').hidden = true; };
 
+/** Opens `ephem:example.com`; false if `text` is something else. */
+function openSite(text) {
+  const name = sites.siteIn(text);
+  if (name) sites.openSite(name);
+  return !!name;
+}
+
 function applyCode(raw, scanned, fromLink = false) {
   const v = raw.trim();
   if (!v) return;
   closeCodeSheet();
+  if (openSite(v)) return;
   if (app.card_nick(v) !== undefined) return showAdd(v);
   if (/#c=/.test(v)) return channels.openLink(v);
   if (/#B=/.test(v)) return boards.openLink(v);
@@ -2496,11 +2531,15 @@ async function startTor(lines, custom) {
     $('tor-state').textContent = L('Your bridges cannot be used: fix them under Settings → Tor connection.');
     return;
   }
+  const key = `dir:${check.bridges.join(',')}`;
+  const cache = await torCache(key);
+  // Only now: who sees `torStarted` uses the client at once (the link to our other device).
+  if (torStarted) return;
   torStarted = true;
   torSince = Date.now();
   torCustom = custom;
-  torCacheKey = `dir:${check.bridges.join(',')}`;
-  app.tor_start(lines, lab?.nat || '', lab?.network || '', await torCache());
+  torCacheKey = key;
+  app.tor_start(lines, lab?.nat || '', lab?.network || '', cache);
   setInterval(saveTorCache, 30 * 60 * 1000);
   renderBridges();
   device.begin();
@@ -2607,7 +2646,7 @@ function torDb(mode, fn) {
   });
 }
 // A snapshot is gzip bytes; anything else (an older format) is ignored.
-const torCache = () => torDb('readonly', (s) => s.get(torCacheKey)).then((v) => (v instanceof Uint8Array ? v : new Uint8Array())).catch(() => new Uint8Array());
+const torCache = (key) => torDb('readonly', (s) => s.get(key)).then((v) => (v instanceof Uint8Array ? v : new Uint8Array())).catch(() => new Uint8Array());
 function saveTorCache() {
   const snap = app.tor_cache();
   if (snap.length) torDb('readwrite', (s) => s.put(snap, torCacheKey)).catch(() => {});
@@ -2657,8 +2696,17 @@ async function main() {
       rtt: (/RTT (\d+) ms/.exec(c.pathText || '') || [])[1] ? `${/RTT (\d+) ms/.exec(c.pathText)[1]} ms` : '',
     })),
   });
-  channels.init({ TOR, phone, app, copyField, mod: TOR ? mod : null, showPane, paneOnScreen, setTab, setStatus, torFailed: tunnelTorFailed, error, persist, scan, download, notify, notice, ramSections: () => !app.identity_label() });
+  channels.init({ TOR, phone, app, copyField, mod: TOR ? mod : null, showPane, paneOnScreen, setTab, setStatus, torFailed: tunnelTorFailed, error, persist, scan, download, notify, notice, openSite, ramSections: () => !app.identity_label() });
   boards.init({ TOR, app, copyField, mod: TOR ? mod : null, ch: channels.channelApp(), showPane, paneOnScreen, setTab, error, persist });
+  sites.init({
+    showPane, setTab, download, open: channels.openFound, addContact: showAdd,
+    cardName: (code) => app.card_nick(code),
+    card: () => {
+      const code = app.identity_label() && app.my_card(false, Number($('s-card-ttl').value));
+      return code ? `${baseUrl()}#k=${code}` : '';
+    },
+    own: () => [...channels.ownLinks(), ...boards.ownLinks()],
+  });
   wake.init({
     app, A, TOR, ch: channels.channelApp, chats: () => chats, contactRows, persist, error, b64u, unb64u, torReady: () => torReady,
   });
@@ -2775,6 +2823,15 @@ async function main() {
     atBottom: (c) => c === shown && atBottom(),
   });
   $('viewer').onclick = files.closeViewer;
+  call.init({
+    error, sysLine, notify, display, b64u, unb64u,
+    can: (c) => (c.remote || overTor(c) || !held(c) ? 0 : app.can_call()),
+    send: (c, bytes) => (held(c) && app.send_call(bytes) === 0 ? '' : L('The other person cannot be reached right now.')),
+    stun: () => app.stun().split('\n').filter(Boolean),
+    lanOnly: () => $('s-privacy').value === '0',
+    noV6: () => $('c-v6').checked,
+    busy: () => voice.stop('keep'),
+  });
   voice.init({ error, onScreen, canSend: files.canSend, done: files.addVoice });
   $('c-photos').onchange = savePrefs;
   // A file dropped beside a chat would replace the page, and every chat with it.
@@ -2958,7 +3015,10 @@ async function main() {
       c.$('expiry').textContent = s >= 0 && !c.$('v-code').hidden ? L`Code expires in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
     }
   }, 1000);
-  addEventListener('pagehide', () => app.close_all());
+  addEventListener('pagehide', () => {
+    app.close_all();
+    device.leave();
+  });
 
   $('ios-note').hidden = navigator.standalone !== true;
   const build = document.querySelector('meta[name="ephem-build"]')?.content;

@@ -16,10 +16,9 @@
 import { L, Ln } from './i18n.js';
 import { linkTo } from './links.js';
 import * as channels from './channels.js';
-import { avatar, rowButton } from './ui.js';
+import { avatar, rowButton, metaOf, workerUrl } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
-const $meta = (n) => document.querySelector(`meta[name="${n}"]`)?.content;
 const MAX_BOARDS = 4;
 const UNDO_MS = 5_000;               // the host's undo window (crates/board host::UNDO_MS)
 const REFRESH_MS = 30_000;           // an open board on screen (G.11.1)
@@ -120,34 +119,26 @@ function seeAlso(text) {
 
 // ---- links ----------------------------------------------------------------------------------
 
-const linkFor = (n, onion, mirrors = []) => linkTo({ board: true, n, o: [onion, ...mirrors] });
+const linkFor = (n, onion, mirrors, q) => linkTo({ board: true, n, o: [onion, ...mirrors], q });
 
-/** A board link (`#B=<name>&o=<onion>[&m=<mirror>,…]`): the reader, in the Following tab. */
+/** The boards hosted here as links, for their owner's website (sites.js). */
+export const ownLinks = () => owned.filter((o) => o.onion && !o.away).map((o) => {
+  const v = JSON.parse(boards.owner_view(o.i, []));
+  return { board: true, n: v.name, o: [o.onion, ...v.mirrors], q: v.q, t: v.title };
+});
+
+/** A board link (`#B=<name>&o=<onion>[&m=<mirror>,…][&q=<key>]`): the reader, in the Following tab. */
 export async function openLink(text) {
   const p = new URLSearchParams(text.slice(text.indexOf('#') + 1));
   const name = p.get('B');
   if (!name) return ctx.error(L('This is not a board link.'));
   const onions = [p.get('o'), ...(p.get('m') || '').split(',')].filter(Boolean);
+  if (!channels.knowOwner(name, p.get('q'))) return;
   ctx.setTab('follow');
   showBoard(name, onions);
 }
 
 // ---- the block store ------------------------------------------------------------------------
-
-/** A Worker's script, fetched with the SHA-384 this build pinned and started from a blob: URL:
- *  it then runs under the page's CSP (BF-6). No pin, no Worker. */
-const workerUrls = new Map();
-function workerUrl(file, meta) {
-  if (!workerUrls.has(file)) {
-    workerUrls.set(file, (async () => {
-      const integrity = $meta(meta);
-      if (!integrity) throw new Error(`${file}: this build carries no integrity for it`);
-      const res = await fetch(new URL(`./${file}`, import.meta.url), { integrity });
-      return URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: 'text/javascript' }));
-    })());
-  }
-  return workerUrls.get(file);
-}
 
 async function storeCall(msg, transfer = []) {
   store ||= workerUrl('store-worker.js', 'ephem-store-worker').then((url) => {
@@ -490,7 +481,7 @@ function renderOwn() {
   const online = { reachable: L('Online through Tor'), degraded: L('Online through Tor (degraded)'), publishing: L('Publishing its onion…'), unreachable: L('Tor is still setting up its onion') }[reach] || L('Offline');
   $('bo-state').textContent = L`${online} · ${Ln(st.threads, '{0} thread', '{0} threads')} · next No. ${st.next_no} · last published ${new Date(st.seq).toLocaleTimeString()}`
     + (st.closed_notice ? L(' · the board closed itself under a flood (switches below)') : '');
-  $('bo-link').value = linkFor(v.name, st.onion, v.mirrors);
+  $('bo-link').value = linkFor(v.name, st.onion, v.mirrors, v.q);
   $('bo-plain').textContent = `http://${st.onion}/`;
   const sw = JSON.parse(boards.switches(i));
   for (const k of Object.keys(sw)) $(`bs-${k}`).checked = sw[k];
@@ -686,6 +677,7 @@ async function refresh(fresh = false) {
     if (f) {
       f.t = v.title;
       f.s = v.sequence;
+      f.q = v.q || f.q;
       // What the board signs now, nothing else: the host first (posts and the online notice).
       f.o = [v.host, ...v.mirrors];
       f.see = v.see_also; // for “Found through what you follow” (channels.js); not kept
@@ -948,7 +940,7 @@ async function follow() {
   if (!v) return;
   const list = channels.followList();
   // The signed host and mirrors, not the link's onions (BF-1, BF-3).
-  if (!list.some((f) => f.n === v.name)) list.push({ n: v.name, o: [v.host, ...v.mirrors], s: v.sequence, t: v.title, k: 'board' });
+  if (!list.some((f) => f.n === v.name)) list.push({ n: v.name, o: [v.host, ...v.mirrors], s: v.sequence, t: v.title, k: 'board', q: v.q });
   await channels.saveFollowList();
   renderBoard(v);
 }
@@ -1008,7 +1000,7 @@ async function mirror() {
     const onion = await b.mirror(c.read, sources.join(','), mirrorSeed(b, c.read));
     await persistMirror(c.read);
     note.textContent = L`Mirroring on ${onion}. It refreshes every 10 s while this tab is open${kept() ? L(', and starts again when Ephem opens with this identity') : ''}. Send this address to the board's owner to sign it into the board.`;
-    rememberMirror(c.read, sources);
+    rememberMirror(c.read, sources, v?.q);
     if (current === c) setMirrorButtons(c.read);
     $('bd-mirror-ipfs-row').hidden = false;
     $('bd-mirror-ipfs').checked = ipfsOn(c.read);
@@ -1035,7 +1027,7 @@ const VIEWS = 'ephem-board-views';
  *  in this tab, labelled as a copy. At most VIEW_BOARDS boards of VIEW_BYTES each. */
 function cacheView(v) {
   const small = {
-    name: v.name, sequence: v.sequence, updated: v.updated, stale: v.stale, host: v.host, title: v.title,
+    name: v.name, sequence: v.sequence, updated: v.updated, stale: v.stale, host: v.host, title: v.title, q: v.q,
     about: v.about.slice(0, 1024), rules: '', mirrors: v.mirrors, see_also: v.see_also, next_no: v.next_no,
     catalog: v.catalog.slice(0, 60), threads: [], archive: [], modlog: [], cached: true, cachedAt: Date.now(),
   };
@@ -1071,9 +1063,9 @@ async function savePrefs(p) {
   else ctx.error(L('Your board settings are too large to save in the key file.'));
 }
 
-function rememberMirror(name, onions) {
+function rememberMirror(name, onions, q) {
   const p = prefs();
-  p.m = p.m.filter((m) => m.n !== name).concat([{ n: name, o: onions }]).slice(-8);
+  p.m = p.m.filter((m) => m.n !== name).concat([{ n: name, o: onions, q }]).slice(-8);
   savePrefs(p);
 }
 
@@ -1094,6 +1086,7 @@ async function resumeMirrors(same) {
   const b = await net();
   if (!same()) return;
   for (const m of prefs().m) {
+    channels.knowOwner(m.n, m.q, true);
     try {
       const had = await storeCall({ op: 'load', kind: 'bmirrors', name: m.n });
       if (!same()) return; // signed out, or in as somebody else, meanwhile
@@ -1253,7 +1246,7 @@ async function submitPost(e) {
 
 function module() {
   powModule ||= (async () => {
-    const integrity = $meta('ephem-pow-wasm');
+    const integrity = metaOf('ephem-pow-wasm');
     if (!integrity) throw new Error('ephem_pow.wasm: this build carries no integrity for it');
     const res = await fetch(new URL('./pkg/ephem_pow.wasm', import.meta.url), { integrity });
     return WebAssembly.compile(await res.arrayBuffer());
@@ -1379,7 +1372,7 @@ function wire() {
   $('b-bd-copy').onclick = () => {
     const v = views.get(current?.read);
     const [host, ...rest] = v?.host ? [v.host, ...v.mirrors] : current.onions;
-    $('bd-link').value = linkFor(current.read, host, rest);
+    $('bd-link').value = linkFor(current.read, host, rest, v?.q);
     $('bd-link').hidden = false;
     ctx.copyField($('bd-link'), $('b-bd-copy'));
   };

@@ -180,12 +180,14 @@ pub struct PowInfo {
     pub premod: bool,
     /// The host takes notes ([`crate::note`]).
     pub notes: bool,
+    /// The host takes post-quantum proofs ([`crate::submit::PROOF_LEN`]).
+    pub proofs: bool,
 }
 
 impl PowInfo {
     /// epoch 4, seed 32, four efforts 16, paused 1, threads open 1, switches 1 (bit 0 trips
     /// only, bit 1 approved trips only, bit 2 pre-moderation), features 1 (bit 0: takes reports,
-    /// helpers' actions and posters' deletions, BD-5b), reserved 2.
+    /// helpers' actions and posters' deletions, BD-5b; bit 1: takes post-quantum proofs), reserved 2.
     pub const LEN: usize = 58;
 
     pub fn write(&self, out: &mut [u8; Self::LEN]) {
@@ -198,7 +200,7 @@ impl PowInfo {
         out[52] = u8::from(self.paused);
         out[53] = u8::from(self.threads_open);
         out[54] = u8::from(self.trips_only) | u8::from(self.approved_only) << 1 | u8::from(self.premod) << 2;
-        out[55] = u8::from(self.notes);
+        out[55] = u8::from(self.notes) | u8::from(self.proofs) << 1;
         out[56..58].fill(0);
     }
 
@@ -206,7 +208,7 @@ impl PowInfo {
         let u = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
         let mut seed = [0u8; 32];
         seed.copy_from_slice(&b[4..36]);
-        PowInfo { epoch: u(0), seed, effort_thread: u(36), effort_reply: u(40), min_thread: u(44), min_reply: u(48), paused: b[52] != 0, threads_open: b[53] != 0, trips_only: b[54] & 1 != 0, approved_only: b[54] & 2 != 0, premod: b[54] & 4 != 0, notes: b[55] & 1 != 0 }
+        PowInfo { epoch: u(0), seed, effort_thread: u(36), effort_reply: u(40), min_thread: u(44), min_reply: u(48), paused: b[52] != 0, threads_open: b[53] != 0, trips_only: b[54] & 1 != 0, approved_only: b[54] & 2 != 0, premod: b[54] & 4 != 0, notes: b[55] & 1 != 0, proofs: b[55] & 2 != 0 }
     }
 }
 
@@ -328,6 +330,7 @@ impl Intake {
             approved_only: self.approved_only,
             premod: self.premod,
             notes: true,
+            proofs: true,
         }
     }
 
@@ -414,15 +417,12 @@ impl Intake {
     /// Step 4: the body (`s`) against the header. The decoded `s` is the
     /// only allocation here (≤ 2.4 KiB, bounded by the header's length).
     pub fn check_body(&self, h: &Header, body: &[u8]) -> Result<Signed, Refusal> {
-        if body.len() + HEADER_LEN != h.total_len() || body_hash(body) != h.h {
-            return Err(Refusal::Refused);
-        }
-        let s = Value::decode(&body[..h.text_len as usize]).ok_or(Refusal::Refused).and_then(|v| Signed::from_value(&v).map_err(|_| Refusal::Refused))?;
+        let s = h.text(body).and_then(Value::decode).ok_or(Refusal::Refused).and_then(|v| Signed::from_value(&v).map_err(|_| Refusal::Refused))?;
         let sage = h.flags & flag::SAGE != 0;
         if s.k != h.k || s.n != h.n || s.t != h.thread || s.e != h.epoch || s.sage != sage || s.b != self.name_text {
             return Err(Refusal::Refused);
         }
-        s.verify_as(&h.sig, h.kind == kind::CAPCODE).map_err(|_| Refusal::Refused)?;
+        s.verify(&h.sig).map_err(|_| Refusal::Refused)?;
         Ok(s)
     }
 
@@ -446,10 +446,7 @@ impl Intake {
 
     /// The body of a note (kinds 3–5) against its header, and its signature.
     pub fn check_note(&self, h: &Header, body: &[u8]) -> Result<Note, Refusal> {
-        if body.len() + HEADER_LEN != h.total_len() || body_hash(body) != h.h {
-            return Err(Refusal::Refused);
-        }
-        let n = Value::decode(body).and_then(|v| Note::from_value(&v)).ok_or(Refusal::Refused)?;
+        let n = h.text(body).and_then(Value::decode).and_then(|v| Note::from_value(&v)).ok_or(Refusal::Refused)?;
         if n.k != h.k || n.n != h.n || n.no != h.thread || n.e != h.epoch || n.b != self.name_text || !n.verify(h.kind, &h.sig) {
             return Err(Refusal::Refused);
         }
@@ -614,30 +611,34 @@ impl Intake {
 
 /// The poster's side: a header and body for `s`, signed with `key`, given a solved nonce. (The
 /// app solves in Workers with [`pow::attempt`] while the user types, then builds `s` with the
-/// nonce that solved.)
-pub fn submission(s: &Signed, key: &ed25519_dalek::SigningKey, effort: u32, solution: [u8; pow::SOLUTION_LEN]) -> Result<Vec<u8>, BoardError> {
+/// nonce that solved.) `pq`: the key beside `key` if that is a trip's, to prove it too.
+pub fn submission(s: &Signed, key: &ed25519_dalek::SigningKey, pq: Option<&ephem_pqsig::Key>, effort: u32, solution: [u8; pow::SOLUTION_LEN]) -> Result<Vec<u8>, BoardError> {
     let text = s.to_value().encode();
     let kind = if s.t == 0 { kind::THREAD } else { kind::REPLY };
     let flags = if s.sage { flag::SAGE } else { 0 };
-    request(Header { kind, flags, text_len: 0, img_len: 0, epoch: s.e, effort, thread: s.t, k: s.k, n: s.n, h: [0; 32], solution, sig: s.sign(key) }, &text)
+    request(Header { kind, flags, text_len: 0, img_len: 0, epoch: s.e, effort, thread: s.t, k: s.k, n: s.n, h: [0; 32], solution, sig: s.sign(key) }, &text, pq)
 }
 
 /// The same for a note of kind `k` (3–5); a report brings its `solution`, the others zeros.
-pub fn note_submission(n: &Note, k: u8, key: &ed25519_dalek::SigningKey, effort: u32, solution: [u8; pow::SOLUTION_LEN]) -> Result<Vec<u8>, BoardError> {
+pub fn note_submission(n: &Note, k: u8, key: &ed25519_dalek::SigningKey, pq: Option<&ephem_pqsig::Key>, effort: u32, solution: [u8; pow::SOLUTION_LEN]) -> Result<Vec<u8>, BoardError> {
     n.check()?;
     let text = n.to_value().encode();
-    request(Header { kind: k, flags: 0, text_len: 0, img_len: 0, epoch: n.e, effort, thread: n.no, k: n.k, n: n.n, h: [0; 32], solution, sig: n.sign(k, key)? }, &text)
+    request(Header { kind: k, flags: 0, text_len: 0, img_len: 0, epoch: n.e, effort, thread: n.no, k: n.k, n: n.n, h: [0; 32], solution, sig: n.sign(k, key)? }, &text, pq)
 }
 
-/// `h`, completed for body `text`, and the body.
-fn request(h: Header, text: &[u8]) -> Result<Vec<u8>, BoardError> {
+/// `h`, completed for body `text`, the body, and the proof by `pq`.
+fn request(h: Header, text: &[u8], pq: Option<&ephem_pqsig::Key>) -> Result<Vec<u8>, BoardError> {
     if text.len() > crate::submit::MAX_TEXT {
         return Err(BoardError::TooLong);
     }
-    let h = Header { text_len: text.len() as u16, h: body_hash(text), ..h };
-    let mut out = vec![0u8; HEADER_LEN + text.len()];
-    let head: &mut [u8; HEADER_LEN] = (&mut out[..HEADER_LEN]).try_into().expect("188 bytes");
+    let h = Header { text_len: text.len() as u16, h: body_hash(text), flags: h.flags | if pq.is_some() { flag::PROOF } else { 0 }, ..h };
+    let mut out = vec![0u8; h.total_len()];
+    let (head, rest) = out.split_first_chunk_mut::<HEADER_LEN>().expect("188 bytes");
     h.write(head);
-    out[HEADER_LEN..].copy_from_slice(text);
+    let (body, proof) = rest.split_at_mut(text.len());
+    body.copy_from_slice(text);
+    if let Some(pq) = pq {
+        crate::submit::prove(pq, head, proof.try_into().expect("the proof's length"));
+    }
     Ok(out)
 }

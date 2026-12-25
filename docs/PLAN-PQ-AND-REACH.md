@@ -2,7 +2,7 @@
 <!-- Copyright 2026 Anton (darkcite) -->
 # Plan: post-quantum protection, reachability and discovery (2026-12-24)
 
-Status: **PQ-1 and PQ-2 are built** (2026-12-24, frame version 3; specification: [P2P-CHAT §10.1](P2P-CHAT.md)). Everything else here is a proposal. The defects found in the same review are fixed separately ([review](security/REVIEW-2026-12-24.md)). Each part ends with the decision it needs from the owner.
+Status: **PQ-1 and PQ-2 are built** (2026-12-24, frame version 3; specification: [P2P-CHAT §10.1](P2P-CHAT.md)), and **PQ-3** (2026-12-25, §31). Of part 3, D-1 and D-2 are built (§27.1–27.3). Everything else here is a proposal. The defects found in the same review are fixed separately ([review](security/REVIEW-2026-12-24.md)). Each part ends with the decision it needs from the owner.
 
 ## 1. Post-quantum: where it matters
 
@@ -19,7 +19,7 @@ The threat that counts today is **record now, decrypt later**: somebody stores o
 | Sealed signalling in rooms | Static X25519, no forward secrecy | Readable only by the owner, who carries it, once the links have PQ-1 | Covered by PQ-1 |
 | Key file, vault, owner state of boards | XChaCha20-Poly1305 with 256-bit keys, Argon2id | None known: symmetric keys this long are fine | No change |
 | Proof of work, hashes, content ids | BLAKE2, SHA-2, Equi-X | None that matters | No change |
-| Channel, board, room and trip signatures | Ed25519 | None today; forgeable later | **PQ-3**: prepare now, switch later |
+| Channel, board, room and trip signatures | Ed25519 | None today; forgeable later | **Done (PQ-3)**: Ed25519 and ML-DSA-65 together |
 | Onion addresses | Ed25519 and X25519, by the Tor protocol | Tor's to solve. Its TLS layer has the hybrid since 0.4.8.17; circuits and onion services have only an informational proposal (355) that does not cover onion services | Follow upstream |
 
 ### PQ-1: a hybrid key exchange inside the chat handshake (built)
@@ -43,7 +43,9 @@ Built differently from the proposal in two points, both for the better:
 
 Every 10 minutes (or 2²⁰ frames) the two sides run a fresh X25519 + ML-KEM exchange inside the channel and mix it in, as in PQ-1. About 2.3 KB per link. A stolen key then opens at most 10 minutes. This is Signal's idea (its Triple Ratchet, 2025) in a simpler form: both sides are always online here, so no message ever has to be readable out of order.
 
-### PQ-3: prepare signatures
+### PQ-3: signatures (built)
+
+**Built as a full switch, not only prepared** ([P2P-CHAT §31](P2P-CHAT.md)). The cost that spoke against it below does not arise: one signature per *record* covers every post by hash, so posts did not grow, and the extra fields in the record are ones IPNS reserves for additions. The proposal was:
 
 Put the hash of an **ML-DSA-65** public key, derived from the same identity seed, into the contact data (HELLO, contact card) and into channel and board manifests: 32 bytes each, unused for now. When the time comes, clients that pinned the hash can accept the new key without trusting anyone. Signing with it today would cost 3.3 KB per post and break IPFS compatibility.
 
@@ -51,7 +53,7 @@ Put the hash of an **ML-DSA-65** public key, derived from the same identity seed
 
 The TLS library in our Tor client has no post-quantum key exchange (its newest version marks our provider deprecated for exactly this reason; the provider that has it is C code that does not build for the browser). The same `ml-kem` code can supply the missing key-exchange group. It helps only when the Snowflake bridge accepts it, which has to be measured. Do it after PQ-1.
 
-**Order:** PQ-1 and PQ-2 are done; next PQ-3. PQ-4 starts with a spike: does the bridge accept the hybrid?
+**Order:** PQ-1 to PQ-3 are done. PQ-4 starts with a spike: does the bridge accept the hybrid?
 
 ## 2. Reaching people
 
@@ -89,8 +91,8 @@ What stops people from reaching each other today, in order of how often it bites
 
 | Id | Change | Notes |
 |---|---|---|
-| D-1 | **Directory channels**: a channel whose posts are links to channels and boards, shown as a list with Follow buttons. Anyone can run one; Ephem opens with a few suggested ones | Uses only what exists. No central list: users choose whose directory they trust |
-| D-2 | **Names from your own website**: `ephem:example.com` reads `https://example.com/.well-known/ephem.json` through Tor | A static file, no server code. The website's owner vouches for the link |
+| D-1 | **Directory channels**: a channel whose posts are links to channels and boards, shown as a list with Follow buttons. Anyone can run one; Ephem opens with a few suggested ones | ✅ **Built** (§27.1, §27.2). Uses only what exists. No central list: users choose whose directory they trust. The suggestions are empty until the owner picks them |
+| D-2 | **Names from your own website**: `ephem:example.com` reads `https://example.com/.well-known/ephem.json` through Tor | ✅ **Built** (§27.3). A static file, no server code. The website's owner vouches for the link |
 | D-3 | **Announcements on Nostr relays**, opt-in per channel or board | Search across relays. Brings spam: show only entries that a followed directory vouches for, or that carry proof of work |
 
 ## 4. Decisions needed
@@ -98,7 +100,7 @@ What stops people from reaching each other today, in order of how often it bites
 1. **PQ-1 and PQ-2:** build them now? Recommended: yes. They change the chat protocol, and there are few users to upgrade today.
 2. ✅ **Web Push** (approved and built 2026-12-25): may Apple, Google or Mozilla learn that and when a device is pinged, if the user turns this on? This relaxes principle P1. Recommended: yes, off by default.
 3. **Nostr relays for offline messages:** relaxes §4.3 ("no chat relay, no mailbox"): sealed messages would wait on third-party servers. Recommended: yes, off by default, after Web Push.
-4. **Suggested directories at first start (D-1):** choosing them is an editorial act. Whose?
+4. **Suggested directories at first start (D-1):** choosing them is an editorial act. Whose? Built; the list is empty until the owner of the project picks its entries (`app/suggested.js`).
 
 ## Sources
 

@@ -91,7 +91,7 @@ try {
     await o.fill('#bn-rules', 'Rule 1\nRule 2');
     await o.click('#b-board-create');
     await o.waitForSelector('#v-board-own:not([hidden])');
-    await until(o, () => /#B=k51.*&o=[a-z2-7]{56}\.onion$/.test(document.querySelector('#bo-link').value), null, T);
+    await until(o, () => /#B=k51.*&o=[a-z2-7]{56}\.onion&q=[a-z2-7]{52}$/.test(document.querySelector('#bo-link').value), null, T);
     return [/▦ UI <i>board<\/i>/.test(await text(o, '#board-owns')), await text(o, '#board-owns')];
   });
   const link = await o.inputValue('#bo-link');
@@ -115,7 +115,7 @@ try {
   });
 
   // ---- proof of work ----
-  const drafts = (n, t) => p.evaluate(async ([a, b, c]) => { const d = await globalThis.ephemBoards.app.draft(a, b, c, ''); const e = d.effort_now; d.free(); return e; }, [n, link.match(/&o=(.*)$/)[1], t]);
+  const drafts = (n, t) => p.evaluate(async ([a, b, c]) => { const d = await globalThis.ephemBoards.app.draft(a, b, c, ''); const e = d.effort_now; d.free(); return e; }, [n, link.match(/&o=([^&]*)/)[1], t]);
   await step(A, 'Proof of work, Set', 'reply 30, new thread 60', 'the poster is asked for 30 and 60', async () => {
     const was = [await drafts(name, 1), await drafts(name, 0)];
     await o.fill('#bo-eff-reply', '30');
@@ -578,7 +578,7 @@ try {
   const r = await newPage('new reader', { lab });
   await step(A, 'Open by link', 'a new reader without an identity, the host offline, the link names the mirror', 'read from the mirror; no trip field', async () => {
     const t0 = Date.now();
-    await up(r, `${link}&m=${mirror}`);
+    await up(r, link.replace('&q=', `&m=${mirror}&q=`));
     await verified(r);
     await r.locator('#bd-catalog li', { hasText: 'Alpha' }).click();
     await until(r, () => document.querySelectorAll('#bd-posts li').length > 3, null, T);

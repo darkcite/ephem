@@ -84,7 +84,7 @@ fn mutated_boards_never_panic() {
         let mut rec2 = rec.clone();
         let at = r.below(rec2.len());
         rec2[at] ^= 1 << r.below(8);
-        let _ = verify::verify(&name, &rec2, &blocks, NOW * 1000, 0, &[]);
+        let _ = verify::verify(&name, &rec2, &blocks, NOW * 1000, 0, &[], None);
         let file = car::write(std::slice::from_ref(&new_root), &bl);
         let _ = car::read(&file);
     }

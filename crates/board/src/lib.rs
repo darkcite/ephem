@@ -62,7 +62,7 @@ pub mod limits {
     pub const PROTECT_AGE_S: u64 = 30 * 60;
     pub const PROTECT_BUMP_S: u64 = 10 * 60;
     /// The encrypted owner-state block (bans, filters, efforts, held posts), padded by the caller.
-    pub const OWN: usize = 64 * 1024;
+    pub const OWN: usize = 96 * 1024;
     /// Encoded bytes of the live threads and the archive (BC-7): past this the archive's oldest
     /// threads go, then unprotected threads are pruned, then posts are refused (`Busy`). The
     /// tab holds about three times this (decoded posts, blocks, the served copy): a full board
@@ -100,6 +100,8 @@ pub enum BoardError {
     BadSignature,
     /// A record that does not verify (`ephem_channel::ipns`), or one too far in the future.
     Record,
+    /// The record lacks the owner's post-quantum signature the reader knows (§31).
+    NotPinned,
     /// A block is missing, malformed, or breaks a reader rule.
     Invalid,
 }
@@ -116,6 +118,7 @@ impl std::fmt::Display for BoardError {
             Self::Duplicate => f.write_str("The same text was posted in this thread a moment ago."),
             Self::Links => write!(f, "An address is not valid, or there are too many: complete v3 onion addresses (56 characters and “.onion”), at most {} mirrors and {} “see also” boards.", limits::MIRRORS, limits::SEE_ALSO),
             Self::BadSignature => f.write_str("The board's data is not signed by its key."),
+            Self::NotPinned => f.write_str(ephem_channel::channel::NOT_PINNED),
             Self::Record => f.write_str("The board's record does not verify (is this device's clock right?)."),
             Self::Invalid => f.write_str("The board's data is damaged or incomplete."),
         }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright 2026 Anton (darkcite)
-// Small rendering helpers shared by the chat and channel lists (app.js, channels.js).
+// Small helpers shared by the page's modules.
 
 /** A row's avatar: the name's first letter on a colour from the name (an identicon, not an
  *  identity: the safety code is what proves who someone is). */
@@ -23,4 +23,22 @@ export function rowButton(li, open) {
     e.preventDefault();
     open();
   };
+}
+
+/** What the page's build says under `name` (tools/stamp.py). */
+export const metaOf = (name) => document.querySelector(`meta[name="${name}"]`)?.content;
+
+/** A Worker's script, fetched with the SHA-384 this build pinned under `meta` and started from a
+ *  blob: URL: it then runs under the page's CSP (BF-6). No pin, no Worker. */
+const workerUrls = new Map();
+export function workerUrl(file, meta) {
+  if (!workerUrls.has(file)) {
+    workerUrls.set(file, (async () => {
+      const integrity = metaOf(meta);
+      if (!integrity) throw new Error(`${file}: this build carries no integrity for it`);
+      const res = await fetch(new URL(`./${file}`, import.meta.url), { integrity });
+      return URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: 'text/javascript' }));
+    })());
+  }
+  return workerUrls.get(file);
 }

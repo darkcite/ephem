@@ -488,8 +488,9 @@ fn deliver(inner: &Shared, lid: u32, frame: &[u8]) -> bool {
         let mut g = inner.borrow_mut();
         let Some(i) = g.find(lid) else { return false };
         let now = now_ms();
-        let Inner { links, meta, inbox, rx, .. } = &mut *g;
+        let Inner { links, meta, inbox, rx, room, saved, .. } = &mut *g;
         let Link { sess, rtc, tor, id, member, peer, .. } = &mut links[i];
+        crate::expect_pin(sess, room.as_ref(), saved.as_ref());
         // The frame is decrypted in place in the RX slot (the one copy from the stream).
         rx[..frame.len()].copy_from_slice(frame);
         let mut out = Out { rtc: rtc.as_ref(), tor: tor.as_ref(), meta, inbox, peer, link: *id, member: *member };

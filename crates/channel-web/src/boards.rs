@@ -142,6 +142,7 @@ impl Boards {
                     updated: now_s,
                     mirrors: h.board.manifest.mirrors.clone(),
                     lease: lease.clone(),
+                    pq: true,
                 }
             })
             .collect()
@@ -230,8 +231,9 @@ impl BoardApp {
         Ok((self.tor()?, name))
     }
 
-    /// This identity's trip key on board `name` under label `trip`, or a fresh key without one.
-    fn poster_key(&self, name: &Cid, trip: &str) -> Result<ed25519_dalek::SigningKey, JsValue> {
+    /// This identity's trip key on board `name` under label `trip` with the post-quantum key
+    /// beside it (§31), or a fresh key without one.
+    fn poster_key(&self, name: &Cid, trip: &str) -> Result<Poster, JsValue> {
         let mut seed = [0u8; 32];
         if trip.is_empty() {
             ephem_crypto::random(&mut seed);
@@ -239,13 +241,14 @@ impl BoardApp {
             seed = self.st.borrow().id.as_ref().ok_or_else(|| err("a trip needs a signed-in identity"))?.trip_seed(&name.to_text(), trip);
         }
         let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let pq = (!trip.is_empty()).then(|| ephem_pqsig::Key::beside(&seed));
         seed.fill(0);
-        Ok(key)
+        Ok(Poster { key, pq })
     }
 
     /// Submits a note that needs no work (a helper's action, an own deletion) in the host's epoch.
     #[allow(clippy::too_many_arguments, reason = "the note's fields")]
-    fn key_note(&self, tor: Rc<Tor>, name: Cid, onion: &str, no: u64, k: u8, act: u8, why: &str, key: ed25519_dalek::SigningKey) -> js_sys::Promise {
+    fn key_note(&self, tor: Rc<Tor>, name: Cid, onion: &str, no: u64, k: u8, act: u8, why: &str, by: Poster) -> js_sys::Promise {
         let circuits = self.st.borrow().circuits;
         let (onion, why) = (onion.to_owned(), why.to_owned());
         wasm_bindgen_futures::future_to_promise(async move {
@@ -253,8 +256,8 @@ impl BoardApp {
             takes_notes(&info)?;
             let mut n = [0u8; 16];
             ephem_crypto::random(&mut n);
-            let note = Note { b: name.to_text(), no, act, why, k: key.verifying_key().to_bytes(), n, e: info.epoch };
-            let bytes = note_submission(&note, k, &key, 0, [0; ephem_board::pow::SOLUTION_LEN]).map_err(err)?;
+            let note = Note { b: name.to_text(), no, act, why, k: by.key.verifying_key().to_bytes(), n, e: info.epoch };
+            let bytes = note_submission(&note, k, &by.key, by.proof(&info), 0, [0; ephem_board::pow::SOLUTION_LEN]).map_err(err)?;
             let req = gateway::submit_request(&onion, &bytes);
             wasm_bindgen_futures::JsFuture::from(submit(tor, onion, req)).await
         })
@@ -296,7 +299,7 @@ impl BoardApp {
         let r = (|| {
             let key = ed25519_dalek::SigningKey::from_bytes(&s[0]);
             let name = Cid::ipns_name(&key.verifying_key().to_bytes());
-            let rec = ipns::verify(&name, record, 0).map_err(|e| format!("record: {e:?}"))?;
+            let rec = ipns::verify(&name, record, 0, None).map_err(|e| format!("record: {e:?}"))?;
             let root = rec.value.strip_prefix("/ipfs/").and_then(Cid::parse).ok_or("record value")?;
             let mut view = verify::read(&key.verifying_key(), &name, &root, &held, &[]).map_err(|e| e.to_string())?;
             view.sequence = rec.sequence;
@@ -588,7 +591,7 @@ impl BoardApp {
         let h = h.borrow();
         let body_of = |r: Route| -> Option<Vec<u8>> { ephem_channel::gateway::parse_response(&h.served.respond(&r)).ok().map(<[u8]>::to_vec) };
         let (record, _, mut blocks) = body_of(Route::Index).as_deref().and_then(gateway::parse_index).ok_or_else(|| err("index"))?;
-        let index_view = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[]).map_err(err)?;
+        let index_view = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[], None).map_err(err)?;
         for no in threads {
             if let Some(c) = index_view.catalog.iter().find(|c| c.no == no as u64)
                 && let Some((_, b)) = body_of(Route::Car(c.thread.clone())).as_deref().and_then(ephem_channel::car::read)
@@ -596,7 +599,7 @@ impl BoardApp {
                 blocks.extend(b);
             }
         }
-        let v = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[]).map_err(err)?;
+        let v = verify::verify(&h.served.name, &record, &blocks, now_ms(), 0, &[], None).map_err(err)?;
         Ok(view_json(&v))
     }
 
@@ -635,7 +638,7 @@ impl BoardApp {
             hosted.or_else(mirrored).ok_or_else(|| err("that board is neither hosted nor mirrored here"))?
         };
         let cid = Cid::parse(name).ok_or_else(|| err("not a board name"))?;
-        ipns::verify(&cid, &record, now_s()).map_err(|_| err("the record has expired: a mirror cannot republish it"))?;
+        ipns::verify(&cid, &record, now_s(), None).map_err(|_| err("the record has expired: a mirror cannot republish it"))?;
         let (host, root, path) = (host.to_owned(), extra_root.to_vec(), format!("/routing/v1/ipns/{name}"));
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let status = with_timeout(FETCH_MS, crate::https::request(&tor, "PUT", &host, &path, gateway::CT_RECORD, "", &record, &root)).await.map_err(err)?.0;
@@ -666,14 +669,17 @@ impl BoardApp {
         let seeds = s;
         s.iter_mut().for_each(|x| x.fill(0));
         let st = self.st.clone();
-        let generation = st.borrow().generation;
+        let (generation, pin) = {
+            let st = st.borrow();
+            (st.generation, st.pins.borrow().get(&name))
+        };
         let prefer = Cid::parse(root);
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let mut seeds = seeds;
             let r = async {
                 let mut last = String::from("no source");
                 for round in 0..READ_ROUNDS {
-                    match newest(&tor, &name, &sources, floor_seq as u64, prefer.as_ref()).await {
+                    match newest(&tor, &name, &sources, floor_seq as u64, prefer.as_ref(), pin).await {
                         Ok(p) => {
                             if st.borrow().generation != generation {
                                 return Err("the identity changed meanwhile".to_owned());
@@ -745,13 +751,18 @@ impl BoardApp {
             return Ok(js_sys::Promise::resolve(&JsValue::from_str(&m.onion)));
         }
         let st = self.st.clone();
-        let generation = st.borrow().generation;
+        let (generation, pins) = {
+            let st = st.borrow();
+            (st.generation, st.pins.clone())
+        };
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let mut first = None;
             let mut last = String::new();
             for round in 0..READ_ROUNDS {
-                match newest(&tor, &name, &sources, 0, None).await {
+                let pin = pins.borrow().get(&name);
+                match newest(&tor, &name, &sources, 0, None, pin).await {
                     Ok(p) => {
+                        pins.borrow_mut().saw(&name, p.pq);
                         first = p.into_mirror(&name, None);
                         break;
                     }
@@ -791,7 +802,10 @@ impl BoardApp {
                 held.push((cid, bytes));
             }
         }
-        let v = verify::verify_stale(&name, record, &held, now_ms(), 0, &[]).map_err(|e| err(format!("the stored copy: {e:?}")))?;
+        let pins = self.st.borrow().pins.clone();
+        let pin = pins.borrow().get(&name);
+        let v = verify::verify_stale(&name, record, &held, now_ms(), 0, &[], pin.as_ref()).map_err(|e| err(format!("the stored copy: {e}")))?;
+        pins.borrow_mut().saw(&name, v.pq);
         let own = held.iter().find(|(c, _)| *c == v.root).and_then(|(_, b)| ephem_channel::cbor::Value::decode(b)).and_then(|r| r.get("own").and_then(ephem_channel::cbor::Value::link).cloned());
         let need: Vec<Cid> = v.catalog.iter().map(|c| c.thread.clone()).chain(v.archive.iter().map(|a| a.thread.clone())).chain(own).collect();
         let by: HashMap<&Cid, &[u8]> = held.iter().map(|(c, b)| (c, b.as_slice())).collect();
@@ -836,7 +850,7 @@ impl BoardApp {
     /// report ([`BoardApp::report`]), under a fresh key.
     pub fn draft(&self, name: &str, onion: &str, thread: f64, trip: &str, report: bool) -> Result<js_sys::Promise, JsValue> {
         let (tor, name) = self.to_host(name, onion)?;
-        let key = self.poster_key(&name, trip)?;
+        let by = self.poster_key(&name, trip)?;
         let is_trip = !trip.is_empty();
         let circuits = self.st.borrow().circuits;
         let onion = onion.to_owned();
@@ -845,14 +859,14 @@ impl BoardApp {
             if report {
                 takes_notes(&info)?;
             }
-            Ok(Draft { name, onion, thread: thread as u64, info, key, trip: is_trip, report, sent: RefCell::new(Vec::new()) }.into())
+            Ok(Draft { name, onion, thread: thread as u64, info, by, trip: is_trip, report, sent: RefCell::new(Vec::new()) }.into())
         }))
     }
 
     /// The trip this identity has on board `name` under `label` (what posts show).
     pub fn trip_of(&self, name: &str, label: &str) -> Result<String, JsValue> {
         let name = Cid::parse(name).ok_or_else(|| err("not a board name"))?;
-        Ok(trip_text(&self.poster_key(&name, label)?.verifying_key().to_bytes()))
+        Ok(trip_text(&self.poster_key(&name, label)?.key.verifying_key().to_bytes()))
     }
 
     /// Reports the post `draft` was opened for, with its proof of work done.
@@ -860,8 +874,8 @@ impl BoardApp {
         text_check(&[why], &[])?;
         let n: [u8; 16] = n.try_into().map_err(|_| err("nonce: 16 bytes"))?;
         let solution = solution.try_into().map_err(|_| err("solution: 16 bytes"))?;
-        let note = Note { b: draft.name.to_text(), no: draft.thread, act: ephem_board::note::act::NONE, why: why.into(), k: draft.key.verifying_key().to_bytes(), n, e: draft.info.epoch };
-        let bytes = note_submission(&note, kind::REPORT, &draft.key, draft.effort(), solution).map_err(err)?;
+        let note = Note { b: draft.name.to_text(), no: draft.thread, act: ephem_board::note::act::NONE, why: why.into(), k: draft.by.key.verifying_key().to_bytes(), n, e: draft.info.epoch };
+        let bytes = note_submission(&note, kind::REPORT, &draft.by.key, None, draft.effort(), solution).map_err(err)?;
         Ok(submit(self.tor()?, draft.onion.clone(), gateway::submit_request(&draft.onion, &bytes)))
     }
 
@@ -871,20 +885,20 @@ impl BoardApp {
     pub fn help(&self, name: &str, onion: &str, no: f64, label: &str, act: u8, why: &str) -> Result<js_sys::Promise, JsValue> {
         text_check(&[why], &[])?;
         let (tor, name) = self.to_host(name, onion)?;
-        let key = self.poster_key(&name, label)?;
-        Ok(self.key_note(tor, name, onion, no as u64, kind::ACTION, act, why, key))
+        let by = self.poster_key(&name, label)?;
+        Ok(self.key_note(tor, name, onion, no as u64, kind::ACTION, act, why, by))
     }
 
     /// The poster deletes post `no`: `draft` made it in this tab.
     pub fn delete_mine(&self, draft: &Draft, no: f64) -> Result<js_sys::Promise, JsValue> {
-        Ok(self.key_note(self.tor()?, draft.name.clone(), &draft.onion, no as u64, kind::SELF_DELETE, 0, "", draft.key.clone()))
+        Ok(self.key_note(self.tor()?, draft.name.clone(), &draft.onion, no as u64, kind::SELF_DELETE, 0, "", draft.by.clone()))
     }
 
     /// The same for a post under this identity's trip `label` (made anywhere).
     pub fn delete_mine_trip(&self, name: &str, onion: &str, no: f64, label: &str) -> Result<js_sys::Promise, JsValue> {
         let (tor, name) = self.to_host(name, onion)?;
-        let key = self.poster_key(&name, label)?;
-        Ok(self.key_note(tor, name, onion, no as u64, kind::SELF_DELETE, 0, "", key))
+        let by = self.poster_key(&name, label)?;
+        Ok(self.key_note(tor, name, onion, no as u64, kind::SELF_DELETE, 0, "", by))
     }
 
     /// Whether a post's text can be published at all: asked before its proof of work is spent.
@@ -903,8 +917,8 @@ impl BoardApp {
         let tor = self.tor()?;
         let n: [u8; 16] = n.try_into().map_err(|_| err("nonce: 16 bytes"))?;
         let solution = solution.try_into().map_err(|_| err("solution: 16 bytes"))?;
-        let s = Signed { b: draft.name.to_text(), t: draft.thread, k: draft.key.verifying_key().to_bytes(), n, sub: sub.into(), body: body.into(), sage, e: draft.info.epoch, trip: draft.trip };
-        let bytes = submission(&s, &draft.key, draft.effort(), solution).map_err(err)?;
+        let s = Signed { b: draft.name.to_text(), t: draft.thread, k: draft.by.key.verifying_key().to_bytes(), n, sub: sub.into(), body: body.into(), sage, e: draft.info.epoch, trip: draft.trip };
+        let bytes = submission(&s, &draft.by.key, draft.by.proof(&draft.info), draft.effort(), solution).map_err(err)?;
         let req = gateway::submit_request(&draft.onion, &bytes);
         *draft.sent.borrow_mut() = req.clone();
         Ok(submit(tor, draft.onion.clone(), req))
@@ -941,12 +955,13 @@ impl BoardApp {
             return Err(err("no onion address to read from"));
         }
         let threads: Vec<u64> = threads.into_iter().map(|t| t as u64).collect();
-        let (dels, circuits) = {
+        let (dels, circuits, pins) = {
             let st = self.st.borrow();
-            (st.boards.known_dels.clone(), st.circuits)
+            (st.boards.known_dels.clone(), st.circuits, st.pins.clone())
         };
         Ok(wasm_bindgen_futures::future_to_promise(async move {
             let mut last = String::new();
+            let pin = pins.borrow().get(&name);
             let known: Vec<[u8; 32]> = dels.borrow().iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone()).unwrap_or_default();
             for round in 0..READ_ROUNDS {
                 let c = if fresh || round > 0 { Circuits::fresh() } else { circuits };
@@ -957,7 +972,7 @@ impl BoardApp {
                     .iter()
                     .map(|onion| {
                         let (tor, name, threads, known) = (tor.clone(), name.clone(), threads.clone(), known.clone());
-                        Box::pin(async move { with_timeout(FETCH_MS, read_from(&tor, &name, onion, min_seq as u64, &threads, c, &known)).await.map_err(|e| format!("{onion}: {e}")) })
+                        Box::pin(async move { with_timeout(FETCH_MS, read_from(&tor, &name, onion, min_seq as u64, &threads, c, &known, pin.as_ref())).await.map_err(|e| format!("{onion}: {e}")) })
                     })
                     .collect();
                 let mut best: Option<View> = None;
@@ -983,6 +998,7 @@ impl BoardApp {
                     }
                 }
                 if let Some(v) = best {
+                    pins.borrow_mut().saw(&name, v.pq);
                     remember_dels(&mut dels.borrow_mut(), &name, &v.dels);
                     return Ok(JsValue::from_str(&view_json(&v)));
                 }
@@ -1013,6 +1029,21 @@ fn takes_notes(info: &PowInfo) -> Result<(), JsValue> {
     if info.notes { Ok(()) } else { Err(err("E_BOARD_OLD: the board's host runs an older version")) }
 }
 
+/// Who posts: a trip, or a key for this post only.
+#[derive(Clone)]
+struct Poster {
+    key: ed25519_dalek::SigningKey,
+    /// A trip's post-quantum key.
+    pq: Option<ephem_pqsig::Key>,
+}
+
+impl Poster {
+    /// What proves the trip to the host that answered `info`: an older one takes no proofs.
+    fn proof(&self, info: &PowInfo) -> Option<&ephem_pqsig::Key> {
+        self.pq.as_ref().filter(|_| info.proofs)
+    }
+}
+
 /// An open reply box: the board, its `/pow` answer and a fresh poster key (RAM only).
 #[wasm_bindgen]
 pub struct Draft {
@@ -1020,8 +1051,8 @@ pub struct Draft {
     onion: String,
     thread: u64,
     info: PowInfo,
-    key: ed25519_dalek::SigningKey,
-    /// `key` is a trip key.
+    by: Poster,
+    /// `by` is a trip.
     trip: bool,
     /// Opened to report post `thread`.
     report: bool,
@@ -1051,7 +1082,7 @@ impl Draft {
         set("name", js_sys::Uint8Array::from(self.name.to_bytes().as_slice()).into())?;
         set("seed", js_sys::Uint8Array::from(&self.info.seed[..]).into())?;
         set("thread", JsValue::from(self.thread as f64))?;
-        set("k", js_sys::Uint8Array::from(&self.key.verifying_key().to_bytes()[..]).into())?;
+        set("k", js_sys::Uint8Array::from(&self.by.key.verifying_key().to_bytes()[..]).into())?;
         set("kind", JsValue::from(self.kind()))?;
         set("effort", JsValue::from(self.effort()))?;
         Ok(o)
@@ -1081,7 +1112,7 @@ impl Draft {
     /// The trip this draft posts under (`!` + 16 characters), or "".
     #[wasm_bindgen(getter)]
     pub fn trip(&self) -> String {
-        if self.trip { trip_text(&self.key.verifying_key().to_bytes()) } else { String::new() }
+        if self.trip { trip_text(&self.by.key.verifying_key().to_bytes()) } else { String::new() }
     }
 }
 
@@ -1174,12 +1205,13 @@ async fn fetch(tor: &Tor, onion: &str, req: &[u8], circuits: Circuits, cap: usiz
     Ok((resp, circuits))
 }
 
-async fn read_from(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, threads: &[u64], circuits: Circuits, known: &[[u8; 32]]) -> Result<View, String> {
+#[allow(clippy::too_many_arguments, reason = "what a reader knows, one by one")]
+async fn read_from(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, threads: &[u64], circuits: Circuits, known: &[[u8; 32]], pin: Option<&ephem_pqsig::Pin>) -> Result<View, String> {
     let path = format!("/ipns/{}?format=ephem-board", name.to_text());
     let (resp, mut circuits) = fetch(tor, onion, &ephem_channel::gateway::get(onion, &path), circuits, 2 + gateway::MAX_RECORD + gateway::MAX_CAR).await?;
     let body = ephem_channel::gateway::parse_response(&resp).map_err(|e| format!("index: {e:?}"))?;
     let (record, _, mut blocks) = gateway::parse_index(body).ok_or("index: malformed")?;
-    let index = verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known).map_err(|e| e.to_string())?;
+    let index = verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known, pin).map_err(|e| e.to_string())?;
     if threads.is_empty() {
         return Ok(index);
     }
@@ -1192,7 +1224,7 @@ async fn read_from(tor: &Tor, name: &Cid, onion: &str, min_seq: u64, threads: &[
         let (_, b) = ephem_channel::car::read(body).ok_or("thread: not a valid CAR")?;
         blocks.extend(b);
     }
-    verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known).map_err(|e| e.to_string())
+    verify::verify_stale(name, &record, &blocks, now_ms(), min_seq, known, pin).map_err(|e| e.to_string())
 }
 
 /// Adds a verified view's deletion list to what this tab knows of board `name` (at most
@@ -1218,7 +1250,7 @@ fn remember_dels(all: &mut KnownDels, name: &Cid, dels: &[([u8; 32], u64)]) {
     known.drain(..over);
 }
 
-/// `{"name","root","sequence","stale","host","mirrors":[…],"see_also":[…],"title","about","rules","next_no","updated","catalog":[{"no",
+/// `{"name","root","sequence","stale","q","host","mirrors":[…],"see_also":[…],"title","about","rules","next_no","updated","catalog":[{"no",
 /// "sub","ex","r","bump","st","lk"}…],"threads":[{"no","sub","posts":[{"no","ts","sub","body",
 /// "sage","cap","del","trip"}…]}…],"archive":[{"no","sub","ex","pruned"}…],"modlog":[{"ts","act","no",
 /// "why"}…]}` (`del`: 0, or who deleted; `trip`: `!` + 16 characters, or "").
@@ -1229,6 +1261,8 @@ pub fn view_json(v: &View) -> String {
     o.push_str(",\"root\":");
     json::string(&mut o, &v.root.to_text());
     let _ = write!(o, ",\"sequence\":{},\"next_no\":{},\"updated\":{},\"stale\":{}", v.sequence, v.next_no, v.updated, v.stale);
+    o.push_str(",\"q\":");
+    json::string(&mut o, &crate::pins::text(v.pq));
     // Where posts go: the onion the board key signed (BF-1), not a link's.
     o.push_str(",\"host\":");
     json::string(&mut o, &v.manifest.host);
@@ -1371,9 +1405,9 @@ async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: 
         let Some(h) = host.upgrade() else { return };
         let Some(state) = st.upgrade() else { return };
         let Some(tor) = state.borrow().tor.borrow().clone() else { continue };
-        let (name, mut sources) = {
+        let (name, pin, mut sources) = {
             let h = h.borrow();
-            (h.served.name.clone(), h.board.manifest.mirrors.clone())
+            (h.served.name.clone(), h.board.pin(), h.board.manifest.mirrors.clone())
         };
         // Its silence counts only once its descriptor should be up.
         let (own, up) = state.borrow().boards.hosted.iter().find(|b| b.index == index).map_or((String::new(), false), |b| (b.onion.clone(), b.svc.as_ref().is_some_and(|s| s.settled())));
@@ -1397,7 +1431,7 @@ async fn fence_loop(host: Weak<RefCell<Host>>, st: Weak<RefCell<State>>, index: 
             let Ok((resp, _)) = r else { continue };
             answered |= from_own;
             let Ok(body) = ephem_channel::gateway::parse_response(&resp) else { continue };
-            let Ok(rec) = ipns::verify(&name, body, now_s()) else { continue };
+            let Ok(rec) = ipns::verify(&name, body, now_s(), Some(&pin)) else { continue };
             // This tab's own sequence now, not before the fetch: a publish here meanwhile is
             // not another device.
             let Some(mine) = host.upgrade().map(|h| h.borrow().board.seq) else { return };
@@ -1455,14 +1489,14 @@ pub const PULL_MS: u32 = 10_000;
 /// One pull for a mirror: the index, then the threads (live and archived) whose block it does
 /// not hold yet, each verified. `prev`: the sequence and CIDs held (`None` the first time).
 /// Returns the record, the root and the new blocks; `Ok(None)`: nothing newer.
-async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::collections::HashSet<Cid>)>, circuits: Circuits) -> Result<Option<Pulled>, String> {
+async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::collections::HashSet<Cid>)>, pin: Option<&ephem_pqsig::Pin>, circuits: Circuits) -> Result<Option<Pulled>, String> {
     let path = format!("/ipns/{}?format=ephem-board", name.to_text());
     let req = ephem_channel::gateway::get(onion, &path);
     let (resp, mut circuits) = with_timeout(PULL_INDEX_MS, fetch(tor, onion, &req, circuits, 2 + gateway::MAX_RECORD + gateway::MAX_CAR)).await?;
     let body = ephem_channel::gateway::parse_response(&resp).map_err(|e| format!("index: {e:?}"))?;
     let (record, root, mut blocks) = gateway::parse_index(body).ok_or("index: malformed")?;
     let min = prev.map_or(0, |(seq, _)| seq + 1);
-    let index = match verify::verify(name, &record, &blocks, now_ms(), min, &[]) {
+    let index = match verify::verify(name, &record, &blocks, now_ms(), min, &[], pin) {
         Ok(v) => v,
         Err(ephem_board::BoardError::Record) if prev.is_some() => return Ok(None), // not newer
         Err(e) => return Err(format!("{e:?}")),
@@ -1496,9 +1530,9 @@ async fn pull(tor: &Tor, name: &Cid, onion: &str, prev: Option<(u64, &std::colle
         blocks.push((own, b.to_vec()));
     }
     // The new threads' posts are checked here; unchanged threads (same CID) were before.
-    let v = verify::verify(name, &record, &blocks, now_ms(), min, &[]).map_err(|e| e.to_string())?;
+    let v = verify::verify(name, &record, &blocks, now_ms(), min, &[], pin).map_err(|e| e.to_string())?;
     let need = threads.into_iter().chain(own).collect();
-    Ok(Some(Pulled { record, root, blocks, seq: v.sequence, need }))
+    Ok(Some(Pulled { record, root, blocks, seq: v.sequence, pq: v.pq, need }))
 }
 
 struct Pulled {
@@ -1506,6 +1540,8 @@ struct Pulled {
     root: Cid,
     blocks: Vec<Block>,
     seq: u64,
+    /// The post-quantum key that signed it (§31).
+    pq: Option<ephem_pqsig::Pin>,
     /// Every thread (live and archived) and the `own` block: a complete copy holds all their DAGs.
     need: Vec<Cid>,
 }
@@ -1553,13 +1589,13 @@ impl Pulled {
 
 /// Every source at once (BW-2, BW-4): the newest complete version at or above `floor`, `prefer`
 /// winning a tie.
-async fn newest(tor: &Rc<Tor>, name: &Cid, sources: &[String], floor: u64, prefer: Option<&Cid>) -> Result<Pulled, String> {
+async fn newest(tor: &Rc<Tor>, name: &Cid, sources: &[String], floor: u64, prefer: Option<&Cid>, pin: Option<ephem_pqsig::Pin>) -> Result<Pulled, String> {
     let circuits = Circuits::fresh();
     let mut tries: futures::stream::FuturesUnordered<_> = sources
         .iter()
         .map(|o| {
             let (tor, name) = (tor.clone(), name.clone());
-            Box::pin(async move { (o, with_timeout(FETCH_MS * 2, pull(&tor, &name, o, None, circuits)).await) })
+            Box::pin(async move { (o, with_timeout(FETCH_MS * 2, pull(&tor, &name, o, None, pin.as_ref(), circuits)).await) })
         })
         .collect();
     let mut best: Option<Pulled> = None;
@@ -1592,9 +1628,12 @@ async fn pull_loop(m: Weak<RefCell<Mirror>>, st: Weak<RefCell<State>>, tor: Rc<T
             let cur = mirror.borrow();
             (cur.seq, cur.served.blocks().map(|(c, _)| c.clone()).collect())
         };
+        let Some(pins) = st.upgrade().map(|s| s.borrow().pins.clone()) else { return };
         for o in &sources {
-            match with_timeout(FETCH_MS * 2, pull(&tor, &name, o, Some((seq, &held)), circuits)).await {
+            let pin = pins.borrow().get(&name);
+            match with_timeout(FETCH_MS * 2, pull(&tor, &name, o, Some((seq, &held)), pin.as_ref(), circuits)).await {
                 Ok(Some(p)) => {
+                    pins.borrow_mut().saw(&name, p.pq);
                     let next = p.into_mirror(&name, Some(&mirror.borrow()));
                     if let Some(mut n) = next {
                         // What the store has not taken yet stays owed.

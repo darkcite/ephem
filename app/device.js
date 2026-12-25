@@ -201,6 +201,12 @@ export function tick() {
   } else if (who && !set.alone && !hidden && Date.now() - lookedAt > LOOK_AGAIN_MS) look();
 }
 
+/** The page goes away: our other device connects again at once, not after a silence of 45 s. */
+export function leave() {
+  for (const p of peers) p.link.close();
+  away?.link.close();
+}
+
 /** The page is back on screen, or the network changed. */
 export function hurry() {
   tunnel?.hurry();

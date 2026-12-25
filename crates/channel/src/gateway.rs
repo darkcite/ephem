@@ -52,7 +52,7 @@ impl Hosted {
         let blocks = reachable(&root, blocks);
         // Hosted data is verified before it gets here (built by the owner, or checked by the
         // mirror); the record's validity is the readers' concern (time 0 skips it).
-        let page = match channel::verify(&name, &record, &blocks, 0, 0) {
+        let page = match channel::verify(&name, &record, &blocks, 0, 0, None) {
             Ok(view) => page::html(&view, served),
             Err(_) => b"<!doctype html><title>Channel</title><p>This channel cannot be shown right now.</p>".to_vec(),
         };
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(parse_response(&rec), Ok(&record[..]));
         let car = respond(&get("x.onion", &format!("/ipfs/{}?format=car", root.to_text())), &h);
         let (_, read) = car::read(parse_response(&car).unwrap()).unwrap();
-        let v = channel::verify(&c.name(), &record, &read, 1_790_000_003, 0).unwrap();
+        let v = channel::verify(&c.name(), &record, &read, 1_790_000_003, 0, None).unwrap();
         assert_eq!(v.posts[0].body, "one");
         // One block, raw.
         let raw = respond(&get("x", &format!("/ipfs/{}?format=raw", root.to_text())), &h);

@@ -264,8 +264,9 @@ fn build(inner: &Shared, id: u32, privacy: Privacy, srflx_at: Rc<Cell<f64>>) -> 
                 return;
             }
             let now = now_ms();
-            let Inner { links, meta, inbox, rx, .. } = g;
+            let Inner { links, meta, inbox, rx, room, saved, .. } = g;
             let crate::Link { sess, rtc, tor, id, member, peer, .. } = &mut links[i];
+            crate::expect_pin(sess, room.as_ref(), saved.as_ref());
             // The single documented RX copy (§11.6): JS ArrayBuffer → preallocated wasm slot.
             view.copy_to(&mut rx[..len]);
             let mut out = crate::Out { rtc: rtc.as_ref(), tor: tor.as_ref(), meta, inbox, peer, link: *id, member: *member };

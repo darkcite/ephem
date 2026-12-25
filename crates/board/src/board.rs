@@ -305,6 +305,7 @@ pub struct ModEntry {
 /// The owner's board.
 pub struct Board {
     key: SigningKey,
+    pq: ephem_pqsig::Key,
     name: Cid,
     pub manifest: Manifest,
     pub threads: Vec<Thread>,
@@ -335,12 +336,17 @@ impl Board {
         }
         let pk = key.verifying_key().to_bytes();
         let manifest = Manifest { title: title.into(), about: about.into(), rules: rules.into(), pk, created, host: host.into(), mirrors: Vec::new(), see_also: Vec::new(), ids: false };
-        Ok(Self { name: Cid::ipns_name(&pk), key, manifest, threads: Vec::new(), archive: Vec::new(), dels: Vec::new(), del_set: HashSet::new(), dels_block: None, modlog: Vec::new(), own: Vec::new(), next_no: 1, seq: 0 })
+        Ok(Self { name: Cid::ipns_name(&pk), key, pq: ephem_pqsig::Key::beside(sign_seed), manifest, threads: Vec::new(), archive: Vec::new(), dels: Vec::new(), del_set: HashSet::new(), dels_block: None, modlog: Vec::new(), own: Vec::new(), next_no: 1, seq: 0 })
     }
 
     /// The board's IPNS name (`k51…`), what `s.b` must say.
     pub fn name(&self) -> &Cid {
         &self.name
+    }
+
+    /// The hash of the post-quantum key that signs its records (§31): readers pin it, links carry it.
+    pub fn pin(&self) -> ephem_pqsig::Pin {
+        self.pq.pin()
     }
 
     /// The board key, for owner posts (capcode) and actions.
@@ -747,8 +753,8 @@ impl Board {
     /// device taking over never publishes below a reader's high-water mark, G.5.3), valid 72 h.
     pub fn record(&mut self, root: &Cid, now_ms: u64) -> Vec<u8> {
         self.seq = (self.seq + 1).max(now_ms);
-        let r = Record { value: format!("/ipfs/{}", root.to_text()), sequence: self.seq, validity: now_ms / 1000 + limits::VALIDITY_S, ttl_ns: limits::TTL_NS };
-        ipns::create(&self.key, &r)
+        let r = Record { value: format!("/ipfs/{}", root.to_text()), sequence: self.seq, validity: now_ms / 1000 + limits::VALIDITY_S, ttl_ns: limits::TTL_NS, pq: None };
+        ipns::create(&self.key, &self.pq, &r)
     }
 
     /// Reopens the owner's board from a verified view (its stored blocks), continuing at `seq`.
@@ -786,6 +792,6 @@ impl Board {
             archive.push(Archived::new(a.no, a.sub, a.ex, a.pruned, a.thread, blocks).ok_or(BoardError::Invalid)?);
         }
         let del_set = v.dels.iter().map(|(h, _)| *h).collect();
-        Ok(Self { name: v.name, key, manifest: v.manifest, threads, archive, dels: v.dels, del_set, dels_block: None, modlog: v.modlog, own: v.own, next_no: v.next_no, seq: v.sequence })
+        Ok(Self { name: v.name, key, pq: ephem_pqsig::Key::beside(sign_seed), manifest: v.manifest, threads, archive, dels: v.dels, del_set, dels_block: None, modlog: v.modlog, own: v.own, next_no: v.next_no, seq: v.sequence })
     }
 }

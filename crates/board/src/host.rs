@@ -27,6 +27,7 @@ use crate::submit::{HEADER_LEN, Header, kind};
 use crate::BoardError;
 use ephem_channel::car::Block;
 use ephem_channel::cid::Cid;
+use ephem_pqsig::Pin;
 
 /// Publishing at most this often (G.5.3), and this often while more than half the cap is used.
 pub const PUBLISH_MS: u64 = 1_000;
@@ -47,9 +48,10 @@ struct Pending {
     ticket: Ticket,
     s: Signed,
     sig: [u8; 64],
-    cap: u8,
     /// A word filter matched, and matches wait for approval.
     hold: bool,
+    /// The post-quantum key that proved the trip.
+    q: Option<Pin>,
 }
 
 /// What the store must write and delete since it last asked.
@@ -139,45 +141,56 @@ impl Host {
             return self.note(h, slot, body, now_s);
         }
         let s = self.intake.check_body(h, body)?;
+        // Only a trip outlives its post, so only a trip can be taken over (§31).
+        let q = if s.trip { self.owned(h, body, &s.k)? } else { None };
         let mut hold = false;
-        let cap = if h.kind == kind::CAPCODE { cap::OWNER } else { cap::ANON };
-        if cap == cap::OWNER && s.k != self.board.manifest.pk {
-            return Err(Refusal::Refused);
-        }
         if s.t != 0 && !self.board.threads.iter().any(|t| t.no == s.t && !t.locked) {
             return Err(Refusal::Refused); // step 6: a live, unlocked thread
         }
-        if cap == cap::ANON {
-            // Step 7: bans and the switches on keys (G.9.1).
-            if self.own.bans.contains(&s.k) {
+        // Step 7: bans and the switches on keys (G.9.1).
+        if self.own.bans.contains(&s.k) {
+            return Err(Refusal::Refused);
+        }
+        if self.intake.approved_only && !self.own.approved.contains(&s.k) {
+            return Err(Refusal::Paused);
+        }
+        if self.intake.trips_only && !(s.trip && self.own.trip_ok(&s.k)) {
+            return Err(Refusal::Paused);
+        }
+        if note::filtered(&self.own.filters, &s.sub, &s.body, &mut self.folded) {
+            if !self.own.hold {
                 return Err(Refusal::Refused);
             }
-            if self.intake.approved_only && !self.own.approved.contains(&s.k) {
-                return Err(Refusal::Paused);
-            }
-            if self.intake.trips_only && !(s.trip && self.own.trip_ok(&s.k)) {
-                return Err(Refusal::Paused);
-            }
-            if note::filtered(&self.own.filters, &s.sub, &s.body, &mut self.folded) {
-                if !self.own.hold {
-                    return Err(Refusal::Refused);
-                }
-                hold = true;
-            }
+            hold = true;
         }
         let (ticket, evicted) = self.intake.admit(h, slot, now_s)?;
         if let Some(e) = evicted {
             self.pending.retain(|p| p.id != e.id);
             self.answered(e.id, Err(Refusal::Busy));
         }
-        self.pending.push(Pending { id: ticket.id, ticket, s, sig: h.sig, cap, hold });
+        self.pending.push(Pending { id: ticket.id, ticket, s, sig: h.sig, hold, q });
         Ok(ticket.id)
+    }
+
+    /// The post-quantum key that proved a request signed by trip `k`; refused if the trip is bound
+    /// to another one, or the proof is bad.
+    fn owned(&self, h: &Header, body: &[u8], k: &[u8; 32]) -> Result<Option<Pin>, Refusal> {
+        let q = h.proved(body).map_err(|()| Refusal::Refused)?;
+        if self.own.is_owner(k, q.as_ref()) { Ok(q) } else { Err(Refusal::Refused) }
     }
 
     /// A report, a helper's action or a poster's own deletion (BD-5b), carried out at once.
     fn note(&mut self, h: &Header, slot: u32, body: &[u8], now_s: u64) -> Result<u64, Refusal> {
         let n = self.intake.check_note(h, body)?;
         let p = self.board.find(n.no).ok_or(Refusal::Refused)?;
+        // A helper's trip, or the trip that made the post (a one-time key has nothing to take over).
+        if h.kind == kind::ACTION || (h.kind == kind::SELF_DELETE && p.s.trip) {
+            let q = self.owned(h, body, &n.k)?;
+            if q.is_some() {
+                self.own.saw_trip(&n.k, q, now_s);
+                self.own_dirty = true;
+            }
+        }
         if h.kind == kind::ACTION {
             self.helper_may(&n, &p)?;
         } else if h.kind == kind::SELF_DELETE && p.s.k != n.k {
@@ -454,10 +467,10 @@ impl Host {
     pub fn approve(&mut self, i: usize, now_s: u64) -> Result<u64, BoardError> {
         let h = self.own.held.get(i).cloned().ok_or(BoardError::NotFound)?;
         let trip = h.s.trip.then_some(h.s.k);
-        let no = self.board.accept(h.s, h.sig, h.cap, now_s)?;
+        let no = self.board.accept(h.s, h.sig, cap::ANON, now_s)?;
         self.own.held.remove(i);
         if let Some(k) = trip {
-            self.own.saw_trip(&k, now_s);
+            self.own.saw_trip(&k, None, now_s);
         }
         self.own_dirty = true;
         self.logged(now_s, "approve", no, "");
@@ -498,7 +511,7 @@ impl Host {
             let Some(t) = self.batch[i].take() else { continue };
             let Some(j) = self.pending.iter().position(|p| p.id == t.id) else { continue };
             let p = self.pending.swap_remove(j);
-            if p.hold || (self.intake.premod && p.cap == cap::ANON) {
+            if p.hold || self.intake.premod {
                 // Held for the owner (pre-moderation, or a word filter): no number yet. A full queue keeps the
                 // highest efforts, as the publish ring (BC-6); the same text is held once.
                 let effort = p.ticket.effort;
@@ -516,20 +529,20 @@ impl Host {
                     if let Some(i) = evict {
                         self.own.held.remove(i);
                     }
-                    self.own.held.push(Held { s: p.s, sig: p.sig, cap: p.cap, at: now_s, effort });
+                    self.own.held.push(Held { s: p.s, sig: p.sig, at: now_s, effort });
                     self.own_dirty = true;
                     (HELD, 0)
                 });
                 done.push((p.ticket, r));
                 continue;
             }
-            let trip = p.s.trip.then_some(p.s.k);
-            let r = self.board.accept(p.s, p.sig, p.cap, now_s).map_err(|e| match e {
+            let (trip, q) = (p.s.trip.then_some(p.s.k), p.q);
+            let r = self.board.accept(p.s, p.sig, cap::ANON, now_s).map_err(|e| match e {
                 BoardError::Busy => Refusal::Busy,
                 _ => Refusal::Refused,
             });
             if let (Ok(_), Some(k)) = (&r, trip) {
-                self.own.saw_trip(&k, now_s);
+                self.own.saw_trip(&k, q, now_s);
                 self.own_dirty = true;
             }
             done.push((p.ticket, r.map(|no| (no, 0))));

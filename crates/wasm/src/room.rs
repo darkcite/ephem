@@ -95,6 +95,11 @@ impl Room {
         Self { role: if observer { RoomRole::Observer } else { RoomRole::Member }, confirmed: cfg!(feature = "tor"), ..Self::blank() }
     }
 
+    /// The post-quantum key the signed state names for `peer` (§31).
+    pub(crate) fn pin_of(&self, peer: &ephem_crypto::PeerId) -> Option<[u8; 32]> {
+        self.state.as_ref()?.by_peer(peer)?.pq
+    }
+
     /// The key the signed state names for member `idx`.
     #[cfg(feature = "tor")]
     pub(crate) fn member_key(&self, idx: u8) -> Option<PeerId> {
@@ -264,9 +269,9 @@ fn admit(g: &mut Inner, id: u32) {
         g.links[i].synced = 0;
         return sync(g);
     }
-    let (peer, sign_pk, observer) = {
+    let (peer, sign_pk, pq, observer) = {
         let s = &g.links[i].sess;
-        (s.remote(), s.peer_sign_pk(), s.code_flags() & flags::OBSERVER != 0)
+        (s.remote(), s.peer_sign_pk(), s.peer_pq(), s.code_flags() & flags::OBSERVER != 0)
     };
     // One link per identity: a second tab of a member is refused.
     if g.links.iter().any(|l| l.member != PENDING && l.sess.remote() == peer && l.sess.state() != State::Closed) {
@@ -276,7 +281,7 @@ fn admit(g: &mut Inner, id: u32) {
     let role = if observer { RoomRole::Observer } else { RoomRole::Member };
     let Some(r) = g.room.as_mut() else { return };
     let Some(st) = r.state.as_mut() else { return };
-    let admitted = st.admit(peer, sign_pk, role);
+    let admitted = st.admit(peer, sign_pk, pq, role);
     let (base, ttl) = (r.seq, r.ttl);
     let idx = match admitted {
         Ok(idx) => idx,
@@ -301,7 +306,7 @@ fn admit(g: &mut Inner, id: u32) {
 
 /// Owner: sends the current signed state to every connected member that has not got it yet.
 fn sync(g: &mut Inner) {
-    let (blob, version) = match g.room.as_ref() {
+    let (signed, version) = match g.room.as_ref() {
         Some(Room { owner: true, state: Some(st), .. }) => (st.sign(g.identity()), st.version),
         _ => return,
     };
@@ -312,7 +317,7 @@ fn sync(g: &mut Inner) {
         if l.member == PENDING || l.synced >= version || l.sess.state() != State::Connected {
             continue;
         }
-        if on_link!(g, i, |s, k, _t| s.send_room(now, rtype::ROOM_STATE, &blob, &mut k)).is_ok() {
+        if on_link!(g, i, |s, k, _t| s.send_room(now, rtype::ROOM_STATE, signed.body(s.peer_pq().is_some()), &mut k)).is_ok() {
             g.links[i].synced = version;
             sent = true;
         }
@@ -334,10 +339,10 @@ fn remove_member(g: &mut Inner, idx: u8) -> Result<(), ErrorCode> {
     let Inner { room, id, .. } = &mut *g;
     let Some(Room { owner: true, state: Some(st), .. }) = room.as_mut() else { return Err(ErrorCode::NotOwner) };
     st.remove(idx)?;
-    let blob = st.sign(id);
+    let signed = st.sign(id);
     if let Some(i) = g.by_member(idx) {
         let now = now_ms();
-        let _ = on_link!(g, i, |s, k, _t| s.send_room(now, rtype::ROOM_STATE, &blob, &mut k));
+        let _ = on_link!(g, i, |s, k, _t| s.send_room(now, rtype::ROOM_STATE, signed.body(s.peer_pq().is_some()), &mut k));
         g.close_link(i);
     }
     sync(g);
@@ -375,11 +380,11 @@ pub(crate) fn confirm(inner: &Shared) {
 /// Member: a new state from the owner (verified against the owner link's HELLO key).
 fn on_state(inner: &Shared, o: usize, body: &[u8]) {
     let mut g = inner.borrow_mut();
-    let (owner_peer, owner_pk, room_id) = {
+    let (owner_peer, owner_pk, owner_pq, room_id) = {
         let s = &g.links[o].sess;
-        (s.remote(), s.peer_sign_pk(), s.room_id())
+        (s.remote(), s.peer_sign_pk(), s.peer_pq(), s.room_id())
     };
-    let st = match RoomState::verify(body, &owner_peer, &owner_pk) {
+    let st = match RoomState::verify(body, &owner_peer, &owner_pk, owner_pq.as_ref()) {
         Ok(st) if st.room_id == room_id => st,
         Ok(_) => return closed(g, ErrorCode::InvalidRoom),
         Err(e) => return closed(g, e),

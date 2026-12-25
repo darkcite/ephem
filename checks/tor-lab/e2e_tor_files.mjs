@@ -86,6 +86,7 @@ async function chat() {
   let t0 = Date.now();
   await sendFile(a, 'x.jpg', jpg, 'image/jpeg');
   check('a photo from a contact is shown without a tap', await photos(b, 1), secs(t0));
+  check('no calls through Tor', await a.isHidden('#b-call') && await a.isHidden('#b-call-video'));
   const side = await b.locator('#log .file img').evaluate((i) => i.naturalWidth);
   check('photos through Tor are made smaller', side === 1600, `${jpg.length} bytes, ${side} pixels wide`);
 

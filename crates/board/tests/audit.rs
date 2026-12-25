@@ -49,7 +49,7 @@ fn put(b: &mut Board, t: u64, body: &str, i: u64, now: u64) -> u64 {
 fn view(b: &mut Board, now: u64, known: &[[u8; 32]]) -> verify::View {
     let (root, blocks) = b.build(now);
     let rec = b.record(&root, now * 1000);
-    verify::verify(b.name(), &rec, &blocks, now * 1000, 0, known).unwrap()
+    verify::verify(b.name(), &rec, &blocks, now * 1000, 0, known, None).unwrap()
 }
 
 // ---- BC-1: archived posts can be deleted ----
@@ -111,7 +111,7 @@ fn bc3_bc4_a_stale_root_with_a_deleted_op_shows_nothing_of_it() {
     assert_eq!(b.dels.len(), 1, "one entry for the thread");
     let known: Vec<[u8; 32]> = b.dels.iter().map(|(h, _)| *h).collect();
     // A reader who saw the newer deletion list reads the older root from a stale mirror.
-    let v = verify::verify(b.name(), &old_rec, &blocks, NOW * 1000 + 120_000, 0, &known).unwrap();
+    let v = verify::verify(b.name(), &old_rec, &blocks, NOW * 1000 + 120_000, 0, &known, None).unwrap();
     assert!(v.catalog[0].sub.is_empty() && v.catalog[0].ex.is_empty(), "no subject or excerpt");
     assert!(v.threads[0].sub.is_empty() && v.threads[0].entries.iter().all(|e| matches!(e, Entry::Tomb { .. })), "every post deleted");
 }
@@ -245,7 +245,7 @@ fn tampered(b: &mut Board, f: impl Fn(&mut Vec<(String, Value)>)) -> (Vec<u8>, V
     let enc = Value::Map(r).encode();
     let new_root = Cid::of(DAG_CBOR, &enc);
     out.push((new_root.clone(), enc));
-    let rec = ipns::create(b.signing_key(), &Record { value: format!("/ipfs/{}", new_root.to_text()), sequence: NOW * 1000 + 5, validity: NOW + limits::VALIDITY_S, ttl_ns: limits::TTL_NS });
+    let rec = ipns::create(b.signing_key(), &ephem_pqsig::Key::beside(b.signing_key().as_bytes()), &Record { value: format!("/ipfs/{}", new_root.to_text()), sequence: NOW * 1000 + 5, validity: NOW + limits::VALIDITY_S, ttl_ns: limits::TTL_NS, pq: None });
     (rec, out, new_root)
 }
 
@@ -260,7 +260,7 @@ fn bc9_a_huge_reply_count_is_refused_and_never_sizes_a_page() {
             }
         }
     });
-    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000 + 10, 0, &[]).err(), Some(BoardError::Invalid), "readers and mirrors refuse it");
+    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000 + 10, 0, &[], None).err(), Some(BoardError::Invalid), "readers and mirrors refuse it");
     // Even if served, the page is not sized from it.
     let served = gateway::Served::new(b.name().clone(), root, rec, blocks, ephem_board::page::Served::Mirror).unwrap();
     let page = served.respond(&Route::Thread(t));
@@ -273,17 +273,17 @@ fn bc14_bf1_bf3_manifest_onions_are_checked_by_readers() {
     b.manifest.mirrors = vec!["x".repeat(70_000)];
     let (root, blocks) = b.build(NOW);
     let rec = b.record(&root, NOW * 1000);
-    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[]).err(), Some(BoardError::Invalid), "a mirror string that is no onion");
+    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[], None).err(), Some(BoardError::Invalid), "a mirror string that is no onion");
     let mut b = board();
     b.manifest.mirrors = vec![format!("{}.onion", "a".repeat(56))];
     let (root, blocks) = b.build(NOW);
     let rec = b.record(&root, NOW * 1000);
-    assert!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[]).is_err(), "no v3 checksum");
+    assert!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[], None).is_err(), "no v3 checksum");
     let mut b = board();
     b.manifest.host = "attacker.example".into();
     let (root, blocks) = b.build(NOW);
     let rec = b.record(&root, NOW * 1000);
-    assert!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[]).is_err(), "the signed host is a v3 onion");
+    assert!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[], None).is_err(), "the signed host is a v3 onion");
     let mut b = board();
     let v = view(&mut b, NOW, &[]);
     assert_eq!(v.manifest.host, host_onion(), "readers learn where posts go from the signed manifest");
@@ -307,7 +307,7 @@ fn solved(b: &Board, info: &PowInfo, t: u64, effort: u32, seed: u8) -> (Header, 
     let mut c = Challenge::new(&b.name().to_bytes(), &info.seed, if t == 0 { kind::THREAD } else { kind::REPLY }, t, &k, &n, effort).unwrap();
     let solution = pow::solve(&mut c, &mut n, effort, &mut SolverMemory::new(), 100_000).unwrap();
     let s = Signed { b: b.name().to_text(), t, k, n, sub: if t == 0 { "s".into() } else { String::new() }, body: format!("b{seed}"), sage: false, e: info.epoch, trip: false };
-    let bytes = submission(&s, &key, effort, solution).unwrap();
+    let bytes = submission(&s, &key, None, effort, solution).unwrap();
     (Header::parse(bytes[..HEADER_LEN].try_into().unwrap()).unwrap(), bytes)
 }
 
@@ -411,7 +411,7 @@ fn reply(h: &mut Host, ms: u64, t: u64, body: &str, effort: u32, seed: u8) -> An
     let mut c = Challenge::new(&name.to_bytes(), &info.seed, kind::REPLY, t, &k, &n, effort).unwrap();
     let solution = pow::solve(&mut c, &mut n, effort, &mut SolverMemory::new(), 100_000).unwrap();
     let s = Signed { b: name.to_text(), t, k, n, sub: String::new(), body: body.into(), sage: false, e: info.epoch, trip: false };
-    let bytes = submission(&s, &key, effort, solution).unwrap();
+    let bytes = submission(&s, &key, None, effort, solution).unwrap();
     let head: &[u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().unwrap();
     let resp = match h.submit_header(head, bytes.len(), now) {
         Ok((hd, Next::ReadBody(slot))) => match h.submit_body(&hd, slot, &bytes[HEADER_LEN..], now) {
@@ -521,5 +521,5 @@ fn readers_refuse_a_disguised_title() {
     b.manifest.title = "news\u{202E}gpj.exe".into();
     let (root, blocks) = b.build(NOW);
     let rec = b.record(&root, NOW * 1000);
-    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[]).err(), Some(BoardError::Invalid));
+    assert_eq!(verify::verify(b.name(), &rec, &blocks, NOW * 1000, 0, &[], None).err(), Some(BoardError::Invalid));
 }
